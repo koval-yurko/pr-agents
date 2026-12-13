@@ -1,0 +1,5 @@
+{
+  "worktree": {
+    "setup": "if [ -f \"$PASEO_SOURCE_CHECKOUT_PATH/.env\" ]; then cp \"$PASEO_SOURCE_CHECKOUT_PATH/.env\" \"$PASEO_WORKTREE_PATH/.env\"; else echo \"worktree setup: $PASEO_SOURCE_CHECKOUT_PATH/.env is missing, skipped\" >&2; fi"
+  }
+}
