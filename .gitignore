@@ -1,3 +1,8 @@
-.env
+node_modules/
+.superpowers/
+context/
+result/
+.env*
 *.pem
 spike/secrets/
+supabase/.temp/

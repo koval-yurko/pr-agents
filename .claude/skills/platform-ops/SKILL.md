@@ -9,7 +9,7 @@ Do these steps yourself. Ask the user only for a credential that is missing in `
 
 ## Places
 
-- Code and migrations: `/Users/koval/dev/agents-and-mcp/pr-agents` (`supabase/migrations/`).
+- Code and migrations: this repo (`supabase/migrations/`).
 - Test repo: `koval-yurko/pr-agents-sandbox`, test PR 6.
 - Keys: `.env` in the root of this repo. The main checkout has the original, and Paseo copies it into new worktrees. If you add a key in a worktree, add it to the main checkout too. Merge by key; do not overwrite the file.
 
@@ -28,7 +28,7 @@ If `SUPABASE_DB_URL` is missing, ask the user for it: Supabase Dashboard, Connec
 1. Add a new file to `supabase/migrations/`. Never edit a file that was applied.
 2. Preview it:
    ```bash
-   npx -y supabase@3.6.0 db push --remote="$SUPABASE_DB_URL" --workdir /Users/koval/dev/agents-and-mcp/pr-agents --skip-vault --dry-run </dev/null
+   npx -y supabase@3.6.0 db push --remote="$SUPABASE_DB_URL" --workdir "$(git rev-parse --show-toplevel)" --skip-vault --dry-run </dev/null
    ```
 3. Check that the list has only the files that you expect. Then run it again with `--yes` in place of `--dry-run`.
 4. Get the approval of the user first if a migration deletes or rewrites data.

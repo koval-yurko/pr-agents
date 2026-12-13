@@ -1,0 +1,65 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { ConfigError, loadConfig, MODELS } from "../src/config.ts";
+
+test("the defaults are the model table and the caps of the PRD", () => {
+  const { config, warnings } = loadConfig(null, null);
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(config, {
+    models: {
+      "reviewer.find": { model: "claude-sonnet-5-5" },
+      "reviewer.verify": { model: "claude-opus-5-5" },
+      "reviewer.rank": { model: "claude-haiku-5-5" },
+      steward: { model: "claude-sonnet-5-5" },
+      "approvals.classify": { model: "claude-haiku-5-5" },
+      judge: { model: "claude-sonnet-5-5" },
+      suggest: { model: "claude-haiku-5-5" },
+    },
+    capsUsd: { reviewer: 3, steward: 6, approvals: 1 },
+    monthlyCapUsd: 40,
+  });
+});
+
+test("the repo variable wins over the file, key by key", () => {
+  const { config } = loadConfig(
+    "models:\n  steward: { model: claude-opus-5-5, effort: low }\n  judge: { model: claude-haiku-5-5 }\nmonthlyCapUsd: 20",
+    "models:\n  steward: { model: claude-haiku-5-5 }",
+  );
+  assert.deepEqual(config.models.steward, { model: "claude-haiku-5-5", effort: "low" });
+  assert.deepEqual(config.models.judge, { model: "claude-haiku-5-5" });
+  assert.equal(config.monthlyCapUsd, 20);
+});
+
+test("a repo can lower a cap but not raise it", () => {
+  assert.equal(loadConfig("capsUsd: { reviewer: 1 }", null).config.capsUsd.reviewer, 1);
+  const raised = loadConfig("capsUsd: { reviewer: 10 }\nmonthlyCapUsd: 100", null);
+  assert.equal(raised.config.capsUsd.reviewer, 3);
+  assert.equal(raised.config.monthlyCapUsd, 40);
+  assert.equal(raised.warnings.length, 2);
+});
+
+test("an empty file or variable means the defaults", () => {
+  assert.deepEqual(loadConfig("", "").config, loadConfig(null, null).config);
+  assert.deepEqual(loadConfig("# only a comment", null).config, loadConfig(null, null).config);
+});
+
+for (const [name, yaml, key] of [
+  ["a model without a price", "models: { steward: { model: gpt-9 } }", /steward/],
+  ["an unknown key", "capUsd: 3", /capUsd/],
+  ["an unknown stage", "models: { writer: { model: claude-haiku-5-5 } }", /writer/],
+  ["a negative cap", "capsUsd: { reviewer: -1 }", /reviewer/],
+  ["a cap that is not a number", "monthlyCapUsd: .nan", /monthlyCapUsd/],
+  ["broken YAML", "models: {", /config\.yml/],
+  ["a list", "- a", /config\.yml/],
+] as const) {
+  test(`${name} is a config error`, () => {
+    assert.throws(() => loadConfig(yaml, null), (e) => e instanceof ConfigError && key.test(e.message));
+  });
+}
+
+test("each model has prices above 0, so the cap can work", () => {
+  assert.equal(Object.keys(MODELS).length, 4);
+  for (const [name, m] of Object.entries(MODELS)) {
+    assert.ok(m.cost.input > 0 && m.cost.output > 0, name);
+  }
+});

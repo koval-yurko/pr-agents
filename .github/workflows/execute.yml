@@ -1,0 +1,108 @@
+# Called by run-agent.yml only.
+name: Execute agent
+on:
+  workflow_call:
+    inputs:
+      agent: { type: string, required: true }
+      app_id: { type: string, required: true }
+      run_id: { type: string, required: true }
+      pr: { type: string, required: true }
+      head_sha: { type: string, required: true }
+      context_artifact_id: { type: string, required: true }
+    secrets:
+      app_key: { required: true }
+      model_api_key: { required: true }
+      supabase_url: {}
+      supabase_service_key: {}
+      langfuse_base_url: {}
+      langfuse_public_key: {}
+      langfuse_secret_key: {}
+permissions: {}
+jobs:
+  # Untrusted: it works on PR code. No GitHub permissions and 1 secret, the capped model key.
+  agent:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions: {}
+    outputs:
+      artifact_id: ${{ steps.result.outputs.artifact-id }}
+    steps:
+      # A cancel during the set-up then reports no cost, and publish knows that the job started.
+      - run: |
+          mkdir -p result
+          echo '{"schema":1,"status":"failed","actions":[],"usage":{"costUsd":0,"estimated":false,"sessions":[]}}' > result/result.json
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: pr-agents
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24 }
+      - run: npm ci --ignore-scripts --no-audit --no-fund && npm run setup:opencode
+        working-directory: pr-agents
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.head_sha }}
+          path: pr
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { artifact-ids: "${{ inputs.context_artifact_id }}", path: context }
+      - run: node pr-agents/packages/core/src/jobs/agent.ts
+        env:
+          CONTEXT_DIR: ${{ github.workspace }}/context
+          RESULT_DIR: ${{ github.workspace }}/result
+          PR_DIR: ${{ github.workspace }}/pr
+          MODEL_API_KEY: ${{ secrets.model_api_key }}
+      - id: result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "result-${{ inputs.agent }}", path: result/, overwrite: true }
+  # Trusted: it never checks out or runs PR code. It also runs after a cancel, to record the cost.
+  publish:
+    needs: agent
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: pr-agents
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24 }
+      - run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+        working-directory: pr-agents
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { artifact-ids: "${{ inputs.context_artifact_id }}", path: context }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.agent.outputs.artifact_id # without an ID the action downloads all artifacts
+        continue-on-error: true # publish reports a missing result
+        with: { artifact-ids: "${{ needs.agent.outputs.artifact_id }}", path: result }
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app
+        with:
+          client-id: ${{ inputs.app_id }} # the App ID works here too
+          private-key: ${{ secrets.app_key }}
+          permission-issues: write
+          permission-pull-requests: write
+          permission-checks: ${{ inputs.agent != 'steward' && 'write' || 'read' }}
+      - run: node pr-agents/packages/core/src/jobs/publish.ts
+        env:
+          AGENT: ${{ inputs.agent }}
+          AGENT_JOB: ${{ needs.agent.result }}
+          APP_ID: ${{ inputs.app_id }}
+          RUN_ID: ${{ inputs.run_id }}
+          PR: ${{ inputs.pr }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+          CONTEXT_DIR: ${{ github.workspace }}/context
+          RESULT_DIR: ${{ github.workspace }}/result
+          GITHUB_APP_TOKEN: ${{ steps.app.outputs.token }}
+          SUPABASE_URL: ${{ secrets.supabase_url }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.supabase_service_key }}
+          LANGFUSE_BASE_URL: ${{ secrets.langfuse_base_url }}
+          LANGFUSE_PUBLIC_KEY: ${{ secrets.langfuse_public_key }}
+          LANGFUSE_SECRET_KEY: ${{ secrets.langfuse_secret_key }}

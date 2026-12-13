@@ -1,0 +1,139 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { classify, decide, type DecideInput } from "../src/route.ts";
+import type { AgentName } from "../src/types.ts";
+
+const OWN = [1, 2, 3];
+const ALL: AgentName[] = ["reviewer", "steward", "approvals"];
+const human = { login: "ann", type: "User" };
+const bot = { login: "x[bot]", type: "Bot" };
+const pr = { number: 7 };
+const triggers = (event: string, payload: unknown) =>
+  ALL.map((agent) => classify(event, payload, agent, OWN)?.trigger ?? null);
+
+const table: [string, string, object, (string | null)[]][] = [
+  // name, event, payload, expected trigger for reviewer, steward, approvals
+  ["opened", "pull_request", { action: "opened", pull_request: pr }, ["pr_opened", "pr_opened", "pr_opened"]],
+  ["reopened", "pull_request", { action: "reopened", pull_request: pr }, ["pr_opened", "pr_opened", "pr_opened"]],
+  ["ready", "pull_request", { action: "ready_for_review", pull_request: pr }, ["pr_opened", "pr_opened", "pr_opened"]],
+  ["push by our bot", "pull_request", { action: "synchronize", pull_request: pr, sender: bot }, ["pr_pushed", "pr_pushed", "pr_pushed"]],
+  ["edited", "pull_request", { action: "edited", pull_request: pr }, [null, null, "pr_edited"]],
+  ["closed", "pull_request", { action: "closed", pull_request: pr }, ["pr_closed", "pr_closed", null]],
+  ["labeled", "pull_request", { action: "labeled", pull_request: pr }, [null, null, null]],
+  ["review", "pull_request_review", { action: "submitted", pull_request: pr, sender: human }, ["review", "review", "review"]],
+  ["review by a bot", "pull_request_review", { action: "submitted", pull_request: pr, sender: bot }, [null, null, null]],
+  ["review comment", "pull_request_review_comment", { action: "created", pull_request: pr, sender: human }, ["review_comment", "review_comment", "review_comment"]],
+  ["CI run", "workflow_run", { action: "completed", workflow_run: { name: "CI", head_sha: "s" } }, [null, "ci_completed", null]],
+  ["our own workflow", "workflow_run", { action: "completed", workflow_run: { name: "PR Agents", head_sha: "s" } }, [null, null, null]],
+  ["external check", "check_run", { action: "completed", check_run: { name: "Vercel", head_sha: "s", app: { id: 99 } } }, [null, "ci_completed", null]],
+  ["our Reviewer check", "check_run", { action: "completed", check_run: { name: "PR Agents Review", head_sha: "s", app: { id: 1 } } }, [null, "reviewer_result", "reviewer_result"]],
+  ["a fake Reviewer check", "check_run", { action: "completed", check_run: { name: "PR Agents Review", head_sha: "s", app: { id: 99 } } }, [null, "ci_completed", null]],
+  ["our Approvals check", "check_run", { action: "completed", check_run: { name: "PR Agents Approvals", head_sha: "s", app: { id: 3 } } }, [null, null, null]],
+  ["status failure", "status", { state: "failure", sha: "s" }, [null, "ci_completed", null]],
+  ["status pending", "status", { state: "pending", sha: "s" }, [null, null, null]],
+  ["unknown event", "push", {}, [null, null, null]],
+];
+for (const [name, event, payload, expected] of table) {
+  test(`classifies: ${name}`, () => assert.deepEqual(triggers(event, payload), expected));
+}
+
+test("a CI event has the SHA and no PR number", () => {
+  const c = classify("status", { state: "error", sha: "abc" }, "steward", OWN);
+  assert.equal(c?.pr, null);
+  assert.equal(c?.sha, "abc");
+});
+
+const comment = (body: string, user = human, issue: object = { number: 7, pull_request: {} }) => ({ action: "created", issue, comment: { id: 5, body, user } });
+test("a command goes to its agent only", () => {
+  assert.deepEqual(triggers("issue_comment", comment("@pr-agents ping steward")), [null, "command", null]);
+  assert.equal(classify("issue_comment", comment("@pr-agents ping steward"), "steward", OWN)?.pr, 7);
+});
+test("an unknown command gives 1 suggestion, from Reviewer", () => {
+  assert.deepEqual(triggers("issue_comment", comment("@pr-agents revew")), ["suggest", null, null]);
+  assert.equal(classify("issue_comment", comment("@pr-agents revew"), "reviewer", OWN)?.commentText, "revew");
+});
+test("comments from bots, on issues and without the prefix are ignored", () => {
+  assert.deepEqual(triggers("issue_comment", comment("@pr-agents ping", bot)), [null, null, null]);
+  assert.deepEqual(triggers("issue_comment", comment("@pr-agents ping", human, { number: 7 })), [null, null, null]);
+  assert.deepEqual(triggers("issue_comment", comment("nice work")), [null, null, null]);
+});
+
+const input = (over: Partial<DecideInput> = {}, prOver: object = {}): DecideInput => ({
+  agent: "reviewer", trigger: "pr_pushed", command: null,
+  pr: { number: 7, state: "open", isDraft: false, isFork: false, body: "", author: { login: "ann", isBot: false }, headSha: "s", ...prOver },
+  actorPermission: "write", authorPermission: "write", monthCost: 0, monthlyCapUsd: 40, ...over,
+});
+const ping = { trigger: "command", command: { name: "ping", agent: "reviewer", arg: "" } } as const;
+const review = { trigger: "command", command: { name: "review", agent: "reviewer", arg: "" } } as const;
+
+test("an automatic run starts on a normal PR", () => {
+  assert.deepEqual(decide(input()), { run: true, group: "agent-reviewer-pr-7", cancel: true });
+  assert.deepEqual(decide(input({ agent: "steward" })), { run: true, group: "agent-steward-pr-7", cancel: false });
+});
+for (const [name, over, prOver] of [
+  ["a draft", {}, { isDraft: true }],
+  ["a fork", {}, { isFork: true }],
+  ["a bot author", {}, { author: { login: "b", isBot: true } }],
+  ["an author without write access", { authorPermission: "read" }, {}],
+  ["a closed PR", {}, { state: "closed" }],
+] as const) {
+  test(`an automatic run skips ${name} without a notice`, () => {
+    const d = decide(input(over, prOver));
+    assert.equal(d.run, false);
+    assert.equal(!d.run && d.notice, "none");
+  });
+}
+test("the closed event runs on a closed PR", () => {
+  assert.equal(decide(input({ trigger: "pr_closed" }, { state: "closed" })).run, true);
+});
+test("a command runs on a draft and on a fork", () => {
+  assert.equal(decide(input(review, { isDraft: true, isFork: true, author: { login: "eve", isBot: false } })).run, true);
+  assert.equal(decide(input({ ...review, authorPermission: "none" }, { isFork: true })).run, true);
+});
+test("a command without write access is ignored in silence", () => {
+  for (const actorPermission of ["read", "none"] as const) {
+    const d = decide(input({ ...review, actorPermission }));
+    assert.equal(!d.run && d.notice, "none");
+  }
+  assert.equal(decide(input({ ...review, actorPermission: "admin" })).run, true);
+  assert.equal(decide(input({ trigger: "suggest", actorPermission: "read" })).run, false);
+});
+test("the opt-out markers stop only the named agents", () => {
+  const off = (body: string) => ALL.map((agent) => !decide(input({ agent }, { body })).run);
+  assert.deepEqual(off("<!-- pr-agents-disable: steward -->"), [false, true, false]);
+  assert.deepEqual(off("text\n<!-- pr-agents-disable: reviewer|approvals -->"), [true, false, true]);
+  assert.deepEqual(off("<!-- pr-agents-steward-disable -->"), [false, true, false]);
+  assert.deepEqual(off("pr-agents-disable: steward"), [false, false, false]);
+});
+test("a command on an opted-out PR gets a reply", () => {
+  const d = decide(input(review, { body: "<!-- pr-agents-disable: reviewer -->" }));
+  assert.equal(!d.run && d.notice, "reply");
+});
+test("the monthly cap stops the run; a Supabase error does not", () => {
+  const at = (monthCost: number | null, monthlyCapUsd = 40) => decide(input({ monthCost, monthlyCapUsd }));
+  const d = at(40);
+  assert.equal(!d.run && d.notice, "budget");
+  assert.equal(at(39.99).run, true);
+  assert.equal(at(null).run, true);
+  assert.equal(at(null, 0).run, false);
+});
+test("ping and suggestions never cancel a review", () => {
+  const expected = { run: true, group: "agent-reviewer-pr-7-info", cancel: false };
+  assert.deepEqual(decide(input(ping)), expected);
+  assert.deepEqual(decide(input({ trigger: "suggest" })), expected);
+  assert.deepEqual(decide(input(review)), { run: true, group: "agent-reviewer-pr-7", cancel: true });
+});
+
+test("only a new review replaces a running review", () => {
+  const group = (over: Partial<DecideInput>) => decide(input(over));
+  const main = { run: true, group: "agent-reviewer-pr-7", cancel: true };
+  const info = { run: true, group: "agent-reviewer-pr-7-info", cancel: false };
+  const cmd = (name: "review always" | "review once" | "review stop" | "feedback") =>
+    ({ trigger: "command", command: { name, agent: "reviewer", arg: "" } }) as const;
+  for (const over of [{ trigger: "pr_opened" }, { trigger: "pr_pushed" }, { trigger: "pr_closed" }, cmd("review always"), cmd("review once")] as const) {
+    assert.deepEqual(group(over), main, JSON.stringify(over));
+  }
+  for (const over of [{ trigger: "review" }, { trigger: "review_comment" }, cmd("review stop"), cmd("feedback")] as const) {
+    assert.deepEqual(group(over), info, JSON.stringify(over));
+  }
+});

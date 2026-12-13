@@ -74,7 +74,7 @@ Epics Reviewer complete, Steward MVP and Approvals MVP can run in parallel after
 - Includes, protected rules, review levels, local mode `/review`.
 - Missed bugs.
 - The failed-case dataset and the review queue in Langfuse.
-- The offline replay with the gate that blocks a change when scores drop below the last `main` run.
+- The offline replay with the gate that blocks a change when scores drop below the last `master` run.
 - Learned rules as PRs to `REVIEW.md`.
 
 **Done when:**

@@ -1,0 +1,90 @@
+# 1 run of 1 agent: prepare (trusted), then agent (untrusted) and publish (trusted) in execute.yml.
+name: Run agent
+on:
+  workflow_call:
+    inputs:
+      agent: { type: string, required: true }
+      app_id: { type: string, required: true }
+      own_app_ids: { type: string, required: true }
+      config: { type: string, default: "" }
+    secrets:
+      app_key: { required: true }
+      model_api_key: { required: true }
+      supabase_url: {}
+      supabase_service_key: {}
+      langfuse_base_url: {}
+      langfuse_public_key: {}
+      langfuse_secret_key: {}
+permissions: {}
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      run: ${{ steps.prepare.outputs.run }}
+      run_id: ${{ steps.prepare.outputs.run_id }}
+      concurrency_group: ${{ steps.prepare.outputs.concurrency_group }}
+      cancel: ${{ steps.prepare.outputs.cancel }}
+      pr: ${{ steps.prepare.outputs.pr }}
+      head_sha: ${{ steps.prepare.outputs.head_sha }}
+      context_artifact_id: ${{ steps.context.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: pr-agents
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24 }
+      - run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+        working-directory: pr-agents
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app
+        with:
+          client-id: ${{ inputs.app_id }} # the App ID works here too
+          private-key: ${{ secrets.app_key }}
+          permission-contents: read
+          permission-pull-requests: write # the reaction on a PR comment needs it
+          permission-issues: write
+          permission-checks: ${{ inputs.agent == 'steward' && 'read' || 'write' }}
+      - id: prepare
+        run: node pr-agents/packages/core/src/jobs/prepare.ts
+        env:
+          AGENT: ${{ inputs.agent }}
+          APP_ID: ${{ inputs.app_id }}
+          OWN_APP_IDS: ${{ inputs.own_app_ids }}
+          AGENT_VERSION: ${{ job.workflow_sha }}
+          CONFIG: ${{ inputs.config }}
+          CONTEXT_DIR: ${{ github.workspace }}/context
+          GITHUB_APP_TOKEN: ${{ steps.app.outputs.token }}
+          SUPABASE_URL: ${{ secrets.supabase_url }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.supabase_service_key }}
+      - id: context
+        if: steps.prepare.outputs.run == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "context-${{ inputs.agent }}", path: context/, overwrite: true }
+  execute:
+    needs: prepare
+    if: needs.prepare.outputs.run == 'true'
+    # After prepare, so an ignored event cannot cancel a run. It covers agent and publish together.
+    concurrency:
+      group: ${{ needs.prepare.outputs.concurrency_group }}
+      cancel-in-progress: ${{ needs.prepare.outputs.cancel == 'true' }}
+      queue: ${{ needs.prepare.outputs.cancel == 'true' && 'single' || 'max' }}
+    uses: ./.github/workflows/execute.yml
+    with:
+      agent: ${{ inputs.agent }}
+      app_id: ${{ inputs.app_id }}
+      run_id: ${{ needs.prepare.outputs.run_id }}
+      pr: ${{ needs.prepare.outputs.pr }}
+      head_sha: ${{ needs.prepare.outputs.head_sha }}
+      context_artifact_id: ${{ needs.prepare.outputs.context_artifact_id }}
+    secrets:
+      app_key: ${{ secrets.app_key }}
+      model_api_key: ${{ secrets.model_api_key }}
+      supabase_url: ${{ secrets.supabase_url }}
+      supabase_service_key: ${{ secrets.supabase_service_key }}
+      langfuse_base_url: ${{ secrets.langfuse_base_url }}
+      langfuse_public_key: ${{ secrets.langfuse_public_key }}
+      langfuse_secret_key: ${{ secrets.langfuse_secret_key }}

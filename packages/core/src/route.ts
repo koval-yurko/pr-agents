@@ -1,0 +1,129 @@
+import type { Permission, Trigger } from "./artifacts.ts";
+import { type Command, parseComment } from "./commands.ts";
+import { AGENTS, type AgentName, THIN_WORKFLOW_NAME } from "./types.ts";
+
+export interface Classified {
+  trigger: Trigger;
+  command: Command | null;
+  commentText: string;
+  /** null: find the PR by its SHA. */
+  pr: number | null;
+  sha: string | null;
+}
+
+const PULL_REQUEST: Record<string, [Trigger, AgentName[]]> = {
+  opened: ["pr_opened", ["reviewer", "steward", "approvals"]],
+  reopened: ["pr_opened", ["reviewer", "steward", "approvals"]],
+  ready_for_review: ["pr_opened", ["reviewer", "steward", "approvals"]],
+  synchronize: ["pr_pushed", ["reviewer", "steward", "approvals"]],
+  edited: ["pr_edited", ["approvals"]],
+  closed: ["pr_closed", ["reviewer", "steward"]],
+};
+
+/** Which agent an event is for. null: not for this agent. */
+export function classify(eventName: string, payload: any, agent: AgentName, ownAppIds: number[]): Classified | null {
+  const event = (trigger: Trigger, pr: number | null, sha: string | null = null): Classified =>
+    ({ trigger, command: null, commentText: "", pr, sha });
+  switch (eventName) {
+    case "pull_request": {
+      const hit = Object.hasOwn(PULL_REQUEST, payload.action) ? PULL_REQUEST[payload.action]! : null;
+      return hit?.[1].includes(agent) ? event(hit[0], payload.pull_request.number) : null;
+    }
+    case "pull_request_review":
+    case "pull_request_review_comment":
+      // Our own reviews and replies arrive here too.
+      if (payload.sender.type === "Bot") return null;
+      return event(eventName === "pull_request_review" ? "review" : "review_comment", payload.pull_request.number);
+    case "issue_comment": {
+      if (payload.action !== "created" || !payload.issue.pull_request || payload.comment.user.type === "Bot") return null;
+      const command = parseComment(payload.comment.body ?? "");
+      if (!command) return null;
+      const pr: number = payload.issue.number;
+      if (command.name === "unknown") {
+        return agent === "reviewer" ? { ...event("suggest", pr), commentText: command.text } : null;
+      }
+      return command.agent === agent ? { ...event("command", pr), command, commentText: command.name } : null;
+    }
+    case "workflow_run":
+      if (agent !== "steward" || payload.workflow_run.name === THIN_WORKFLOW_NAME) return null;
+      return event("ci_completed", null, payload.workflow_run.head_sha);
+    case "check_run": {
+      const { name, head_sha: sha, app } = payload.check_run;
+      if (!ownAppIds.includes(app?.id)) return agent === "steward" ? event("ci_completed", null, sha) : null;
+      return name === AGENTS.reviewer.checkName && agent !== "reviewer" ? event("reviewer_result", null, sha) : null;
+    }
+    case "status":
+      return agent === "steward" && payload.state !== "pending" ? event("ci_completed", null, payload.sha) : null;
+    default:
+      return null;
+  }
+}
+
+export interface PrFacts {
+  number: number;
+  state: "open" | "closed";
+  isDraft: boolean;
+  isFork: boolean;
+  body: string;
+  author: { login: string; isBot: boolean };
+  headSha: string;
+}
+
+export interface DecideInput {
+  agent: AgentName;
+  trigger: Trigger;
+  command: Command | null;
+  pr: PrFacts;
+  actorPermission: Permission;
+  authorPermission: Permission;
+  /** null: Supabase did not answer. */
+  monthCost: number | null;
+  monthlyCapUsd: number;
+}
+
+export type Notice = "none" | "reply" | "budget";
+export type Decision =
+  | { run: true; group: string; cancel: boolean }
+  | { run: false; reason: string; notice: Notice };
+
+const canWrite = (p: Permission) => p === "admin" || p === "write";
+
+function optedOut(agent: AgentName, body: string): boolean {
+  if (agent === "steward" && /<!--\s*pr-agents-steward-disable\s*-->/i.test(body)) return true;
+  return [...body.matchAll(/<!--\s*pr-agents-disable:([^>]*)-->/gi)]
+    .some((m) => m[1]!.toLowerCase().split(/[|,\s]+/).includes(agent));
+}
+
+/** Only a new review or a closed PR makes the running review useless. */
+function startsReview(trigger: Trigger, command: Command | null): boolean {
+  return ["pr_opened", "pr_pushed", "pr_closed"].includes(trigger)
+    || (command !== null && ["review", "review always", "review once"].includes(command.name));
+}
+
+export function decide(input: DecideInput): Decision {
+  const { agent, trigger, command, pr } = input;
+  const skip = (reason: string, notice: Notice = "none"): Decision => ({ run: false, reason, notice });
+  const byComment = trigger === "command" || trigger === "suggest";
+
+  if (byComment) {
+    // Silence: a stranger must not be able to make the bot post.
+    if (!canWrite(input.actorPermission)) return skip("the commenter has no write access");
+  } else {
+    if (pr.state === "closed" && trigger !== "pr_closed") return skip("the PR is closed");
+    if (pr.isDraft) return skip("the PR is a draft");
+    if (pr.isFork) return skip("the PR is from a fork");
+    if (pr.author.isBot) return skip("a bot opened the PR");
+    if (!canWrite(input.authorPermission)) return skip("the PR author has no write access");
+  }
+  if (optedOut(agent, pr.body)) return skip(`the PR description turns ${agent} off`, byComment ? "reply" : "none");
+  if ((input.monthCost ?? 0) >= input.monthlyCapUsd) {
+    return skip(`the monthly budget of $${input.monthlyCapUsd} is used`, "budget");
+  }
+  // Other runs have their own group, so they never cancel or delay a main run.
+  const main = AGENTS[agent].concurrency === "cancel" ? startsReview(trigger, command) : trigger !== "suggest" && command?.name !== "ping";
+  return {
+    run: true,
+    group: `agent-${agent}-pr-${pr.number}${main ? "" : "-info"}`,
+    cancel: main && AGENTS[agent].concurrency === "cancel",
+  };
+}
