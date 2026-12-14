@@ -46,7 +46,7 @@ The three agents share one event router and one state store; only the agent logi
 5. **Trust boundary.** Config and instruction files (`REVIEW.md`, policy, steward skill, classifier definitions) are read from the base or default branch, never from the PR head. PR text, comments and code are treated as untrusted data in every prompt.
 6. **State store.** Per-PR state (last reviewed SHA, open findings with stable IDs, subscriptions, Steward watch status, Approvals evaluations) is kept as a hidden HTML-comment JSON marker in the bot's own summary comment or check output, so no external DB is needed in v1.
 7. **Concurrency.** One run per agent per PR at a time (Actions `concurrency` group `agent-<name>-pr-<n>`, cancel-in-progress for Reviewer, queue for Steward).
-8. **Drafts and forks.** Automatic runs skip draft PRs, PRs from forks and PRs opened by bots or users without write access. Comment commands still work on drafts and forks; for fork PRs the `agent` job gets only the capped model key (see Runtime), and nothing is pushed to the fork.
+8. **Drafts and forks.** Automatic runs skip draft PRs, PRs from forks and PRs opened by bots or users without write access. One exception: Approvals runs automatically on bot PRs from the same repo (see Approvals: bot PRs). Comment commands still work on drafts and forks; for fork PRs the `agent` job gets only the capped model key (see Runtime), and nothing is pushed to the fork.
 9. **Model config.** Model and effort per agent and per level set in a repo variable or `.pr-agents/config.yml` on the default branch. Defaults ("balanced", Reviewer level `standard`):
 
    | Stage | Default model |
@@ -64,7 +64,7 @@ The three agents share one event router and one state store; only the agent logi
    - **No total cap** across repos.
    - Defaults live in the `pr-agents` config; a repo may set lower values in `.pr-agents/config.yml`.
 11. **Observability.** Every run emits an OpenTelemetry trace (to Langfuse) with PR, agent, model, tokens, cost, findings and outcome.
-12. **Opt-out.** A PR body marker `<!-- pr-agents-disable: reviewer|steward|approvals -->` keeps an agent off that PR.
+12. **Opt-out.** A PR body marker `<!-- pr-agents-disable: reviewer|steward|approvals -->` keeps an agent off that PR. For Approvals, the check then says `action_required` and names the marker, so the marker cannot open the merge gate and the PR does not wait without a reason.
 
 ## Agent 1: Reviewer (Code Review)
 
@@ -172,6 +172,21 @@ Approvals reads a policy file, decides how many people must approve each PR, rep
 8. **Author seat:** on a PR opened by a write-access person, the author fills one seat without approving (so `seats: 1` can be self-met); exclude with `"!pr/authors"`. Steward commits add `bot:steward` to `pr/authors`, but a bot never fills a seat; a policy can test it, for example to ask for a human when Steward changed code.
 9. **Approval counting:** GitHub approving reviews or an `@pr-agents approve` comment (exact word, layer 1), on the latest commit or an earlier one that still counts.
 10. **After a push:** identical diff text keeps approvals; changed diff drops them unless `reuse` keeps them. The bot dismisses its own approval and re-approves only if the check passes again.
+
+**Bot PRs**
+
+Decided on 14 Dec 2026. These rules apply to a PR that a bot opened from a branch of the same repo, for example Dependabot, Renovate or the Steward App.
+
+- **Automatic run.** Approvals runs on the same events as for a PR by a person, so the required check always arrives. A review by a person also starts a run. Reviewer and Steward still skip bot PRs.
+- **Same policy.** The policy file decides, with no special result for bots. There is no author seat, because a bot never fills a seat. So `seats: 1` needs 1 person.
+- **Merge without a person.** Only a policy rule with `seats: 0` allows it. The rule must name the bot and the paths.
+- **Safe condition.** Use `ALL pr/authors = bot:dependabot` in such a rule, not `pr/opened_by` alone. A person can push commits to a branch that a bot opened, and `pr/opened_by` does not show this.
+- **Verified commits.** Anyone can write the name of a bot as the author of a Git commit. So a commit with a bot name that GitHub does not show as verified adds 2 entries to `pr/authors`: the bot name and an unknown author. `ALL pr/authors = bot:dependabot` is then false, so a person is needed. `ANY pr/authors = bot:steward` stays true, although Steward commits are not signed.
+- **Names in conditions.** `bot:<name>` in a condition matches a bot without write access, because GitHub reports the permission `none` for App bots. The write-access rule of the people lists applies to seats only.
+- **CI.** Conditions cannot read CI results. A repo that uses `seats: 0` must also require its CI checks in the ruleset.
+- **Dependabot secrets.** GitHub gives a run that Dependabot starts only the [Dependabot secrets](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-on-actions) of the repo, not the Actions secrets. So each repo that uses Dependabot stores the secrets of the Approvals job a second time, as Dependabot secrets with the same names. Change both copies when you rotate a key. Without them the run fails and the PR stays blocked, but a command by a person still works. Other bots get the Actions secrets.
+
+Rejected: a passing check for each bot PR (a bad dependency update can merge without a review), a fixed minimum of 1 person (the policy can already ask for it), a command on each bot PR (a person must repeat it after each push), and `pull_request_target` (fork PRs then also get secrets).
 
 **Classifiers**
 

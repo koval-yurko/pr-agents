@@ -120,9 +120,23 @@ Epics Reviewer complete, Steward MVP and Approvals MVP can run in parallel after
 - The built-in classifiers `reviewer/code_review` and `reviewer/diff`.
 - The check, the comment, modes with observe mode, the recommended ruleset, protected files.
 - Policy validation and Approvals signals.
+- Opt-out marker `pr-agents-disable: approvals` (PRD: shared platform, opt-out). Today an automatic run stops without a check, so a PR with a required check waits and shows no reason:
+  - `packages/core/src/route.ts`: for an automatic Approvals run on such a PR, `decide` returns a new notice in place of `none`. Reviewer and Steward stay silent.
+  - `packages/core/src/jobs/prepare.ts`: for this notice, post the check with `action_required`, and name the marker in the text. The budget case is the model. Do not use `neutral`, because GitHub accepts it as passed.
+  - `prepare` stops before it reads the marker when a trigger has no handler. So each automatic Approvals trigger needs a handler, also `pr_edited`, which starts a run when a person adds or removes the marker.
+  - `README.md`: say that the marker blocks the PR when the check is required.
+- Bot PRs from the same repo (PRD: Approvals, bot PRs):
+  - `templates/pr-agents.yml`: the `approvals` job no longer skips PRs with a bot author. It still skips forks. The `reviewer` and `steward` jobs do not change.
+  - `packages/core/src/route.ts`: for Approvals, `decide` skips neither a bot author nor a bot without write access. GitHub reports the permission `none` for App bots, so the write-access test must not apply to them.
+  - `pr/authors`: a commit with a bot name that GitHub does not show as verified adds the bot name and an unknown author.
+  - `README.md`: the setup lists the Dependabot secrets, and says that a key rotation changes both copies.
+  - Set the Dependabot secrets in the sandbox. The user adds `APPROVALS_APP_KEY`, because agents have no access to the App keys.
 
 **Done when:**
 - The required check blocks and allows merges on the sandbox as the policy says.
+- On a real Dependabot PR in the sandbox, the check arrives without a command, and again after a rebase. It blocks with `seats: 1` until a person approves in the GitHub review screen. It passes alone with a `seats: 0` rule for Dependabot, and it blocks again after a person pushes a commit to that branch.
+- Do not make the check required in a repo before the Dependabot test passes.
+- A sandbox PR with the opt-out marker shows the reason and stays blocked. It can merge after a person removes the marker and the policy passes, and it is blocked again when the marker returns. A trial with a stub handler proved this on 14 Dec 2026 ([sandbox PR 7](https://github.com/koval-yurko/pr-agents-sandbox/pull/7)).
 - The test table for each Approvals rule passes.
 - The `bot:steward` rule (author seat) needs Steward PRs to test, so test it after epic Steward MVP.
 

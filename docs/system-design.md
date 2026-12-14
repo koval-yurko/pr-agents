@@ -82,7 +82,7 @@ The trust-split spike proved a 2-job split. Real agents also need inputs that re
 flowchart LR
   EV["GitHub event"] --> T["Thin workflow<br/>in target repo"]
   T --> R["route<br/>(trusted, read token)"]
-  R -- "skip: draft, fork, opt-out,<br/>no permission, budget" --> X["tip comment or<br/>'skipped' check"]
+  R -- "skip: draft, fork, bot PR (not Approvals),<br/>opt-out, no permission, budget" --> X["tip comment or<br/>'skipped' check"]
   R --> P["prepare<br/>(trusted, read token)"]
   P -- "artifact: context/" --> A["agent<br/>(untrusted, NO GitHub token,<br/>capped model key)"]
   A -- "artifact: result/" --> PB["publish<br/>(trusted, write token)"]
@@ -193,6 +193,7 @@ flowchart LR
 
 - **The decision is code.** The policy parser, validator and evaluator are deterministic TypeScript in `packages/approvals`. Only custom classifiers use an LLM, in the `agent` job. Classifier output is data that the evaluator reads.
 - **Merge gate (merge-gate spike).** GitHub does not count App approvals. The required check `PR Agents Approvals`, pinned to the Approvals App, is the gate (Approvals: recommended ruleset). The bot's approving review is for information.
+- **Bot PRs.** Approvals also runs automatically on bot PRs from the same repo, so the required check always arrives. The normal policy decides, and a bot never fills a seat (Approvals: bot PRs). A run that Dependabot starts reads its keys from the Dependabot secrets of the repo.
 - **Policy changes in a PR** are validated only (Approvals: policy file, validation); the evaluator always uses the default-branch policy.
 
 ### 6.4 Feedback and evals
@@ -272,6 +273,7 @@ erDiagram
 | Feedback poisoning | Fake replies to train rules | Only write-access feedback counts (feedback trust); rules become active only through a human-merged PR (learned rules) |
 | Runaway Steward | Fix, fail, fix loop | Attempt and push limits in trusted code (Steward loop guard) |
 | Fork PR with secrets | `issue_comment` command on a fork | `agent` gets only the capped key; nothing is pushed to forks (drafts and forks) |
+| A person hides a change in a bot PR | Push to the bot branch, or a false bot name in a commit, under a rule with `seats: 0` | The rule tests `ALL pr/authors`, and an unverified commit with a bot name also adds an unknown author (Approvals: bot PRs) |
 | Approval without a human | Bot code plus bot approval | `bot:steward` in `pr/authors`; a policy can require a human (Approvals: author seat) |
 
 **Remaining risk:** the capped model key and the code of a public repo can leave the runner, because hosted runners do not filter outbound traffic. Accepted for v1; rotate the key on suspicion.
