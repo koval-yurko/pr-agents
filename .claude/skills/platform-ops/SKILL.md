@@ -55,7 +55,7 @@ printenv SUPABASE_URL | tr -d '\n' | gh secret set SUPABASE_URL -R koval-yurko/p
 - **Cancel.** Comment a ping, wait until the `agent` job runs, then use `gh run cancel`. Expect that `publish` still runs and posts nothing.
 - **Compare the cost.** The cost in the reply, in `runs` and in Langfuse must be equal. Langfuse: `GET $LANGFUSE_BASE_URL/api/public/v2/observations?traceId=<trace_id>&fields=core,basic,model,usage,metrics` with the public and secret key as basic auth.
 
-- **Planted cases.** Do this after each change of a Reviewer prompt or model. Open 1 new PR for each case, with the title from `evals/cases.json` and an empty body. When all reviews are complete, run `GITHUB_TOKEN=$(gh auth token) node evals/compare.ts <case id> <PR number>`. Expect exit code 0 for all 10. All 10 cost about $1. Then close the PRs. A second review needs a new PR.
+- **Planted cases.** Do this after each change of a Reviewer prompt or model. Open 1 new PR for each case, with the title from `evals/cases.json` and an empty body. When all reviews are complete, run `GITHUB_TOKEN=$(gh auth token) node evals/compare.ts <case id> <PR number>`. Expect exit code 0 for all 10. All 10 cost $0.50 to $0.80. Then close the PRs. A second review needs a new PR.
 - **Test a branch of this repo.** Push it, then change `run-agent.yml@master` to `run-agent.yml@<branch>` for 1 agent in the workflow on the sandbox `main`. Change it back after the test.
 - **Fix and return.** On a PR with 2 bugs, push a fix for 1. Expect 1 resolved thread and no new comment. Bring the bug back: expect a new comment.
 - **No repeated review.** Push an empty commit. Expect "Review not repeated" and the cost 0 in `runs`.
