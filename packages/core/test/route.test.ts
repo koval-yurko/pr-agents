@@ -61,7 +61,7 @@ test("comments from bots, on issues and without the prefix are ignored", () => {
 const input = (over: Partial<DecideInput> = {}, prOver: object = {}): DecideInput => ({
   agent: "reviewer", trigger: "pr_pushed", command: null,
   pr: { number: 7, state: "open", isDraft: false, isFork: false, body: "", author: { login: "ann", isBot: false }, headSha: "s", ...prOver },
-  actorPermission: "write", authorPermission: "write", monthCost: 0, monthlyCapUsd: 40, ...over,
+  actorPermission: "write", authorPermission: "write", monthCost: 0, monthlyCapUsd: 40, reviewerMode: "every_push", ...over,
 });
 const ping = { trigger: "command", command: { name: "ping", agent: "reviewer", arg: "" } } as const;
 const review = { trigger: "command", command: { name: "review", agent: "reviewer", arg: "" } } as const;
@@ -136,4 +136,29 @@ test("only a new review replaces a running review", () => {
   for (const over of [{ trigger: "review" }, { trigger: "review_comment" }, cmd("review stop"), cmd("feedback")] as const) {
     assert.deepEqual(group(over), info, JSON.stringify(over));
   }
+});
+
+test("once ignores pushes, manual ignores pushes and opened PRs, and both still run commands and pr_closed", () => {
+  const run = (reviewerMode: "once" | "manual", over: Partial<DecideInput>) => decide(input({ reviewerMode, ...over })).run;
+  assert.deepEqual([run("once", { trigger: "pr_pushed" }), run("manual", { trigger: "pr_pushed" })], [false, false]);
+  assert.deepEqual([run("once", { trigger: "pr_opened" }), run("manual", { trigger: "pr_opened" })], [true, false]);
+  for (const mode of ["once", "manual"] as const) {
+    assert.equal(run(mode, review), true);
+    assert.equal(run(mode, { trigger: "pr_closed" }), true);
+  }
+  assert.equal(decide(input({ agent: "steward", reviewerMode: "manual" })).run, true);
+});
+test("a closed draft runs for pr_closed", () => {
+  const closed = (over: object) => decide(input({ trigger: "pr_closed" }, { state: "closed", ...over })).run;
+  assert.equal(closed({ isDraft: true }), true);
+  assert.equal(closed({ isFork: true }), false);
+  assert.equal(closed({ author: { login: "b", isBot: true } }), false);
+});
+test("a review command on a closed PR gets a reply, but ping still runs", () => {
+  assert.deepEqual(decide(input(review, { state: "closed" })), { run: false, reason: "the PR is closed", notice: "reply" });
+  assert.equal(decide(input(ping, { state: "closed" })).run, true);
+});
+test("a closed PR over the budget gives no notice", () => {
+  const d = decide(input({ trigger: "pr_closed", monthCost: 40 }, { state: "closed" }));
+  assert.equal(!d.run && d.notice, "none");
 });

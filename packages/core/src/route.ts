@@ -1,4 +1,5 @@
 import type { Permission, Trigger } from "./artifacts.ts";
+import type { Config } from "./config.ts";
 import { type Command, parseComment } from "./commands.ts";
 import { AGENTS, type AgentName, THIN_WORKFLOW_NAME } from "./types.ts";
 
@@ -79,6 +80,7 @@ export interface DecideInput {
   /** null: Supabase did not answer. */
   monthCost: number | null;
   monthlyCapUsd: number;
+  reviewerMode: Config["reviewer"]["mode"];
 }
 
 export type Notice = "none" | "reply" | "budget";
@@ -108,16 +110,23 @@ export function decide(input: DecideInput): Decision {
   if (byComment) {
     // Silence: a stranger must not be able to make the bot post.
     if (!canWrite(input.actorPermission)) return skip("the commenter has no write access");
+    if (pr.state === "closed" && command?.agent === "reviewer" && command.name.startsWith("review")) {
+      return skip("the PR is closed", "reply");
+    }
   } else {
     if (pr.state === "closed" && trigger !== "pr_closed") return skip("the PR is closed");
-    if (pr.isDraft) return skip("the PR is a draft");
+    // A closed draft still gets its final judgement.
+    if (pr.isDraft && !(agent === "reviewer" && trigger === "pr_closed")) return skip("the PR is a draft");
     if (pr.isFork) return skip("the PR is from a fork");
     if (pr.author.isBot) return skip("a bot opened the PR");
     if (!canWrite(input.authorPermission)) return skip("the PR author has no write access");
+    if (agent === "reviewer" && trigger === "pr_pushed" && input.reviewerMode !== "every_push") return skip("reviewer.mode ignores pushes");
+    if (agent === "reviewer" && trigger === "pr_opened" && input.reviewerMode === "manual") return skip("reviewer.mode is manual");
   }
   if (optedOut(agent, pr.body)) return skip(`the PR description turns ${agent} off`, byComment ? "reply" : "none");
   if ((input.monthCost ?? 0) >= input.monthlyCapUsd) {
-    return skip(`the monthly budget of $${input.monthlyCapUsd} is used`, "budget");
+    // A closed PR is not worth a notice.
+    return skip(`the monthly budget of $${input.monthlyCapUsd} is used`, pr.state === "closed" ? "none" : "budget");
   }
   // Other runs have their own group, so they never cancel or delay a main run.
   const main = AGENTS[agent].concurrency === "cancel" ? startsReview(trigger, command) : trigger !== "suggest" && command?.name !== "ping";

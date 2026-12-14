@@ -20,6 +20,7 @@ export const configSchema = z.strictObject({
   models: z.record(z.enum(STAGES), modelChoice),
   capsUsd: z.strictObject({ reviewer: usd, steward: usd, approvals: usd }),
   monthlyCapUsd: usd,
+  reviewer: z.strictObject({ mode: z.enum(["every_push", "once", "manual"]) }),
 });
 export type Config = z.infer<typeof configSchema>;
 export type ModelChoice = z.infer<typeof modelChoice>;
@@ -28,6 +29,7 @@ const overrideSchema = z.strictObject({
   models: z.partialRecord(z.enum(STAGES), modelChoice.partial()).optional(),
   capsUsd: configSchema.shape.capsUsd.partial().optional(),
   monthlyCapUsd: usd.optional(),
+  reviewer: configSchema.shape.reviewer.partial().optional(),
 });
 
 const DEFAULTS: Config = {
@@ -42,6 +44,7 @@ const DEFAULTS: Config = {
   },
   capsUsd: { reviewer: AGENTS.reviewer.capUsd, steward: AGENTS.steward.capUsd, approvals: AGENTS.approvals.capUsd },
   monthlyCapUsd: 40,
+  reviewer: { mode: "every_push" },
 };
 
 export class ConfigError extends Error {}
@@ -70,6 +73,7 @@ export function loadConfig(fileYaml: string | null, variableYaml: string | null)
   for (const [source, yaml] of [[".pr-agents/config.yml", fileYaml], ["variable PR_AGENTS_CONFIG", variableYaml]] as const) {
     const over = parseOverride(source, yaml);
     for (const stage of STAGES) Object.assign(config.models[stage], over.models?.[stage]);
+    Object.assign(config.reviewer, over.reviewer);
     for (const agent of Object.keys(AGENTS) as AgentName[]) {
       const cap = over.capsUsd?.[agent];
       if (cap !== undefined) config.capsUsd[agent] = lower(`capsUsd.${agent}`, cap, DEFAULTS.capsUsd[agent]);

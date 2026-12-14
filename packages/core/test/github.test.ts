@@ -18,7 +18,7 @@ function fake(routes: Record<string, Reply>) {
 }
 
 const pull = (over: object = {}) => ({
-  number: 7, state: "open", draft: false, title: "T", body: null, user: { login: "ann", type: "User" },
+  number: 7, state: "open", draft: false, merged: false, title: "T", body: null, user: { login: "ann", type: "User" },
   head: { sha: "h", repo: { full_name: "o/r" } }, base: { sha: "b", ref: "main" }, ...over,
 });
 
@@ -26,7 +26,7 @@ test("pr reads the facts, with an empty body for null", async () => {
   const { gh } = fake({ "GET /repos/o/r/pulls/7": { body: pull() } });
   assert.deepEqual(await gh.pr(7), {
     number: 7, state: "open", isDraft: false, isFork: false, title: "T", body: "",
-    author: { login: "ann", isBot: false }, headSha: "h", baseSha: "b", baseRef: "main",
+    author: { login: "ann", isBot: false }, headSha: "h", baseSha: "b", baseRef: "main", merged: false,
   });
 });
 

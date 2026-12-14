@@ -41,6 +41,7 @@ export async function runAgent(input: AgentInput): Promise<void> {
     status,
     actions: value?.actions ?? [{ type: "comment", body: `The run stopped at its cost cap of $${capUsd} and has no result.` }],
     ...(value?.state === undefined ? {} : { state: value.state }),
+    ...(value?.review === undefined ? {} : { review: value.review }),
     usage,
   });
 }

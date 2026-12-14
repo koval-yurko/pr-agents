@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { commandSchema } from "./commands.ts";
 import { configSchema } from "./config.ts";
+import { reviewResultSchema } from "./findings.ts";
 
 const MAX_BYTES = 5_000_000;
 
@@ -42,6 +43,8 @@ export const contextSchema = z.strictObject({
   agentVersion: z.string(),
   traceId: z.string(),
   state: z.unknown(),
+  /** The output of the handler `collect`. Untrusted text may be in it. */
+  input: z.unknown().optional(),
 });
 export type RunContext = z.infer<typeof contextSchema>;
 
@@ -77,6 +80,7 @@ const resultSchema = z.strictObject({
   status: z.enum(["done", "cap_reached", "failed"]),
   actions: z.array(actionSchema).max(20),
   state: z.unknown().optional(),
+  review: reviewResultSchema.optional(),
   usage: z.strictObject({ costUsd: count, estimated: z.boolean(), sessions: z.array(sessionSchema) }),
 });
 export type AgentResult = z.infer<typeof resultSchema>;

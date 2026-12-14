@@ -24,7 +24,7 @@ function recorder() {
 }
 const prData = (over: Partial<PrData> = {}): PrData => ({
   number: 7, state: "open", isDraft: false, isFork: false, title: "T", body: "", author: { login: "ann", isBot: false },
-  headSha: "h", baseSha: "b", baseRef: "main", ...over,
+  headSha: "h", baseSha: "b", baseRef: "main", merged: false, ...over,
 });
 
 function setup(over: Partial<PrepareInput> = {}, gh: Partial<GitHub> = {}, store: Partial<Store> = {}) {
@@ -54,7 +54,7 @@ const pushEvent = { eventName: "pull_request", payload: { action: "synchronize",
 test("prepare accepts a command: reaction, context and run row", async () => {
   const { r, input } = setup();
   const out = await prepare(input);
-  assert.deepEqual({ ...out, run_id: "" }, { run: "true", run_id: "", concurrency_group: "agent-reviewer-pr-7-info", cancel: "false", pr: "7", head_sha: "h" });
+  assert.deepEqual({ ...out, run_id: "" }, { run: "true", run_id: "", concurrency_group: "agent-reviewer-pr-7-info", cancel: "false", collect: "false", pr: "7", head_sha: "h" });
   assert.deepEqual(r.names(), ["react", "startRun"]);
   const context = readArtifact(input.contextDir, "context");
   assert.equal(context.runId, out.run_id);
@@ -69,6 +69,13 @@ test("an automatic run gets the state and no reaction", async () => {
   assert.equal((await prepare(input)).run, "true");
   assert.deepEqual(r.names(), ["startRun"]);
   assert.deepEqual(readArtifact(input.contextDir, "context").state, { last: "x" });
+});
+
+test("prepare says if the run needs collect, and then does not read the state", async () => {
+  const collecting: Handler = { ...noop, collect: async () => ({}) };
+  const { input } = setup({ ...pushEvent, handlers: { "reviewer:pr_pushed": collecting } }, { readState: () => assert.fail("readState") });
+  assert.equal((await prepare(input)).collect, "true");
+  assert.equal(readArtifact(input.contextDir, "context").state, null);
 });
 
 test("an event without a handler makes no API call", async () => {
@@ -147,6 +154,14 @@ test("agent writes the actions, the state and the cost, without the key", async 
   const { result, error } = await agentJob(async () => ({ actions: [{ type: "comment", body: "key sk-1" }], state: { n: 1 } }));
   assert.equal(error, undefined);
   assert.deepEqual(result, { schema: 1, status: "done", actions: [{ type: "comment", body: "key ***" }], state: { n: 1 }, usage: usage(0.2) });
+});
+
+test("agent passes the review result on, also at the cap", async () => {
+  const review = { kind: "feedback" } as const;
+  const { result } = await agentJob(async () => ({ actions: [], review }));
+  assert.deepEqual(result.review, review);
+  const capped = asWithOpenCode(async () => ({ value: { actions: [], review }, status: "cap_reached", usage: usage(3) }));
+  assert.deepEqual((await agentJob(async () => ({ actions: [] }), capped)).result.review, review);
 });
 
 test("agent reports the cap when the handler has no partial result", async () => {
