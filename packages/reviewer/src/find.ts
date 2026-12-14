@@ -106,15 +106,15 @@ A later step checks each candidate again. So do not hide a bug that has a real s
 
 Your last message is only 1 JSON object, without other text:
 
-{"candidates": [{"path": "...", "line": 1, "severity": "important", "category": "${lens.category}", "title": "...", "explanation": "...", "evidence": "...", "fix": "..."}]}
+{"candidates": [{"path": "...", "line": 1, "severity": "important", "category": "${lens.category}", "evidence": "...", "explanation": "...", "title": "...", "fix": "..."}]}
 
 - path: exactly the path inside the quotes after "=== File:" in the diff. Only files in the diff.
 - line: the number of 1 line in the new file, as the diff shows it. Use the line that causes the bug, if possible an added line. For removed code, use the nearest line that still exists.
 - severity: ${severitySchema.options.join(", ")}.
 - category: ${categorySchema.options.join(", ")}.
-- title: the wrong result and when it happens, in 1 short sentence of at most 100 characters. It must agree with the explanation.
-- explanation: the situation and the wrong result of the title, in 1 to 3 short sentences with simple words. An example must show the wrong result: calculate it step by step before you write it, and write only the final example.
-- evidence: what you read that proves it, with file names and lines.
+- evidence: what you read that proves it, with file names and lines. Calculate your example here, step by step.
+- explanation: the situation and its wrong result, in 1 to 3 short sentences with simple words. Use only the final example, with the values from the evidence. Do not write about inputs that the code handles correctly.
+- title: the same wrong result and when it happens, in 1 short sentence of at most 100 characters. Write it after the explanation. It names 1 result: when the code throws, do not say that it returns a value.
 - fix: the smallest correction of this 1 problem, as a short text or code. null when you are not sure.
 
 Each candidate names only 1 problem: 1 wrong result with 1 cause. Different inputs that give the same wrong result for the same cause are 1 problem. Write no side remarks: nothing about another result, another weakness or a possible improvement, also not in the fix. A person must be able to say "fixed" or "not fixed" for the whole text. When the other problem is a real bug by the rules above, make a separate candidate for it. When it is not, leave it out.

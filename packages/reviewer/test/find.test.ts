@@ -146,3 +146,12 @@ test("the limit of 10 candidates keeps the most severe ones", async () => {
   ]);
   assert.deepEqual((await find(oc, sampleShared())).candidates.map((c) => c.line), [12, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
 });
+
+test("the finder writes the title after the evidence and the explanation, about 1 problem", async () => {
+  const { oc, asks } = fakeRunner(() => ({ candidates: [] }));
+  await find(oc, sampleShared());
+  for (const { prompt } of asks) {
+    assert.match(prompt, /"evidence": "\.\.\.", "explanation": "\.\.\.", "title": "\.\.\.", "fix"/);
+    assert.match(prompt, /only 1 problem[^\n]*no side remarks/);
+  }
+});
