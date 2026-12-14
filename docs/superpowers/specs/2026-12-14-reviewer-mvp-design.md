@@ -117,7 +117,7 @@ A run that stops after its comments but before its check leaves no state. The ne
    - 1 for each "Always check" rule, at most 5. More rules share the fifth session.
 
    Each finder returns at most 10 candidates: path, line in the new code, severity, category, title, explanation, evidence and an optional fix.
-3. **Group.** Code drops a candidate when its file is not in the diff. Then 1 cheap session (`reviewer.rank`) joins candidates that name the same bug, and matches them with the known findings. A match needs the same file, so a renamed file can get its findings again. When the model is not sure, there is no match. An answer with an unknown finding ID is a wrong answer. Code also corrects a missed match: a candidate belongs to a known finding that is not `fixed` when both have the same ID without its suffix and the lines are at most 3 apart. Such a finding also wins over a `fixed` one. What happens with a match:
+3. **Group.** Code drops a candidate when its file is not in the diff. Then 1 cheap session (`reviewer.rank`) joins candidates that name the same bug, and matches them with the known findings. A match needs the same file, so a renamed file can get its findings again. When the model is not sure, there is no match. An answer with an unknown finding ID is a wrong answer. Code also corrects a missed match: a candidate belongs to a known finding that is not `fixed` when both have the same ID without its suffix and the lines are at most 3 apart. Code does not do this when another group of the answer already has this known finding: then it is another bug. Such a finding also wins over a `fixed` one. What happens with a match:
 
    | The known finding is | Result |
    | --- | --- |

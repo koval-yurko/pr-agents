@@ -11,13 +11,11 @@ export interface Group {
   returnOf: string | null;
 }
 
-/** An ID that is not known is a wrong answer. */
-const answerSchema = (known: KnownFinding[]) => z.object({
-  groups: z.array(z.object({
-    candidates: z.array(z.int()),
-    known: z.string().nullable().default(null).refine((id) => id === null || known.some((k) => k.id === id)),
-  })),
-});
+/** An ID that is not known is a wrong answer. Without known findings, each value can only mean null. */
+const answerSchema = (known: KnownFinding[]) => {
+  const id = z.string().nullable().default(null).refine((id) => id === null || known.some((k) => k.id === id));
+  return z.object({ groups: z.array(z.object({ candidates: z.array(z.int()), known: known.length ? id : id.catch(null) })) });
+};
 
 export const jsonLines = (items: object[]) => items.map((i) => JSON.stringify(i)).join("\n") || "none";
 
@@ -87,13 +85,15 @@ export async function group(
 
   const joined: { members: Candidate[]; match?: KnownFinding }[] = [];
   const ids = new Map(inDiff.map((c) => [c, idOf(c)]));
+  /** Known findings that a group of the answer has. A group without a match is then another bug, also on the same line. */
+  const claimed = new Set<KnownFinding>();
   /** The nearest known finding that is not fixed, with the ID of a candidate or of the fixed match, at most 3 lines away. */
   const knownById = (members: Candidate[], fixed?: KnownFinding): KnownFinding | undefined => {
     const distance = (k: KnownFinding, from: Candidate[], first?: string) => Math.min(...from
       .filter((c) => c.path === k.path && [ids.get(c), first].includes(baseId(k.id))).map((c) => Math.abs(c.line - k.line)));
     const near = (k: KnownFinding) => distance(k, members, fixed && baseId(fixed.id));
     // A nearer candidate with this ID is an equal line at another place, so the known finding belongs to that one.
-    return known.filter((k) => k.status !== "fixed" && near(k) <= 3 && near(k) <= distance(k, inDiff)).sort((a, b) => near(a) - near(b))[0];
+    return known.filter((k) => k.status !== "fixed" && (fixed || !claimed.has(k)) && near(k) <= 3 && near(k) <= distance(k, inDiff)).sort((a, b) => near(a) - near(b))[0];
   };
   const add = (members: Candidate[], answered?: KnownFinding): void => {
     // The session can miss a match, and then a known finding would be posted again.
@@ -105,6 +105,7 @@ export async function group(
   };
   try {
     const answer = await askJson(oc, { name: "group", model: s.context.config.models["reviewer.rank"], prompt: groupPrompt(s, inDiff, known) }, answerSchema(known));
+    for (const k of known) if (answer.groups.some((g) => g.known === k.id && g.candidates.some((i) => inDiff[i]?.path === k.path))) claimed.add(k);
     const left = new Set(inDiff.keys());
     for (const g of [...answer.groups, ...inDiff.map((_, i) => ({ candidates: [i], known: null }))]) {
       // delete is false for an index that does not exist or is already in a group.

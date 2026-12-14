@@ -37,7 +37,7 @@ When an App gets a new permission later, accept it for the installation at `http
 
 It looks for bugs, not for style. Each finding is a comment on its line. GitHub does not accept a comment on each line: such a finding is only in the list of the check. The check `PR Agents Review` lists all open findings and is always neutral, so it never blocks a merge.
 
-- **Push:** it checks the open findings again, resolves the fixed ones and posts only new Important findings. When the PR has the same changes as before, it repeats nothing and uses no model.
+- **Push:** it checks the open findings again, resolves the fixed ones and posts only new Important findings. When the PR has the same changes as before, it repeats nothing and uses no model. Exception: when an Important finding was resolved since then, it does 1 full review.
 - **Reply in a thread:** on the next push or review, it resolves the finding or answers 1 time.
 - **`@pr-agents review`:** a new full review.
 - **`@pr-agents feedback <text>`:** saves a note about the Reviewer. A 👎 on a finding counts too.

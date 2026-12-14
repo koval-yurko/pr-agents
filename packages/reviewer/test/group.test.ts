@@ -129,3 +129,25 @@ test("a near known finding that is not fixed wins over a match with its fixed on
     assert.deepEqual(await run(id, known({ id: `${fixed}-2`, status: "fixed" })), back);
   }
 });
+
+test("a second bug on the line of a known finding stays, when another group of the answer has this known finding", async () => {
+  const [a, b] = [candidate({ title: "a" }), candidate({ title: "b" })];
+  const s = sampleShared({ input: { known: [known({ id: open })] } });
+  const groups = [{ candidates: [0], known: null }, { candidates: [1], known: open }];
+  for (const answer of [groups, [...groups].reverse()]) {
+    assert.deepEqual(await group(fakeRunner(() => ({ groups: answer })).oc, s, [a, b], open), { groups: [{ candidate: a, returnOf: null }], stillOpen: [open] });
+  }
+  // A group without a candidate does not have the known finding.
+  const empty = fakeRunner(() => ({ groups: [{ candidates: [0], known: null }, { candidates: [], known: open }] }));
+  assert.deepEqual(await group(empty.oc, s, [a], open), { groups: [], stillOpen: [open] });
+});
+
+test("without known findings each value of known is null, so the session does not run again", async () => {
+  // The fallback would join these 2 candidates.
+  const [a, b] = [candidate({ title: "a" }), candidate({ line: 12, title: "b" })];
+  for (const value of ["none", "", 0, undefined]) {
+    const { oc, asks } = fakeRunner(() => ({ groups: [{ candidates: [0], known: value }, { candidates: [1], known: value }] }));
+    assert.deepEqual((await group(oc, sampleShared(), [a, b])).groups.map((g) => g.candidate.title), ["a", "b"]);
+    assert.equal(asks.length, 1);
+  }
+});
