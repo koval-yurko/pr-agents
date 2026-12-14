@@ -35,4 +35,7 @@ test("the review result refuses wrong IDs, long texts and unknown keys", () => {
   bad({ fingerprint: "abc" });
   bad({ notes: Array(21).fill("n") });
   bad({ summary: "x".repeat(1501) });
+  const outcome = { id: "0123456789ab", outcome: "fixed", reason: "r" };
+  assert.throws(() => reviewResultSchema.parse({ kind: "final", outcomes: Array(1001).fill(outcome) }));
+  assert.ok(reviewResultSchema.parse({ kind: "final", outcomes: Array(1000).fill(outcome) }));
 });

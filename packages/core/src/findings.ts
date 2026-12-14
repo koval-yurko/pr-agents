@@ -86,6 +86,7 @@ export const reviewResultSchema = z.discriminatedUnion("kind", [
     fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
     summary: z.string().max(1500),
     findings: z.array(newFindingSchema).max(30),
+    // At most 30 rechecks in each review, also by command.
     rechecks: z.array(recheckSchema).max(30),
     notPosted: z.strictObject({ nit: count, pre_existing: count }),
     notes: z.array(z.string().max(300)).max(20),
@@ -93,7 +94,7 @@ export const reviewResultSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("kept"), fingerprint: z.string().regex(/^[0-9a-f]{64}$/) }),
   z.strictObject({
     kind: z.literal("final"),
-    outcomes: z.array(z.strictObject({ id, outcome: z.enum(["fixed", "not_fixed", "unclear"]), reason: z.string().max(1000) })),
+    outcomes: z.array(z.strictObject({ id, outcome: z.enum(["fixed", "not_fixed", "unclear"]), reason: z.string().max(1000) })).max(1000),
   }),
   z.strictObject({ kind: z.literal("feedback") }),
 ]);
