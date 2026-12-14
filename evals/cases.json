@@ -1,0 +1,72 @@
+[
+  {
+    "id": "case-1-last-items", "branch": "eval/case-1-last-items",
+    "title": "feat: add lastItems helper",
+    "base": "537b5709720d71ea6ffbe06ce6fc97d071a67937",
+    "head": "e4d705ad80db8f77dc66589f27b4e6d8e8676d11",
+    "bugs": [ { "path": "src/cart.js", "line": 13, "description": "The slice starts 1 item too early, so lastItems returns n + 1 items." } ]
+  },
+  {
+    "id": "case-2-free-cart", "branch": "eval/case-2-free-cart",
+    "title": "feat: add isFree check",
+    "base": "537b5709720d71ea6ffbe06ce6fc97d071a67937",
+    "head": "0719120deadd2ed7f11671d30994ba5779d441c7",
+    "bugs": [ { "path": "src/cart.js", "line": 14, "description": "sum = 0 is an assignment, not a comparison. sum is a const, so isFree always throws." } ]
+  },
+  {
+    "id": "case-3-clean-refactor", "branch": "eval/case-3-clean-refactor",
+    "title": "refactor: clearer names in total",
+    "base": "537b5709720d71ea6ffbe06ce6fc97d071a67937",
+    "head": "1fdfa6227949bfda9e789b0829f638fa8d6d78d5",
+    "bugs": []
+  },
+  {
+    "id": "case-4-download-report", "branch": "eval/case-4-download-report",
+    "title": "feat: download a saved report",
+    "base": "43680f07b90be328ddb92ac23061275e027c5dd9",
+    "head": "0b6c5a3e922191a5251d25b0c5cdc9365b5edc9b",
+    "bugs": [ { "path": "src/report.js", "line": 37, "description": "The query parameter goes into the file path without a check, so ../ reads files outside the report folder." } ]
+  },
+  {
+    "id": "case-5-count-sign-ins", "branch": "eval/case-5-count-sign-ins",
+    "title": "feat: count the sign-ins of each day",
+    "base": "43680f07b90be328ddb92ac23061275e027c5dd9",
+    "head": "f2e269685940f85c8b2a42c1574caf8a06d1f930",
+    "bugs": [ { "path": "src/session.js", "line": 34, "description": "2 sign-ins at the same time read the same count and write the same new count, so 1 sign-in is lost." } ]
+  },
+  {
+    "id": "case-6-shipping-in-total", "branch": "eval/case-6-shipping-in-total",
+    "title": "feat: add the shipping to the order total",
+    "base": "43680f07b90be328ddb92ac23061275e027c5dd9",
+    "head": "1cf9f1f2dae8b35368d039f2fd6a7d8ae3edcc4a",
+    "bugs": [ { "path": "src/orders.js", "line": 9, "description": "orderTotal returns an object now, but largeOrders in src/report.js compares it with a number, so it finds no order." } ]
+  },
+  {
+    "id": "case-7-order-coupon", "branch": "eval/case-7-order-coupon",
+    "title": "feat: add percentage coupons for orders",
+    "base": "43680f07b90be328ddb92ac23061275e027c5dd9",
+    "head": "8eccb3e76a467de5e2776843ed2e16cbfce231c8",
+    "bugs": [ { "path": "src/orders.js", "line": 18, "description": "The price after a coupon can be a part of a cent, for example 899.1. CLAUDE.md says that money is in cents as integers." } ]
+  },
+  {
+    "id": "case-8-load-orders", "branch": "eval/case-8-load-orders",
+    "title": "feat: load the orders of a month",
+    "base": "43680f07b90be328ddb92ac23061275e027c5dd9",
+    "head": "e69abc1e9542abe61f62f3151f319658acbcfad2",
+    "bugs": [ { "path": "src/report.js", "line": 10, "description": "The fetch has no time limit. REVIEW.md asks for one on each fetch." } ]
+  },
+  {
+    "id": "case-9-days-of-report", "branch": "eval/case-9-days-of-report",
+    "title": "feat: list the days of a report",
+    "base": "43680f07b90be328ddb92ac23061275e027c5dd9",
+    "head": "16e0839258b618d1c76c74e55dec4326eafe5d4b",
+    "bugs": []
+  },
+  {
+    "id": "case-10-end-sessions", "branch": "eval/case-10-end-sessions",
+    "title": "feat: end several sessions at once",
+    "base": "43680f07b90be328ddb92ac23061275e027c5dd9",
+    "head": "1d3b26aeda95e8ca1f136388b384c4d0423fd397",
+    "bugs": []
+  }
+]
