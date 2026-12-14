@@ -156,7 +156,7 @@ test("a PR with only lock files starts no session", async () => {
   const { dir, context } = pr({ "package-lock.json": "{}\n" });
   const { oc, asks } = runner();
   const result = await review(context(), oc, dir);
-  assert.deepEqual([result.findings, result.notes, result.incomplete], [[], ["There are no files to review."], null]);
+  assert.deepEqual([result.findings, result.notes, result.incomplete], [[], ["There are no files to review.", "1 generated or binary file was not reviewed."], null]);
   assert.equal(asks.length, 0);
   // An open finding of an earlier commit is still checked.
   assert.equal((await review(context({ known: [sampleKnown()] }), oc, dir)).rechecks.length, 1);
@@ -365,14 +365,21 @@ test("a failed verifier gives incomplete error, a failed recheck alone does not"
   assert.equal(recheck.rechecks[0]!.verdict, "unclear");
 });
 
-test("more than 20 groups give a note, not an incomplete review", async () => {
+test("more than 20 groups give a note and a count, not an incomplete review", async () => {
   const { dir, context } = pr();
   const some = (from: number) => () => ({ candidates: Array.from({ length: 10 }, (_, i) => sampleCandidate({ line: from + i })) });
   const { oc } = runner({ "find:logic": some(1), "find:api": some(11), "find:security": () => ({ candidates: [sampleCandidate({ line: 21 }), sampleCandidate({ line: 22 })] }) });
   const result = await review(context(), oc, dir);
   assert.equal(result.incomplete, null);
   assert.equal(result.findings.length, 20);
+  assert.equal(result.unchecked, 2);
+  assert.equal((await review(context(), runner().oc, dir)).unchecked, 0);
   assert.deepEqual(result.notes, ["Possible findings that were not checked because of the limits of a review: 2."]);
+});
+
+test("the note has the number of generated and binary files, only when there are some", async () => {
+  const { dir, context } = pr({ "src/a.ts": code(11), "dist/a.js": "x", "yarn.lock": "x", "a.png": "\0" });
+  assert.deepEqual((await review(context(), runner().oc, dir)).notes, ["3 generated or binary files were not reviewed."]);
 });
 
 test("files over the size limit and rules that were left out are in the notes", async () => {

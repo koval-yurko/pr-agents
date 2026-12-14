@@ -215,6 +215,22 @@ test("only a complete full review clears partial", async () => {
   assert.ok(full.check.text.includes("pr-agents-severity") && !full.check.text.includes("A part of this PR"));
 });
 
+test("possible findings that were not checked: the check is not clean until a full review checks all", async () => {
+  const first = await run(reviewContext(), sampleReview({ unchecked: 2 }));
+  assert.equal(first.check.title, "No confirmed issues, but not all possible issues were checked");
+  assert.ok(!first.check.text.includes("pr-agents-severity"));
+  // Not an incomplete review: the next push covers only its own changes.
+  assert.deepEqual([first.state.incomplete, first.state.reviewed!.sha, first.state.partial], [0, "a".repeat(40), true]);
+
+  // The findings of this review are fixed later, but nobody checked the other 2.
+  const found = await run(reviewContext(), sampleReview({ unchecked: 2, findings: [sampleFinding()] }));
+  assert.equal(found.check.title, "1 important");
+  const next = await run(reviewContext({ state: found.state }), sampleReview({ mode: "incremental" }));
+  assert.equal(next.check.title, "Found no issues in the new changes");
+  const full = await run(reviewContext({ state: next.state }), sampleReview());
+  assert.deepEqual([full.check.title, full.state.partial], ["Found no issues", undefined]);
+});
+
 test("an incomplete review has no severity line", async () => {
   for (const [incomplete, title] of [["cost", /^Review did not finish: .*cost/], ["time", /^Review did not finish: .*time/], ["error", /^Review did not finish: /]] as const) {
     const { check } = await run(reviewContext(), sampleReview({ incomplete }));

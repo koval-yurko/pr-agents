@@ -21,7 +21,7 @@ test("a wrong or foreign finding marker gives null", () => {
 const finding = { id: "0123456789ab", severity: "nit", category: "api", path: "a.ts", line: 3, title: "t", explanation: "e", fix: null, reasoning: "r", inline: true };
 const review = {
   kind: "review", mode: "full", incomplete: null, fingerprint: "a".repeat(64), summary: "s",
-  findings: [finding], rechecks: [], notPosted: { nit: 0, pre_existing: 0 }, notes: [],
+  findings: [finding], rechecks: [], notPosted: { nit: 0, pre_existing: 0 }, notes: [], unchecked: 0,
 };
 
 test("the review result refuses wrong IDs, long texts and unknown keys", () => {

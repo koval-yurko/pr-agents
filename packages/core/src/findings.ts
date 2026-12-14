@@ -33,7 +33,7 @@ export const reviewStateSchema = z.strictObject({
   openImportant: z.array(id),
   /** Only findings without a thread. */
   findings: z.array(checkFindingSchema),
-  /** The reviewed commit moved after incomplete reviews, so a part of the PR was never reviewed. Only a complete full review clears it. */
+  /** A part of the PR was never reviewed: the reviewed commit moved after incomplete reviews, or not all possible findings were verified. Only a complete full review clears it. */
   partial: z.literal(true).optional(),
 });
 export type ReviewState = z.infer<typeof reviewStateSchema>;
@@ -94,6 +94,8 @@ export const reviewResultSchema = z.discriminatedUnion("kind", [
     // At most 30 rechecks in each review, also by command.
     rechecks: z.array(recheckSchema).max(30),
     notPosted: z.strictObject({ nit: count, pre_existing: count }),
+    /** Possible findings that got no verification, because of a limit. */
+    unchecked: count,
     notes: z.array(z.string().max(300)).max(20),
   }),
   z.strictObject({ kind: z.literal("kept"), fingerprint: z.string().regex(/^[0-9a-f]{64}$/) }),

@@ -43,7 +43,7 @@ export const sampleFinding = (over: Partial<NewFinding> = {}): NewFinding => ({
 
 export const sampleReview = (over: Partial<Extract<ReviewResult, { kind: "review" }>> = {}): Extract<ReviewResult, { kind: "review" }> => ({
   kind: "review", mode: "full", incomplete: null, fingerprint: "f".repeat(64), summary: "The PR adds a cart.", findings: [], rechecks: [],
-  notPosted: { nit: 0, pre_existing: 0 }, notes: [], ...over,
+  notPosted: { nit: 0, pre_existing: 0 }, notes: [], unchecked: 0, ...over,
 });
 
 export const sampleKnown = (over: Partial<KnownFinding> = {}): KnownFinding => ({

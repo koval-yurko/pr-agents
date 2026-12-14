@@ -91,6 +91,7 @@ async function write(context: RunContext, review: Extract<ReviewResult, { kind: 
   const notPosted = countText(review.notPosted);
   await check({
     title: review.incomplete ? UNFINISHED[review.incomplete]
+      : review.unchecked && !stillOpen.length ? "No confirmed issues, but not all possible issues were checked"
       : next.partial && !stillOpen.length ? "Found no issues in the new changes" : countTitle(stillOpen),
     open: stillOpen,
     lines: [
@@ -192,7 +193,9 @@ function nextState(context: RunContext, review: Review, old: ReviewState | null,
   const { headSha, baseRef } = context.pr;
   const moved = { reviewed: { sha: headSha, baseRef, fingerprint: review.fingerprint }, incomplete: 0, openImportant };
   const partial = old?.partial ? { partial: true as const } : {};
-  if (!review.incomplete) return { v: 1, ...moved, findings, ...(review.mode === "incremental" ? partial : {}) };
+  if (!review.incomplete) {
+    return { v: 1, ...moved, findings, ...(review.unchecked ? { partial: true } : review.mode === "incremental" ? partial : {}) };
+  }
   const incomplete = (old?.incomplete ?? 0) + (review.incomplete === "error" ? 0 : 1);
   // Else 1 large PR uses the budget again with each push.
   if (review.incomplete !== "error" && incomplete >= 2) return { v: 1, ...moved, findings, partial: true };

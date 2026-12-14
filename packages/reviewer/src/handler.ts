@@ -87,7 +87,7 @@ export async function runReview(context: RunContext, oc: Runner, dir: string, no
     diff = readDiff(dir, context.pr, null);
   }
 
-  const { files, leftOut } = selectFiles(diff.files);
+  const { files, leftOut, ignored } = selectFiles(diff.files);
   const shared: Shared = { context, input, diff, files };
   const newId = (c: Candidate, taken: Set<string>) =>
     findingId(c.path, lineText(dir, context.pr.headSha, c.path, c.line) ?? c.title, c.category, taken);
@@ -137,8 +137,10 @@ export async function runReview(context: RunContext, oc: Runner, dir: string, no
         ? "Thank you for your comment. The review of the latest commit found the same bug again, so this thread stays open." : null,
     } : r)),
     notPosted: ranked.notPosted,
+    unchecked: skipped,
     notes: [
       ...(files.length || leftOut.length ? [] : ["There are no files to review."]),
+      ...(ignored ? [`${ignored} generated or binary ${ignored > 1 ? "files were" : "file was"} not reviewed.`] : []),
       ...(leftOut.length ? [nameNote("Not reviewed, because the diff or the path is too long", leftOut)] : []),
       ...(input.rulesLeftOut.length ? [nameNote("Rules that were not used, because they are too large", input.rulesLeftOut)] : []),
       ...(found.failed.length ? [nameNote("The search for bugs did not finish for these topics", found.failed)] : []),
