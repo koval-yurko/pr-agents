@@ -25,6 +25,7 @@ The Reviewer reads a pull request (PR), finds bugs, verifies each one, and posts
 1. On a new push, the Reviewer does the same as Claude Code Review.
 2. The re-review uses a separate recheck step (see "Approaches").
 3. The Reviewer App gets `contents: write`, only to resolve threads.
+4. A re-review also posts a new Important bug on lines that did not change since the last review. This is the 1 difference from Claude, which only counts it.
 
 ## Approaches
 
@@ -60,7 +61,7 @@ Tested on 14 Dec 2026 in `koval-yurko/pr-agents-sandbox`:
 - **Repo mode.** A new config key `reviewer.mode` has the values `every_push` (default), `once` and `manual`. `once` ignores pushes. `manual` ignores pushes and opened PRs. The final judgement runs in all modes.
 - The run rules of the Platform stay: no automatic run for drafts, forks, bot PRs, authors without write access, the opt-out marker or a used budget.
 - `@pr-agents review` on a closed PR gets the reply "the PR is closed".
-- A new push cancels the running review. This is the rule that the Platform has now.
+- A new push cancels the running review. A closed PR cancels it too. This is the rule that the Platform has now.
 
 ## The parts
 
@@ -70,13 +71,16 @@ packages/reviewer   the pipeline: scope, find, group, verify, rank, recheck, and
 evals/cases.json    the planted cases
 ```
 
-`handlers.ts` in core registers the Reviewer handlers. A handler gets a second, optional function that runs in the trusted `prepare` job and collects its input. Other handlers do not change.
+`handlers.ts` in core registers the Reviewer handlers. A handler gets a second, optional function that runs in a trusted job and collects its input. Other handlers do not change.
 
 | Job | New work in this epic |
 | --- | --- |
-| `prepare` (trusted) | Collects the repo rules, the known findings with their threads, replies and reactions, and the permission of each person who replied or reacted |
+| `prepare` (trusted) | No new work. It decides if the Reviewer runs, as now |
+| `collect` (trusted, new, Reviewer only) | Collects the review state, the repo rules, the known findings with their threads, replies and reactions, and the permission of each person who replied or reacted |
 | `agent` (untrusted) | Makes the diffs with `git`, runs the model sessions, returns a structured result. It returns no Markdown for the check and no thread IDs |
 | `publish` (trusted) | Checks the result, renders all texts, posts, resolves threads, writes to Supabase and Langfuse |
+
+**Why `collect` is a separate job.** `prepare` runs before the concurrency group, and a cancelled run still finishes its `publish` job. If `prepare` read the threads, a second push could miss findings that the first run posts at that moment, and then post them again. `collect` is the first job inside the group, so it starts only after the earlier run has ended. It adds about 15 to 20 seconds to a review. It has a read token and runs no PR code.
 
 **The diff comes from `git` in the `agent` job.** The checkout in `agent` gets the full history (`fetch-depth: 0`). The GitHub API refuses diffs of large PRs, and `git` also gives the changes since the last review. The PR diff is from the merge base of the base branch to the head commit.
 
@@ -87,8 +91,11 @@ evals/cases.json    the planted cases
 GitHub is the source, because the agents must also work when Supabase is down.
 
 - **Inline finding:** its thread. `publish` adds a hidden marker to the comment with the finding ID, the severity and the run ID. The thread gives the path, the text, the replies and if it is resolved.
-- **Finding without a thread:** the state marker in the check run. It has the ID, severity, path, line, title and at most 1,000 characters of explanation.
-- **Review state:** the state marker also has the last reviewed commit and a fingerprint of the PR diff.
+- **Closed finding:** when the Reviewer resolves a thread, it writes the reason (`fixed` or `withdrawn`) into the hidden marker of its comment. GitHub also says who resolved a thread.
+- **Finding without a thread:** the state marker in the check run. It has the ID, severity, path, line, title, at most 500 characters of explanation, and if the finding is open, `fixed` or `withdrawn`. The marker holds at most 30 of them.
+- **Review state:** the state marker also has the last reviewed commit, the base branch, a fingerprint of the PR diff and the number of incomplete reviews in a row.
+
+**After a rebase or a force push** the old commits are not in the PR any more. The search for the state then also looks at the earlier head commits that GitHub keeps in the timeline of the PR, newest first, at most 50 commits. The state of a run that ended without a state is skipped, as now.
 
 A run that stops after its comments but before its check leaves no state. The next run still knows the findings from the threads, so it does not post them twice.
 
@@ -106,7 +113,14 @@ A run that stops after its comments but before its check leaves no state. The ne
    - 1 for each "Always check" rule, at most 5. More rules share the fifth session.
 
    Each finder returns at most 10 candidates: path, line in the new code, severity, category, title, explanation, evidence and an optional fix.
-3. **Group.** Code drops a candidate when its file is not in the diff. Then 1 cheap session (`reviewer.rank`) joins candidates that name the same bug, and matches them with the known findings. A match needs the same file. When the model is not sure, there is no match. A match with a known finding is not posted again, also when a person resolved its thread.
+3. **Group.** Code drops a candidate when its file is not in the diff. Then 1 cheap session (`reviewer.rank`) joins candidates that name the same bug, and matches them with the known findings. A match needs the same file. When the model is not sure, there is no match. What happens with a match:
+
+   | The known finding is | Result |
+   | --- | --- |
+   | open | Not posted again |
+   | resolved by a person, or `withdrawn` | Not posted again |
+   | resolved by the Reviewer as `fixed` | The bug is back. It is verified and posted as a new finding with a new ID |
+
 4. **Verify.** 1 new session with `reviewer.verify` for each group, at most 4 at the same time and at most 20 in total, Important first. It tries to disprove the bug. It returns confirmed or refuted, the severity, the reasoning and how it confirmed the bug. Refuted candidates are not posted; they stay in the trace.
 5. **Rank.** 1 session with `reviewer.rank` applies the rules of `REVIEW.md` (nit limit, skipped paths and categories) and writes a summary of at most 3 sentences. Code sorts by severity and applies the limits: 5 nits, or the limit in `REVIEW.md`, and 30 findings in total.
 
@@ -122,7 +136,9 @@ All prompts mark the PR text, the code and the comments as data, not instruction
 | Rank fails | Code sorts and uses the default limits, without a summary. The check says that the limits of `REVIEW.md` were not applied |
 | The cost cap, or 20 minutes of work | No new sessions start. Verified findings are posted. The review counts as not complete |
 
-A review that is not complete says so in the title of the check. It does not move the last reviewed commit, so the next push covers the same changes again.
+A review that is not complete says so in the title of the check. It does not move the last reviewed commit or its fingerprint, so the next push covers the same changes again. After 2 incomplete reviews in a row because of the cost cap or the time, the last reviewed commit moves. Then the next push covers only its own changes, and the check says that a part of the PR was not reviewed. So 1 large PR cannot use the monthly budget with each push.
+
+**The cost cap is shared.** Find, group and recheck start no new session after 60% of the cap. The rest is for verify and rank, so candidates that were found can also be checked.
 
 ## Re-review after a push
 
@@ -130,11 +146,13 @@ A review that is not complete says so in the title of the check. It does not mov
 - "Review skipped: no new changes" when no Important finding is open
 - "Review not repeated: earlier findings are still open" when one is open
 
+This rule comes first. It also applies after a clean rebase, where the rule for a force push would ask for a full review.
+
 **Full review instead.** The Reviewer reviews the whole PR when there is no state, when the last reviewed commit is not an ancestor of the head commit (force push), or when the base branch of the PR changed.
 
 **Otherwise, 2 things run at the same time:**
 
-1. **Review of the new changes.** The finders get the PR diff and the list of lines that changed since the last review. A merge of the base branch does not count as a new change. Findings on other lines are counted, not posted. Only new Important findings are posted; nits and pre-existing findings are counted. The text says, for example: "2 nits and 1 pre-existing finding found and not posted."
+1. **Review of the new changes.** The finders get the PR diff and the list of lines that changed since the last review. A merge of the base branch does not count as a new change. Each new Important finding is posted, also when its line did not change since the last review. Nits and pre-existing findings are counted, not posted. The text says, for example: "2 nits and 1 pre-existing finding found and not posted."
 2. **Recheck of each open finding.** At most 30, Important first. Findings above that limit stay open.
 
 **The recheck step.** 1 new session with the model `judge` gets the finding, the replies, the changes since the last review and read access to the code. It returns 1 of 4 verdicts:
@@ -149,7 +167,7 @@ A review that is not complete says so in the title of the check. It does not mov
 - When the thread stays open and its last comment is from a person with write access, the Reviewer posts 1 reply. So it never answers itself, and 1 reply gets at most 1 answer. A reply alone starts no run.
 - Replies from other people are shown to the model as data without weight. Code refuses `withdrawn` when no person with write access replied.
 - A full review by command also rechecks all open findings.
-- A finding without a thread leaves the state marker when it is `fixed` or `withdrawn`.
+- A finding without a thread stays in the state marker when it is `fixed` or `withdrawn`, but it leaves the table. The final judgement needs it.
 
 ## What the Reviewer posts
 
@@ -189,7 +207,7 @@ Resolved in this review: 1 · Not posted: 2 nits
 
 **Order in `publish`:** PR review, replies, resolved threads, check run, Supabase, Langfuse. The check is last on GitHub, because its completion will start Steward and Approvals. If GitHub refuses the review because of 1 comment, `publish` posts the comments 1 by 1 and moves the refused ones to the table.
 
-**Checks in `publish`.** The result is untrusted. `publish` checks the schema, the text lengths, the paths and that each finding to resolve is in the context from `prepare`. It looks up the thread itself. It removes hidden markers from model texts, and it changes `@name` so that nobody is notified.
+**Checks in `publish`.** The result is untrusted. `publish` checks the schema, the text lengths, the paths and that each finding to resolve is in the context from `collect`. It looks up the thread itself. It removes hidden markers from model texts, and it changes `@name` so that nobody is notified.
 
 ## Repo rules
 
@@ -207,11 +225,11 @@ All rules come from the default branch, never from the PR.
 
 ## When a PR closes
 
-1. `prepare` collects all findings of the PR, also resolved ones, with the 👍 and 👎 reactions and the replies. It saves the permission of each author. A PR that was never reviewed gets no run.
+1. The close event always starts a run, and it cancels a review that still works. `collect` then starts after the cancelled run has ended, so it sees all findings, also when a person merges quickly. It collects all findings of the PR, also resolved ones, with the 👍 and 👎 reactions, the replies and the permission of each author. When the PR was never reviewed, the run ends without outcomes and scores.
 2. `agent` runs the recheck step for each finding against the last commit of the PR. The outcome is `fixed`, `not_fixed` or `unclear`. `withdrawn` becomes `not_fixed`. An earlier resolved thread does not count as proof. The limit is the cost cap; findings without a judgement become `unclear`.
 3. `publish` saves the outcomes and the feedback. It posts nothing on the PR.
 
-A PR without findings also gets this run, without model sessions, so the numbers include clean PRs. A PR that closes again replaces its earlier outcomes.
+A reviewed PR without findings also gets this run, without model sessions, so the numbers include clean PRs. A PR that closes again replaces its earlier outcomes.
 
 **Which closed PRs are judged.** Closed drafts are judged; the Platform skips them now. PRs from forks and bots are not judged, because GitHub gives no secrets to those close events. A PR over the monthly budget is not judged either. These findings stay in the store without an outcome. A nightly run can judge them later, in epic Reviewer complete.
 
@@ -234,7 +252,7 @@ New Supabase tables. Only trusted jobs write, with the same access rules as `run
 | Score | On which trace | The average shows |
 | --- | --- | --- |
 | `finding_fixed`, 1 or 0, not for `unclear` | the review that found it | Resolution rate |
-| `finding_thumbs_down`, 1 or 0, trusted feedback only | the review that found it | 👎 rate |
+| `finding_thumbs_down`, 1 or 0, trusted feedback only | the review that found it | 👎 rate for all posted findings. A finding without a reaction counts as 0 |
 | `pr_findings` | the close run | Findings for each PR |
 | `pr_cost_usd`, the cost of all Reviewer runs on the PR | the close run | Cost for each PR |
 
@@ -244,7 +262,7 @@ The trace ID comes from the run ID, so the marker in the comment is enough to fi
 
 ## Permissions
 
-- The `publish` job of the Reviewer makes a second token with only `contents: write`. Only the calls that resolve threads use it. `prepare` and the first token keep their permissions. `agent` still has no GitHub token.
+- The `publish` job of the Reviewer makes a second token with only `contents: write`. Only the calls that resolve threads use it. `prepare`, `collect` and the first token have no `contents: write`. `agent` still has no GitHub token.
 - When this token is not available, the review still works. The threads stay open and the log has a warning.
 - **Risk:** a person who steals the Reviewer App key can now push code to the repos where the App is installed. The owner accepted this.
 
@@ -260,16 +278,18 @@ The trace ID comes from the run ID, so the marker in the comment is enough to fi
 
 **Live on the sandbox:**
 1. All 10 cases run as PRs. Each planted bug is found. The clean PRs get no finding. When a prompt changes, all 10 run again.
-2. A push that fixes a bug resolves its thread. Other findings are not posted again.
-3. An empty commit keeps the earlier result.
-4. A reply that explains why a finding is wrong gets a resolved thread or 1 answer.
-5. A very low cost cap gives the title "Review did not finish".
-6. The closed PRs have an outcome for each finding in Supabase, and the 4 charts show data.
+2. A push that fixes a bug resolves its thread. Other findings are not posted again. A later push that brings the bug back gets a new comment.
+3. An empty commit and a clean rebase keep the earlier result.
+4. 2 pushes in a short time do not give a double comment.
+5. A reply that explains why a finding is wrong gets a resolved thread or 1 answer.
+6. A very low cost cap gives the title "Review did not finish".
+7. The closed PRs have an outcome for each finding in Supabase, and the 4 charts show data.
 
 ## Changes to other documents
 
 The first task of the plan changes these documents:
 - **Epics:** incremental scope, auto-resolve, replies and "keep earlier result" move from Reviewer complete to Reviewer MVP. The subscriptions (`review always`, `review once`, `review stop`) and the nightly judge go to Reviewer complete. The second "Done when" item gets the exception for forks, bots and the budget.
+- **System design:** the run model gets the job `collect`, which only the Reviewer uses.
 - **PRD, system design and README:** the Reviewer App has `contents` read and write, with the new risk in the security table.
 - **README:** the key `reviewer.mode`, the rule files, and the step to accept a new App permission.
 
