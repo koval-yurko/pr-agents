@@ -74,14 +74,14 @@ The work on this plan showed 2 places where a smaller solution does the same. Yo
 
 **Files:** none in this repo. In the sandbox: `.github/workflows/tmp-steward-chain.yml` on `main`, for a time.
 
-- [ ] **Step 1: Add the temporary workflow to the sandbox `main`.** Triggers: `repository_dispatch: { types: [tmp-steward] }` and `workflow_run: { workflows: ["CI"], types: [completed] }`. `permissions: {}`. 1 job, only for the branch `tmp-steward-chain` or the dispatch event:
+- [x] **Step 1: Add the temporary workflow to the sandbox `main`.** Triggers: `repository_dispatch: { types: [tmp-steward] }` and `workflow_run: { workflows: ["CI"], types: [completed] }`. `permissions: {}`. 1 job, only for the branch `tmp-steward-chain` or the dispatch event:
   - makes a Steward token with `permission-contents: write` (`actions/create-github-app-token`, the SHA from `execute.yml`)
   - on `workflow_run`: reads the number in `count.txt` on the branch, and pushes a commit with the next number while it is below 6
   - on `repository_dispatch` with `client_payload.step == 1`: prints `RESULT dispatch from a person`, then sends the same event with `step: 2` with the App token; on `step == 2` it prints `RESULT dispatch from the App`
-- [ ] **Step 2: Run it.** Create the branch `tmp-steward-chain` with `count.txt` = `0` and open a PR whose body has `<!-- pr-agents-disable: reviewer -->`. Send the first dispatch with `gh api repos/koval-yurko/pr-agents-sandbox/dispatches`.
+- [x] **Step 2: Run it.** Create the branch `tmp-steward-chain` with `count.txt` = `0` and open a PR whose body has `<!-- pr-agents-disable: reviewer -->`. Send the first dispatch with `gh api repos/koval-yurko/pr-agents-sandbox/dispatches`.
   Expected: `count.txt` reaches `6`, so CI wakes the workflow after each App push and the limit of 3 levels does not apply. The log shows `RESULT dispatch from the App`.
-- [ ] **Step 3: If one fails, stop.** Report it to the owner with a new proposal. Do not start Task 2.
-- [ ] **Step 4: Clean up.** Close the PR, delete the branch and the workflow. Write both run numbers into the table "Facts from the sandbox" of the spec and remove the "To prove first" list. Commit `docs: prove the events that wake the Steward`.
+- [x] **Step 3: If one fails, stop.** Report it to the owner with a new proposal. Do not start Task 2.
+- [x] **Step 4: Clean up.** Close the PR, delete the branch and the workflow. Write both run numbers into the table "Facts from the sandbox" of the spec and remove the "To prove first" list. Commit `docs: prove the events that wake the Steward`.
 
 ### Task 2: Bring the documents in line with the design
 

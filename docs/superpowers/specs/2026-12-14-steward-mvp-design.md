@@ -46,7 +46,7 @@ To find conflicts, 3 ways were compared: a check after each push to a branch (ch
 
 ## Facts from the sandbox
 
-Tested on 14 Dec 2026 in `koval-yurko/pr-agents-sandbox`:
+Tested on 14 and 15 Dec 2026 in `koval-yurko/pr-agents-sandbox`:
 
 | Fact | Run |
 | --- | --- |
@@ -54,12 +54,8 @@ Tested on 14 Dec 2026 in `koval-yurko/pr-agents-sandbox`:
 | GitHub accepts a Steward push with a merge commit that brings a new workflow file from the base branch | 49337790304 |
 | GitHub refuses a Steward push in which the Steward itself changed a workflow file, because the App has no `workflows` permission | 49337790304 |
 | GitHub starts no `pull_request` workflow for a push or a close when the PR has a conflict or no known merge state | 49307744571 |
-
-**To prove first in the plan, because the design depends on it:**
-- After a Steward push, the CI run starts, and its end wakes the Steward again. GitHub allows only 3 levels of workflows that start each other through `workflow_run`. We expect that a push starts a new chain.
-- A `repository_dispatch` event from the Steward App starts the thin workflow.
-
-If one of them fails, stop and bring a new proposal to the owner.
+| After a push by the Steward App, CI runs and its end wakes a `workflow_run` workflow again. 7 rounds followed each other, so the GitHub limit of 3 levels does not apply to such pushes | 49405061621 to 49405536949 |
+| A `repository_dispatch` event from the Steward App starts a workflow, and the sender is `pr-agents-steward[bot]` | 49405059919 |
 
 ## What wakes the Steward
 
