@@ -43,7 +43,7 @@ const thread = (n: string, over: Partial<Thread> = {}, severity: Severity = "imp
 interface Over {
   pr?: Partial<PrData>; watch?: Partial<Watch> | "none" | null; history?: { attempts?: AttemptRow[]; signals?: SignalRow[] } | null;
   mergeable?: boolean | null; checks?: RawChecks[]; base?: RawChecks; threads?: Thread[]; state?: ReviewState | null; cost?: number | null;
-  push?: RunContext["push"]; commits?: object[]; commentId?: number; permission?: string; saved?: boolean; gh?: object;
+  started?: boolean; push?: RunContext["push"]; commits?: object[]; commentId?: number; permission?: string; saved?: boolean; gh?: object;
 }
 /** Records each write in the order of the calls. */
 function setup(over: Over = {}) {
@@ -72,7 +72,7 @@ function setup(over: Over = {}) {
       watch: async () => (over.watch === null || over.watch === "none" ? over.watch : sampleWatch({ comment_id: 99, ...over.watch })),
       history: async () => history,
       monthCost: async () => (over.cost === undefined ? 0 : over.cost),
-      startRun: add("startRun"), saveWatch: add("saveWatch", over.saved ?? true), saveAttempts: add("saveAttempts", over.saved ?? true), saveSignals: add("saveSignals", over.saved ?? true),
+      startRun: add("startRun", over.started ?? true), finishRun: add("finishRun"), saveWatch: add("saveWatch", over.saved ?? true), saveAttempts: add("saveAttempts", over.saved ?? true), saveSignals: add("saveSignals", over.saved ?? true),
     } as Partial<CollectTools["store"]> as CollectTools["store"],
   };
   const context = sampleContext({ agent: "steward", trigger: "ci_completed", command: null, commentText: "", commentId: null, ...(over.push ? { push: over.push } : {}) });
@@ -80,7 +80,8 @@ function setup(over: Over = {}) {
     const out = await planSteward(context, gh, tools, { now: () => NOW, wait: async (ms) => void waits.push(ms) });
     return out && { pr: out.pr!, plan: stewardPlanSchema.parse(out.input) };
   };
-  return { plan, log, names: () => log.map((l) => l[0]), args: (name: string) => log.filter((l) => l[0] === name).map((l) => l.slice(1)), waits, reads, opened, context };
+  return { plan, log, /** Without the write that proves that the store saves, see the status comment. */
+    names: () => log.filter((l) => !(l[0] === "saveWatch" && l[3].comment_id === 99)).map((l) => l[0]), args: (name: string) => log.filter((l) => l[0] === name).map((l) => l.slice(1)), waits, reads, opened, context, gh, store: tools.store };
 }
 /** The "Now" line of the status comment, without invisible characters. */
 const now = (s: ReturnType<typeof setup>) => {
@@ -235,8 +236,8 @@ test("a missing label counts as a stop", async () => {
 });
 
 test("a label that came back while we read the PR is no stop", async () => {
-  const answers = [prData({ labels: [] }), prData()];
-  const s = setup({ checks: [raw(run("test"))], gh: { pr: async () => answers.shift() } });
+  const answers = [prData({ labels: [] })];
+  const s = setup({ checks: [raw(run("test"))], gh: { pr: async () => answers.shift() ?? prData() } });
   assert.deepEqual(keys(await s.plan()), [key("test")]);
 });
 
@@ -303,10 +304,86 @@ test("a deleted status comment is posted again and its new ID is saved", async (
   const s = setup({ commentId: 100 });
   await s.plan();
   assert.deepEqual(s.args("status")[0]!.slice(0, 2), [7, 99]);
-  assert.deepEqual(s.args("saveWatch"), [["o/r", 7, { comment_id: 100 }]]);
+  assert.deepEqual(s.args("saveWatch"), [["o/r", 7, { comment_id: 99 }], ["o/r", 7, { comment_id: 100 }]]);
   const same = setup();
   await same.plan();
-  assert.deepEqual(same.args("saveWatch"), []);
+  assert.deepEqual(same.names(), ["status"]);
+});
+
+test("a store that cannot save gets no status comment, because each run would post a new one", async () => {
+  const s = setup({ saved: false });
+  await s.plan();
+  assert.deepEqual(s.args("status"), []);
+});
+
+test("a change while the plan waits for the review ends the run without a write", async () => {
+  const changes: [Partial<PrData>, Partial<Watch> | null][] = [
+    [{}, { status: "stopped" }], [{}, { status: "closed" }], [{}, null], [{ headSha: "8".repeat(40) }, {}], [{ state: "closed" }, {}],
+  ];
+  // 5 pushes, so a missed change would also post a pause comment.
+  for (const attempts of [[], failed(5, { key: "check:old" })]) for (const [pr, watch] of changes) for (const reviewEnds of [true, false]) {
+    const s = setup({ checks: [raw(run("test"), reviewerJob), raw(run("test"), reviewerJob, ...(reviewEnds ? [reviewed] : []))], history: { attempts } });
+    s.gh.pr = async () => prData(s.waits.length ? pr : {});
+    s.store.watch = async () => (!s.waits.length ? sampleWatch({ comment_id: 99 }) : watch && sampleWatch({ comment_id: 99, ...watch }));
+    assert.equal(await s.plan(), null);
+    assert.deepEqual(s.log, [], JSON.stringify([pr, watch, reviewEnds]));
+  }
+});
+
+test("a label or a marker that changed during the wait ends the run", async () => {
+  for (const [pr, writes] of [[{ labels: [] }, ["saveWatch", "comment"]], [{ body: "<!-- pr-agents-disable: steward -->" }, ["status"]]] as const) {
+    const s = setup({ checks: [raw(run("test"), reviewerJob), raw(run("test"), reviewed)] });
+    s.gh.pr = async () => prData(s.waits.length ? pr as Partial<PrData> : {});
+    assert.equal(await s.plan(), null);
+    assert.deepEqual(s.names(), writes);
+  }
+});
+
+test("a stop or a new head commit while the logs are read starts no run", async () => {
+  for (const change of ["stop", "push"]) {
+    let late = false;
+    const s = setup({ checks: [raw(run("test"))], gh: { jobLog: async () => { late = true; return ""; } } });
+    s.gh.pr = async () => prData(late && change === "push" ? { headSha: "8".repeat(40) } : {});
+    s.store.watch = async () => sampleWatch({ comment_id: 99, status: late && change === "stop" ? "stopped" : "watching" });
+    assert.equal(await s.plan(), null);
+    assert.ok(late);
+    assert.deepEqual(s.log, []);
+  }
+});
+
+test("the checks are read after the merge state is known", async () => {
+  const order: string[] = [];
+  const s = setup({ gh: { waitMergeable: async () => { order.push("merge"); return true; }, rawChecks: async () => { order.push("checks"); return raw(); } } });
+  await s.plan();
+  assert.deepEqual(order, ["merge", "checks"]);
+});
+
+test("no answer for the budget or for the new run row starts no run", async () => {
+  const cost = setup({ checks: [raw(run("test"))], cost: null });
+  assert.equal(await cost.plan(), null);
+  assert.deepEqual(cost.log, []);
+  const row = setup({ checks: [raw(run("test"))], started: false });
+  assert.equal(await row.plan(), null);
+  // The row can be there after a lost answer, and an open row uses $6 of the budget.
+  assert.deepEqual(row.names(), ["startRun", "finishRun"]);
+  assert.deepEqual(row.args("finishRun")[0], [row.context.runId, { status: "cancelled", cost_usd: 0, cost_estimated: false }]);
+});
+
+test("a limit comment that GitHub refuses does not stop the other problems", async (t) => {
+  const warn = quiet(t);
+  const s = setup({ checks: [raw(run("test"), run("lint"))], history: { attempts: failed(3) }, gh: { comment: async () => { throw new Error("502"); } } });
+  assert.deepEqual(keys(await s.plan()), [key("lint")]);
+  assert.equal(warn.callCount(), 1);
+});
+
+test("an error of the patches is logged, an error of the commits ends the job", async (t) => {
+  const warn = quiet(t);
+  const broken = async () => { throw new Error("502"); };
+  const over: Over = { checks: [raw(run("test"))], history: { attempts: [sampleAttempt()] }, push: { before: OURS, after: HEAD } };
+  const line = async () => [{ path: "a.js", patch: "-let a = 1;" }];
+  for (const gh of [{ patches: broken }, { patches: line, commitPatches: broken }]) assert.deepEqual(keys(await setup({ ...over, gh }).plan()), [key("test")]);
+  assert.equal(warn.callCount(), 2);
+  await assert.rejects(setup({ ...over, gh: { prCommits: broken } }).plan(), /502/);
 });
 
 test("a status comment that GitHub refuses does not stop the run", async (t) => {

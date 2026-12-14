@@ -80,7 +80,8 @@ export interface FeedbackRow {
 export interface Store {
   /** Cost of the repo in this UTC month. null: Supabase did not answer. */
   monthCost(repo: string): Promise<number | null>;
-  startRun(run: RunStart): Promise<void>;
+  /** false: not saved. */
+  startRun(run: RunStart): Promise<boolean>;
   finishRun(id: string, end: RunEnd): Promise<void>;
   /** Does not change existing rows. false, here and below: not saved. */
   saveFindings(rows: FindingRow[]): Promise<boolean>;
@@ -134,7 +135,10 @@ export function openStore(url: string, key: string, timeoutMs = 5_000): Store {
       return typeof cost === "number" ? cost : null;
     },
     async startRun(run) {
-      await call("run start", (db) => db.from("runs").insert(run));
+      return await call("run start", async (db) => {
+        const { error } = await db.from("runs").insert(run);
+        return { data: true, error };
+      }) ?? false;
     },
     async finishRun(id, end) {
       await call("run end", (db) => db.from("runs").update({ ...end, finished_at: new Date().toISOString() }).eq("id", id));

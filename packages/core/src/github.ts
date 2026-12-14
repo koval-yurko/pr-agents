@@ -198,10 +198,17 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
       return (await api.rest.issues.createComment({ owner, repo, issue_number: pr, body })).data.id;
     },
 
-    /** Oldest first. GitHub gives 250 at most. */
-    async prCommits(pr: number): Promise<PrCommit[]> {
-      const commits = await api.paginate(api.rest.pulls.listCommits, { owner, repo, pull_number: pr, per_page: 100 });
-      return commits.map(({ sha, commit: c }) => ({ sha, message: c.message, authorEmail: c.author?.email ?? "", date: c.committer?.date ?? c.author?.date ?? "" }));
+    /**
+     * The newest commits up to the head, oldest first. The list of the PR itself would give only its oldest 250.
+     * shortcut: 3 pages, also with commits of the base; read more when 1 push brings more commits than that.
+     */
+    async prCommits(headSha: string): Promise<PrCommit[]> {
+      let pages = 0;
+      const commits = await api.paginate(api.rest.repos.listCommits, { owner, repo, sha: headSha, per_page: 100 }, (r, done) => {
+        if (++pages === 3) done();
+        return r.data;
+      });
+      return commits.reverse().map(({ sha, commit: c }) => ({ sha, message: c.message, authorEmail: c.author?.email ?? "", date: c.committer?.date ?? c.author?.date ?? "" }));
     },
 
     /** The changes between 2 commits. [] when GitHub does not know a commit, for example after a force push. */

@@ -40,7 +40,7 @@ test("startRun inserts the row and finishRun updates that row", async (t) => {
     res.writeHead(req.method === "POST" ? 201 : 204).end();
   });
   const store = openStore(url, "key");
-  await store.startRun(run);
+  assert.equal(await store.startRun(run), true);
   const end = { status: "done", cost_usd: 0.1, cost_estimated: false } as const;
   await store.finishRun(run.id, end);
   assert.deepEqual(seen, [
@@ -54,7 +54,7 @@ test("a Supabase error gives null and never throws", async (t) => {
   const url = await fakeSupabase(t, (_req, _body, res) => json(res, 500, { message: "down" }));
   const store = openStore(url, "key");
   assert.equal(await store.monthCost("o/r"), null);
-  await store.startRun(run);
+  assert.equal(await store.startRun(run), false);
   await store.finishRun(run.id, { status: "done", cost_usd: 0, cost_estimated: false });
 });
 

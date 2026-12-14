@@ -42,7 +42,7 @@ function setup(over: Partial<PrepareInput> = {}, gh: Partial<GitHub> = {}, store
       pr: async () => prData(), prForSha: async () => 7, permission: async () => "write", defaultBranchFile: async () => null,
       readState: async () => ({ last: "x" }), react: r.add("react"), comment: r.add("comment"), checkRun: r.add("checkRun"), ...gh,
     },
-    store: { monthCost: async () => 0, startRun: r.add("startRun"), ...store },
+    store: { monthCost: async () => 0, startRun: async (run) => { await r.add("startRun")(run); return true; }, ...store },
     ...over,
   };
   return { r, input };

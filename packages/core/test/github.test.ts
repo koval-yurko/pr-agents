@@ -356,10 +356,19 @@ test("jobLog drops the part of a line that the cut leaves, and gives a clear err
   await assert.rejects(none.jobLog(5, 100), /no location/);
 });
 
-test("prCommits gives the message, the author and the date of each commit", async () => {
+test("prCommits gives the newest 300 commits, oldest first", async () => {
   const commit = { message: "m", author: { email: "ann@x", date: "d1" }, committer: { email: "gh@x", date: "d2" } };
-  const { gh } = fake({ "GET /repos/o/r/pulls/7/commits?per_page=100": { body: [{ sha: "s", commit }] } });
-  assert.deepEqual(await gh.prCommits(7), [{ sha: "s", message: "m", authorEmail: "ann@x", date: "d2" }]);
+  const one = fake({ "GET /repos/o/r/commits?sha=h&per_page=100": { body: [{ sha: "new", commit }, { sha: "old", commit }] } });
+  assert.deepEqual(await one.gh.prCommits("h"), ["old", "new"].map((sha) => ({ sha, message: "m", authorEmail: "ann@x", date: "d2" })));
+  const page = (n: number) => ({
+    body: Array.from({ length: 100 }, (_, i) => ({ sha: `${n}-${i}`, commit })),
+    headers: { link: `<https://api.github.com/repositories/1/commits?page=${n + 1}>; rel="next"` },
+  });
+  const many = fake({
+    "GET /repos/o/r/commits?sha=h&per_page=100": page(1), "GET /repositories/1/commits?page=2": page(2), "GET /repositories/1/commits?page=3": page(3),
+  });
+  const commits = await many.gh.prCommits("h");
+  assert.deepEqual([commits.length, commits.at(-1)!.sha, many.calls.length], [300, "1-0", 3]);
 });
 
 test("patches and commitPatches give the files, and nothing for a commit that GitHub does not know", async () => {
