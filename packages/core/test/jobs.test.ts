@@ -8,6 +8,7 @@ import { ConfigError } from "../src/config.ts";
 import type { GitHub, PrData } from "../src/github.ts";
 import type { Handler } from "../src/handlers.ts";
 import { runAgent } from "../src/jobs/agent.ts";
+import { collect } from "../src/jobs/collect.ts";
 import { prepare, type PrepareInput } from "../src/jobs/prepare.ts";
 import { publish, type PublishInput } from "../src/jobs/publish.ts";
 import type { withOpenCode } from "../src/opencode.ts";
@@ -281,4 +282,20 @@ test("a context that does not match the outputs of prepare is refused", async ()
   const { r, done } = publishJob(sampleResult(), { expected: { agent: "reviewer", runId: "other", pr: 7, headSha: "a" } });
   await assert.rejects(done, /context/);
   assert.deepEqual(r.log, []);
+});
+
+test("the collect job keeps all other fields of the context", async () => {
+  const contextDir = dir();
+  const before = sampleContext({ command: null, trigger: "pr_opened", state: { keep: 1 } });
+  writeArtifact(contextDir, "context", before);
+  const gh = { appSlug: "app" } as GitHub;
+  const handlers = { "reviewer:pr_opened": { stage: "reviewer.find", collect: async (c, g) => ({ slug: g.appSlug, repo: c.repo }), run: noop.run } satisfies Handler };
+  await collect({ contextDir, gh, handlers });
+  assert.deepEqual(readArtifact(contextDir, "context"), { ...before, input: { slug: "app", repo: "o/r" } });
+});
+
+test("the collect job fails without a collect handler", async () => {
+  const contextDir = dir();
+  writeArtifact(contextDir, "context", sampleContext());
+  await assert.rejects(collect({ contextDir, gh: {} as GitHub, handlers: {} }), /no collect/);
 });

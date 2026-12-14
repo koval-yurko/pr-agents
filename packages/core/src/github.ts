@@ -49,7 +49,7 @@ interface GqlThread {
     reactions: { nodes: { id: string; content: string; user: GqlActor | null }[] } }[] };
 }
 
-export function openGitHub(token: string, fullName: string, appId: number, fetch = globalThis.fetch, resolveToken?: string) {
+export function openGitHub(token: string, fullName: string, appId: number, fetch = globalThis.fetch, resolveToken?: string, appSlug = "") {
   const api = new Octokit({ auth: token, request: { fetch } });
   const [owner, repo] = fullName.split("/") as [string, string];
   const orNull = async <T>(call: Promise<T>): Promise<T | null> => {
@@ -72,6 +72,8 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
   const rightSide = (c: ReviewComment) => ({ path: c.path, line: c.line, side: "RIGHT" as const, body: c.body });
 
   return {
+    appSlug,
+
     async pr(number: number): Promise<PrData> {
       const { data } = await api.rest.pulls.get({ owner, repo, pull_number: number });
       return {
