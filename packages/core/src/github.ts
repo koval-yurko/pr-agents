@@ -3,6 +3,7 @@ import { PERMISSIONS, type Permission, type RunContext } from "./artifacts.ts";
 import type { CheckWrite } from "./publish-validate.ts";
 import type { PrFacts } from "./route.ts";
 import { DISPATCH_EVENT } from "./steward.ts";
+import type { RawChecks } from "./checks.ts";
 import { decodeState } from "./state.ts";
 import { AGENTS, type AgentName } from "./types.ts";
 
@@ -208,6 +209,75 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
         cursor = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
       } while (cursor);
       return threads;
+    },
+
+    /** Every page of every source. An error throws: "no permission" must not read as "no checks". */
+    async rawChecks(sha: string): Promise<RawChecks> {
+      const [runs, combined, workflows] = await Promise.all([
+        api.paginate(api.rest.checks.listForRef, { owner, repo, ref: sha, filter: "all", per_page: 100 }),
+        // The answer has other fields than the list, so Octokit does not unwrap it alone.
+        api.paginate(api.rest.repos.getCombinedStatusForRef, { owner, repo, ref: sha, per_page: 100 }, (r) => (r.data as unknown as { statuses: { context: string; state: string; description: string | null; target_url: string | null; updated_at: string }[] }).statuses),
+        api.paginate(api.rest.actions.listWorkflowRunsForRepo, { owner, repo, head_sha: sha, per_page: 100 }),
+      ]);
+      return {
+        checkRuns: runs.map((c) => ({
+          id: c.id, name: c.name, status: c.status, conclusion: c.conclusion, startedAt: c.started_at,
+          appId: c.app?.id ?? 0, appSlug: c.app?.slug ?? "", suiteId: c.check_suite?.id ?? 0,
+          title: c.output.title ?? "", summary: c.output.summary ?? "", url: c.html_url ?? "",
+        })),
+        statuses: combined.map((s) => ({ context: s.context, state: s.state, description: s.description ?? "", url: s.target_url ?? "", updatedAt: s.updated_at })),
+        workflowRuns: workflows.map((w) => ({ id: w.id, name: w.name ?? "", suiteId: w.check_suite_id ?? 0, event: w.event })),
+      };
+    },
+
+    /** The end of the log of a job, lines only, without timestamps and colour codes. "" when GitHub has no log. */
+    async jobLog(jobId: number, maxBytes: number): Promise<string> {
+      let location: string | undefined;
+      try {
+        // The answer is a redirect to a signed link. We follow it without our token.
+        const r = await api.request("GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs", { owner, repo, job_id: jobId, request: { redirect: "manual" } });
+        location = r.headers.location;
+      } catch (e) {
+        if ([404, 410].includes((e as { status?: number }).status ?? 0)) return "";
+        throw e;
+      }
+      const res = await fetch(location!);
+      if (!res.ok || !res.body) {
+        if (res.status === 404 || res.status === 410) return "";
+        throw new Error(`GitHub log download failed (HTTP ${res.status})`);
+      }
+      // Keeps only the newest whole lines that fit, so the memory stays near maxBytes.
+      const kept: string[] = [];
+      let size = 0;
+      const add = (raw: string) => {
+        const line = raw.replace(/\r$/, "").replace(/^\uFEFF/, "").replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z ?/, "").replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "");
+        kept.push(line);
+        size += Buffer.byteLength(line) + 1;
+        while (size > maxBytes && kept.length > 1) size -= Buffer.byteLength(kept.shift()!) + 1;
+      };
+      const decoder = new TextDecoder();
+      let rest = "";
+      for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+        const parts = (rest + decoder.decode(chunk, { stream: true })).split("\n");
+        rest = parts.pop()!;
+        parts.forEach(add);
+      }
+      add(rest + decoder.decode());
+      let text = kept.join("\n");
+      // One line longer than the limit: cut its start, on a character border.
+      if (Buffer.byteLength(text) > maxBytes) {
+        let tail = Buffer.from(text).subarray(-maxBytes);
+        let k = 0;
+        while (k < 3 && (tail[k]! & 0xc0) === 0x80) k++;
+        text = tail.subarray(k).toString("utf8");
+      }
+      return text;
+    },
+
+    /** Uses the second token: the App token may not rerun jobs. */
+    async rerunJob(jobId: number): Promise<void> {
+      if (!secondToken) throw new Error("rerunJob needs the second token, and none was given");
+      await new Octokit({ auth: secondToken, request: { fetch } }).rest.actions.reRunJobForWorkflowRun({ owner, repo, job_id: jobId });
     },
 
     async changedPaths(pr: number): Promise<string[]> {

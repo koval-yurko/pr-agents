@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { InvalidReviewComment, openGitHub } from "../src/github.ts";
 import { encodeState } from "../src/state.ts";
 
-type Reply = { status?: number; body: unknown };
+type Reply = { status?: number; body: unknown; headers?: Record<string, string> };
 type Route = Reply | ((body: any) => Reply);
 /** Answers "METHOD /path?query" from a table, and records each call. A route may be a function of the request body. */
 function fake(routes: Record<string, Route>, resolveToken?: string) {
@@ -15,7 +15,9 @@ function fake(routes: Record<string, Route>, resolveToken?: string) {
     calls.push({ key, body, auth: new Headers(init?.headers).get("authorization") });
     const route = routes[key];
     const reply = (typeof route === "function" ? route(body) : route) ?? { status: 404, body: { message: `no route ${key}` } };
-    return new Response(JSON.stringify(reply.body), { status: reply.status ?? 200, headers: { "content-type": "application/json" } });
+    const res = new Response(JSON.stringify(reply.body), { status: reply.status ?? 200, headers: { "content-type": "application/json", ...reply.headers } });
+    // A real response knows its URL, and the pager of Octokit reads it.
+    return Object.defineProperty(res, "url", { value: String(url) });
   };
   return { gh: openGitHub("token", "o/r", 1, fetch as typeof globalThis.fetch, resolveToken), calls };
 }
@@ -253,4 +255,61 @@ test("dispatch uses the second token", async () => {
   await gh.dispatch({ pr: 7, push: null });
   assert.deepEqual([calls[0]!.auth, calls[0]!.body], ["token second", { event_type: "pr-agents-steward", client_payload: { pr: 7, push: null } }]);
   await assert.rejects(fake({}).gh.dispatch({ pr: 7, push: null }), /second token/);
+});
+
+const apiCheck = (id: number, over: object = {}) => ({
+  id, name: "test", status: "completed", conclusion: "success", started_at: "2026-12-14T10:00:00Z", app: { id: 15368, slug: "github-actions" },
+  check_suite: { id: 1 }, output: { title: null, summary: null }, html_url: `u${id}`, ...over,
+});
+
+test("rawChecks reads every page of check runs, statuses and workflow runs", async () => {
+  const q = "?filter=all&per_page=100";
+  const next = (path: string) => ({ link: `<https://api.github.com${path}&page=2>; rel="next"` });
+  const { gh } = fake({
+    [`GET /repos/o/r/commits/h/check-runs${q}`]: { body: { total_count: 2, check_runs: [apiCheck(1)] }, headers: next(`/repositories/1/commits/h/check-runs${q}`) },
+    [`GET /repositories/1/commits/h/check-runs${q}&page=2`]: { body: { total_count: 2, check_runs: [apiCheck(2, { output: { title: "T", summary: "S" } })] } },
+    "GET /repos/o/r/commits/h/status?per_page=100": { body: { statuses: [{ context: "ci", state: "failure", description: "d", target_url: "t", updated_at: "x" }] } },
+    "GET /repos/o/r/actions/runs?head_sha=h&per_page=100": { body: { total_count: 1, workflow_runs: [{ id: 9, name: "CI", check_suite_id: 1, event: "push" }] } },
+  });
+  const raw = await gh.rawChecks("h");
+  assert.deepEqual(raw.checkRuns.map((c) => [c.id, c.suiteId, c.title, c.summary, c.url, c.appSlug]), [[1, 1, "", "", "u1", "github-actions"], [2, 1, "T", "S", "u2", "github-actions"]]);
+  assert.deepEqual(raw.statuses, [{ context: "ci", state: "failure", description: "d", url: "t", updatedAt: "x" }]);
+  assert.deepEqual(raw.workflowRuns, [{ id: 9, name: "CI", suiteId: 1, event: "push" }]);
+});
+
+test("rawChecks throws when GitHub refuses, it is not 'no checks'", async () => {
+  await assert.rejects(fake({ "GET /repos/o/r/commits/h/check-runs?filter=all&per_page=100": { status: 403, body: { message: "no" } } }).gh.rawChecks("h"));
+});
+
+const logPath = "GET /repos/o/r/actions/jobs/5/logs";
+test("jobLog keeps the end of a long log and cuts no character in half", async () => {
+  const lines = Array.from({ length: 50 }, (_, i) => `2026-12-14T10:00:00.1234567Z \u001b[31mline ${i} é€\u001b[0m`);
+  const fetch = async (url: string | URL | Request) =>
+    String(url).includes("logs.example") ? new Response(lines.join("\n"), { status: 200 })
+      : new Response(null, { status: 302, headers: { location: "https://logs.example/5" } });
+  const gh = openGitHub("token", "o/r", 1, fetch as typeof globalThis.fetch);
+  const all = await gh.jobLog(5, 1_000_000);
+  assert.equal(all.split("\n")[0], "line 0 é€");
+  const log = await gh.jobLog(5, 100);
+  assert.ok(Buffer.byteLength(log) <= 100);
+  assert.ok(log.endsWith("line 49 é€"));
+  assert.match(log, /^line \d+ é€/);
+  assert.ok(!log.includes("\u001b") && !log.includes("2026-12"));
+  const one = await openGitHub("token", "o/r", 1, (async (url: string) =>
+    String(url).includes("logs.example") ? new Response("€".repeat(100)) : new Response(null, { status: 302, headers: { location: "https://logs.example/5" } })) as never).jobLog(5, 10);
+  assert.equal(one, "€€€");
+});
+
+test("jobLog gives an empty text when the log is gone, and throws for other errors", async () => {
+  for (const status of [404, 410]) {
+    assert.equal(await fake({ [logPath]: { status, body: { message: "gone" } } }).gh.jobLog(5, 100), "");
+  }
+  await assert.rejects(fake({ [logPath]: { status: 403, body: { message: "no" } } }).gh.jobLog(5, 100));
+});
+
+test("rerunJob uses the second token", async () => {
+  const { gh, calls } = fake({ "POST /repos/o/r/actions/jobs/5/rerun": { status: 201, body: {} } }, "second");
+  await gh.rerunJob(5);
+  assert.equal(calls[0]!.auth, "token second");
+  await assert.rejects(fake({}).gh.rerunJob(5));
 });
