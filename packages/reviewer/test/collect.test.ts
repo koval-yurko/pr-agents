@@ -3,7 +3,8 @@ import { test } from "node:test";
 import { encodeFindingMarker, reviewInputSchema, type CheckFinding, type ReviewState } from "../../core/src/findings.ts";
 import type { GitHub, Thread } from "../../core/src/github.ts";
 import { renderComment } from "../../core/src/review-render.ts";
-import { sampleContext, sampleFinding } from "../../core/test/samples.ts";
+import { publishReview, type ReviewGitHub } from "../../core/src/review-publish.ts";
+import { reviewContext, sampleContext, sampleFinding, sampleReview } from "../../core/test/samples.ts";
 import { collectReview } from "../src/collect.ts";
 
 const SLUG = "pr-agents-reviewer";
@@ -122,4 +123,26 @@ test("the title of a posted comment comes back from collect", async () => {
   }
   assert.equal(await back("`a ** b` is\n\n**wrong**"), "`a \u2217\u2217 b` is \u2217\u2217wrong\u2217\u2217");
   assert.equal(await back(" \n "), "Finding without a title");
+});
+
+test("a thread that a person resolves after our own resolve failed counts as resolved by a person", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const live = thread();
+  const write = async () => {};
+  const gh: ReviewGitHub = {
+    appSlug: SLUG, reviewThreads: async () => [live], createReview: write, createReviewComment: write, replyToComment: write, checkRun: write,
+    editReviewComment: async (_id, body) => void (live.body = body), resolveThread: async () => { throw new Error("no token"); },
+  };
+  const collected = fakeGh({ threads: [live] }).gh;
+  const publish = async (verdict: "fixed" | "not_fixed") => {
+    const done = await publishReview(reviewContext(await run(collected)), sampleReview({ rechecks: [{ id: ID1, verdict, reason: "r", reply: null }] }), gh);
+    assert.equal(done.githubError, undefined);
+  };
+  const afterPerson = async () => (await run(fakeGh({ threads: [{ ...live, isResolved: true }] }).gh)).known[0]!.status;
+  await publish("fixed");
+  assert.equal(await afterPerson(), "resolved_by_person");
+  // The job died between the 2 calls, so the marker stayed.
+  live.body = `**T**\n\n${marker(ID1, "fixed")}`;
+  await publish("not_fixed");
+  assert.equal(await afterPerson(), "resolved_by_person");
 });

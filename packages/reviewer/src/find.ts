@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { type Category, categorySchema, type ReviewInput, type Severity, severitySchema } from "../../core/src/findings.ts";
+import { type Category, categorySchema, newFindingSchema, type ReviewInput, type Severity, severitySchema } from "../../core/src/findings.ts";
 import type { Runner } from "../../core/src/opencode.ts";
 import { askJson, isLimit } from "./ask.ts";
 import { data, ruleScope, type Shared, sharedPrompt } from "./prompt.ts";
@@ -126,7 +126,7 @@ function answerSchema(category: Category) {
   const candidate = z.object({
     path: z.string(),
     // "13" and "13-15" are line 13.
-    line: z.preprocess((v) => (typeof v === "string" ? Number(/\d+/.exec(v)?.[0]) : v), z.int().positive()),
+    line: z.preprocess((v) => (typeof v === "string" ? Number(/\d+/.exec(v)?.[0]) : v), newFindingSchema.shape.line),
     severity: severitySchema, category: categorySchema.catch(category),
     title: z.string(), explanation: z.string(), evidence: z.string(), fix: z.string().nullable().default(null),
   });

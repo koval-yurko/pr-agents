@@ -12,7 +12,8 @@ const LABELS: Record<Severity, { emoji: string; name: string }> = {
   nit: { emoji: "🟡", name: "Nit" },
   pre_existing: { emoji: "🟣", name: "Pre-existing" },
 };
-const SEVERITIES = Object.keys(LABELS) as Severity[];
+/** Important first. */
+export const SEVERITIES = Object.keys(LABELS) as Severity[];
 
 export interface Row { severity: Severity; path: string; line: number; title: string }
 
@@ -20,11 +21,11 @@ export interface Row { severity: Severity; path: string; line: number; title: st
 const clean = (text: string): string => stripMarkers(
   text.toWellFormed().replaceAll(BREAK, "").replace(/\r\n?/g, "\n").replace(/[\0-\x08\x0b\x0c\x0e-\x1f\x7f]/g, ""),
 ).trim();
-export const oneLine = (text: string): string => clean(text).replace(/\s+/g, " ");
+const oneLine = (text: string): string => clean(text).replace(/\s+/g, " ");
 
-/** Text outside code: no mention, HTML, entity, link with a title, table or formula. */
+/** Text outside code: no mention, HTML, entity, link with a title, table, formula or code block inside a list. */
 const quiet = (text: string): string =>
-  text.replace(/[@<|\]$]|&(?=#|[a-z][a-z0-9]*;)|:(?=-)|-(?=:)/gi, (c) => c + BREAK);
+  text.replace(/[@<|\]$]|&(?=#|[a-z][a-z0-9]*;)|:(?=-)|-(?=:)|~(?=~~)/gi, (c) => c + BREAK);
 
 /** The end of the code span that opens before `from`, or -1. */
 function spanEnd(line: string, from: number, ticks: number): number {
@@ -74,7 +75,8 @@ export function safeText(text: string): string {
     const open = /^(\s*)(`{3,}(?=[^`]*$)|~{3,})\s*([\w+#-]*)/.exec(line);
     if (open) {
       fence = { mark: open[2]!, indent: new RegExp(`^\\s{0,${open[1]!.length}}`) };
-      out.push(fence.mark + open[3]);
+      // GitHub shows a commit button for a suggestion.
+      out.push(fence.mark + open[3]!.replace(/^suggestion.*/i, ""));
     } else out.push(safeLine(line));
   }
   if (fence) out.push(fence.mark);

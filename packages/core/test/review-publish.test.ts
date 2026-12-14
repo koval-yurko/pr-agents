@@ -91,6 +91,34 @@ test("when a thread cannot be resolved it stays in the table with a note", async
   assert.match(String(warn.mock.calls[0]!.arguments[0]), /^::warning::.*no token$/);
 });
 
+test("a thread that stays open after its recheck has no closed marker", async () => {
+  const f = sampleKnown();
+  const stale = encodeFindingMarker({ id: A, severity: "important", category: "logic", run: "r0", closed: "fixed" });
+  for (const verdict of ["not_fixed", "unclear"] as const) {
+    const { log } = await run(reviewContext({ known: [f] }), sampleReview({ rechecks: [recheck({ verdict })] }), { threads: [threadOf(f, { body: `**Old bug**\n\n${stale}` })] });
+    assert.deepEqual(log.map((l) => l[0]), ["edit", "check"]);
+    assert.ok(decodeFindingMarker(log[0]![2]) && !log[0]![2].includes("closed"));
+  }
+});
+
+test("when both edits of the marker are a problem, the review still ends", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  let edits = 0;
+  const { check, published } = await run(reviewContext({ known: [sampleKnown()] }), sampleReview({ rechecks: [recheck()] }), {
+    resolveThread: async () => { throw new Error("no token"); },
+    editReviewComment: async () => { if (++edits === 2) throw new Error("500"); },
+  });
+  assert.deepEqual([edits, warn.mock.callCount(), check.title, published.githubError], [2, 2, "1 important", undefined]);
+});
+
+test("a thread with a new comment after collect is not resolved", async () => {
+  const f = sampleKnown();
+  const { names, check } = await run(reviewContext({ known: [f] }), sampleReview({ rechecks: [recheck()] }),
+    { threads: [threadOf(f, { replies: [{ githubId: "c9", login: "ann", isBot: false, body: "Still broken" }] })] });
+  assert.deepEqual(names, ["check"]);
+  assert.equal(check.title, "1 important");
+});
+
 test("an ID that is not in the context is refused, and nothing is written", async () => {
   const state = sampleState({ reviewed: { sha: "s", baseRef: "main", fingerprint: "f".repeat(64) } });
   const context = reviewContext({ state, known: [sampleKnown(), sampleKnown({ id: B, status: "fixed" })] });
@@ -173,6 +201,20 @@ test("the second incomplete review in a row because of cost or time moves it, wi
   assert.deepEqual(error.state, sampleState({ incomplete: 1 }));
 });
 
+test("only a complete full review clears partial", async () => {
+  const context = reviewContext({ state: sampleState({ partial: true }) });
+  const next = await run(context, sampleReview({ mode: "incremental" }));
+  assert.deepEqual([next.state.partial, next.state.reviewed!.sha], [true, "a".repeat(40)]);
+  assert.equal(next.check.title, "Found no issues in the new changes");
+  assert.match(next.check.text, /^A part of this PR was not reviewed\.$/m);
+  assert.ok(!next.check.text.includes("pr-agents-severity"));
+  assert.equal((await run(context, sampleReview({ mode: "incremental", findings: [sampleFinding()] }))).check.title, "1 important");
+  const full = await run(context, sampleReview({ mode: "full" }));
+  assert.equal(full.state.partial, undefined);
+  assert.equal(full.check.title, "Found no issues");
+  assert.ok(full.check.text.includes("pr-agents-severity") && !full.check.text.includes("A part of this PR"));
+});
+
 test("an incomplete review has no severity line", async () => {
   for (const [incomplete, title] of [["cost", /^Review did not finish: .*cost/], ["time", /^Review did not finish: .*time/], ["error", /^Review did not finish: /]] as const) {
     const { check } = await run(reviewContext(), sampleReview({ incomplete }));
@@ -201,13 +243,16 @@ test("kept writes the check with the 2 titles of the design and keeps the state"
   const kept = { kind: "kept" as const, fingerprint: "f".repeat(64) };
   const state = sampleState({ reviewed: { sha: "s", baseRef: "main", fingerprint: "f".repeat(64) }, openImportant: [A] });
   const open = await run(reviewContext({ state, known: [sampleKnown()] }), kept);
-  assert.deepEqual([open.names, open.check.title, open.state], [["check"], "Review not repeated: earlier findings are still open", state]);
+  assert.deepEqual([open.names, open.check.title, open.state], 
+    [["check"], "Review not repeated: earlier findings are still open", { ...state, reviewed: { ...state.reviewed, sha: "a".repeat(40) } }]);
   assert.match(open.check.text, /"important":1,"nit":0,"pre_existing":0} -->$/);
   const nit = await run(reviewContext({ state, known: [sampleKnown({ severity: "nit" })] }), kept);
   assert.equal(nit.check.title, "Review skipped: no new changes");
   const partial = await run(reviewContext({ state: { ...state, partial: true } }), kept);
   assert.equal(partial.check.title, "Review not repeated: a part of this PR was not reviewed");
   assert.ok(!partial.check.text.includes("pr-agents-severity"));
+  assert.match(partial.check.text, /^A part of this PR was not reviewed\.$/m);
+  assert.equal(partial.state.partial, true);
 });
 
 test("a finding without a thread that is fixed stays in the state, not in the table", async () => {
@@ -225,6 +270,8 @@ test("a finding without a thread that is fixed stays in the state, not in the ta
   const full = await run(reviewContext({ state: sampleState({ findings }), known }), sampleReview({ findings: many }));
   assert.equal(full.state.findings.length, 30);
   assert.ok(full.state.findings.every((f) => f.status === "open"));
+  // 2 open nits were there first. The limit drops one of them, not an important one.
+  assert.deepEqual(full.state.findings.map((f) => f.severity), [...Array(29).fill("important"), "nit"]);
 });
 
 test("notes with file names are plain text", async () => {

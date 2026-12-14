@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { decodeFindingMarker, encodeFindingMarker, type FindingMarker, reviewResultSchema } from "../src/findings.ts";
+import { decodeFindingMarker, encodeFindingMarker, type FindingMarker, newFindingSchema, reviewResultSchema } from "../src/findings.ts";
 import { stripMarkers } from "../src/state.ts";
 
 const marker: FindingMarker = { id: "0123456789ab", severity: "important", category: "logic", run: "r", closed: "fixed" };
@@ -38,4 +38,10 @@ test("the review result refuses wrong IDs, long texts and unknown keys", () => {
   const outcome = { id: "0123456789ab", outcome: "fixed", reason: "r" };
   assert.throws(() => reviewResultSchema.parse({ kind: "final", outcomes: Array(1001).fill(outcome) }));
   assert.ok(reviewResultSchema.parse({ kind: "final", outcomes: Array(1000).fill(outcome) }));
+});
+
+test("a new finding has a line number that GitHub can read", () => {
+  const finding = { id: "a".repeat(12), severity: "nit", category: "api", path: "a", title: "t", explanation: "", fix: null, reasoning: "", inline: true };
+  assert.ok(newFindingSchema.safeParse({ ...finding, line: 10_000_000 }).success);
+  assert.ok(!newFindingSchema.safeParse({ ...finding, line: 10_000_001 }).success);
 });

@@ -26,6 +26,11 @@ test("safeText keeps normal code, and closes a code block that stays open", () =
   assert.equal(safeText("1. Do:\n   ~~~js {evil}\n   a\n     b\n   ~~~"), "1. Do:\n~~~js\na\n  b\n~~~");
 });
 
+test("a code block is never a suggestion, because GitHub shows a commit button for it", () => {
+  assert.equal(safeText("```suggestion\na\n```\n~~~Suggestion:-0+1\nb\n~~~"), "```\na\n```\n~~~\nb\n~~~");
+  assert.equal(safeText("- ~~~suggestion\n  a"), `- ~${Z}~~suggestion\n  a`);
+});
+
 // In each text GitHub ends the code earlier than it looks, so @ann would be outside the code. Checked with its Markdown API.
 test("safeText does not take a text for code when GitHub does not", () => {
   const cases: [string, string][] = [

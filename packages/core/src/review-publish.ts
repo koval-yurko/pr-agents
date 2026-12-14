@@ -4,7 +4,7 @@ import {
 } from "./findings.ts";
 import { type Annotation, type GitHub, InvalidReviewComment, type Thread } from "./github.ts";
 import { checkReview } from "./publish-validate.ts";
-import { countText, countTitle, oneLine, plainText, renderCheck, renderComment, renderReviewBody, type Row, safeText, titleOf } from "./review-render.ts";
+import { countText, countTitle, plainText, renderCheck, renderComment, renderReviewBody, type Row, safeText, SEVERITIES, titleOf } from "./review-render.ts";
 import { stripMarkers } from "./state.ts";
 import { AGENTS } from "./types.ts";
 
@@ -26,6 +26,8 @@ const UNFINISHED = {
   time: "Review did not finish: it reached the time limit",
   error: "Review did not finish: a part of this PR was not reviewed",
 };
+
+const PART_LEFT = "A part of this PR was not reviewed.";
 
 /** Throws InvalidResult before any write. Does not throw on a GitHub error: the caller still has work to do. */
 export async function publishReview(context: RunContext, review: ReviewResult, gh: ReviewGitHub): Promise<Published> {
@@ -58,7 +60,9 @@ async function write(context: RunContext, review: Extract<ReviewResult, { kind: 
     const title = state!.partial ? "Review not repeated: a part of this PR was not reviewed"
       : open.some((f) => f.severity === "important") ? "Review not repeated: earlier findings are still open"
         : "Review skipped: no new changes";
-    await check({ title, open, lines: [], state, severityLine: !state!.partial });
+    // The content is the same. With the old commit, the next push after a rebase would get a full review.
+    const next = { ...state!, reviewed: { ...state!.reviewed!, sha: headSha } };
+    await check({ title, open, lines: state!.partial ? [PART_LEFT] : [], state: next, severityLine: !state!.partial });
     return;
   }
 
@@ -80,21 +84,23 @@ async function write(context: RunContext, review: Extract<ReviewResult, { kind: 
       id: f.id, run: context.runId, severity: f.severity, category: f.category, path: f.path, line: f.line,
       title: titleOf(f.title), detail: f.explanation.slice(0, MAX_DETAIL).toWellFormed(), status: "open",
     })),
-  ].sort((a, b) => Number(a.status !== "open") - Number(b.status !== "open")).slice(0, MAX_STORED);
+  ].sort((a, b) => Number(a.status !== "open") - Number(b.status !== "open")
+    || SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity)).slice(0, MAX_STORED);
   const next = nextState(context, review, state, stillOpen.filter((f) => f.severity === "important").map((f) => f.id), stored);
 
   const notPosted = countText(review.notPosted);
   await check({
-    title: review.incomplete ? UNFINISHED[review.incomplete] : countTitle(stillOpen),
+    title: review.incomplete ? UNFINISHED[review.incomplete]
+      : next.partial && !stillOpen.length ? "Found no issues in the new changes" : countTitle(stillOpen),
     open: stillOpen,
     lines: [
       safeText(review.summary),
       [closed.size ? `Resolved in this review: ${closed.size}` : "", notPosted && `Not posted: ${notPosted}`].filter(Boolean).join(" · "),
-      review.incomplete && next.partial && next.incomplete === 0 ? "A part of this PR was not reviewed." : "",
+      next.partial ? PART_LEFT : "",
       review.notes.map((n) => `- ${plainText(n)}`).join("\n"),
     ],
     state: next,
-    severityLine: !review.incomplete,
+    severityLine: !review.incomplete && !next.partial,
   }, withoutThread.map(annotation));
   posted.push(...withoutThread);
 }
@@ -123,15 +129,33 @@ async function postFindings(context: RunContext, review: Review, gh: ReviewGitHu
   }
 }
 
-/** 1 reply, only when the last comment is from a person with write access and nobody wrote after collect. */
+/** Nobody wrote in the thread after collect, so the recheck saw all comments. */
+const sawAll = (f: KnownFinding, thread: Thread): boolean => thread.replies.at(-1)?.githubId === f.replies.at(-1)?.githubId;
+
+/** 1 reply, only when the last comment is from a person with write access. */
 async function postReplies(context: RunContext, review: Review, gh: ReviewGitHub, threads: Map<string, Thread>, open: KnownFinding[]): Promise<void> {
   for (const r of review.rechecks) {
-    const last = open.find((f) => f.id === r.id)?.replies.at(-1);
+    const finding = open.find((f) => f.id === r.id);
+    const last = finding?.replies.at(-1);
     const thread = threads.get(r.id);
     const body = safeText(r.reply ?? "");
     if (r.verdict === "fixed" || r.verdict === "withdrawn" || !body || !thread || !last) continue;
-    if (byWriter(last) && thread.replies.at(-1)?.githubId === last.githubId) await gh.replyToComment(context.pr.number, thread.commentId, body);
+    if (byWriter(last) && sawAll(finding!, thread)) await gh.replyToComment(context.pr.number, thread.commentId, body);
   }
+}
+
+function withClosed(body: string, closed?: "fixed" | "withdrawn"): string {
+  const { closed: _old, ...marker } = decodeFindingMarker(body)!;
+  return `${stripMarkers(body).trimEnd()}\n\n${encodeFindingMarker(closed ? { ...marker, closed } : marker)}`;
+}
+
+const warn = (text: string, e: unknown) =>
+  console.warn(`::warning::${text}: ${(e as Error).message.slice(0, 500).replaceAll("\n", " ")}`);
+
+/** With `closed` on an open thread, a later resolve by a person would count as ours, and the bug could be posted again. */
+async function removeClosed(gh: ReviewGitHub, id: string, thread: Thread): Promise<void> {
+  await gh.editReviewComment(thread.commentId, withClosed(thread.body))
+    .catch((e) => warn(`The marker of finding ${id} could not be corrected`, e));
 }
 
 /** `closed` has the findings that are done now, `notes` a text for each one whose thread stays open. */
@@ -140,15 +164,21 @@ async function resolveThreads(review: Review, gh: ReviewGitHub, threads: Map<str
   const notes = new Map<string, string>();
   for (const { id, verdict } of review.rechecks) {
     const finding = open.find((f) => f.id === id);
-    if (!finding || (verdict !== "fixed" && verdict !== "withdrawn")) continue;
-    if (finding.inline) {
-      const thread = threads.get(id)!;
-      const marker = encodeFindingMarker({ ...decodeFindingMarker(thread.body)!, closed: verdict });
-      await gh.editReviewComment(thread.commentId, `${stripMarkers(thread.body).trimEnd()}\n\n${marker}`);
+    if (!finding) continue;
+    const done = verdict === "fixed" || verdict === "withdrawn";
+    const thread = finding.inline ? threads.get(id)! : null;
+    if (thread && (!done || !sawAll(finding, thread))) {
+      if (decodeFindingMarker(thread.body)!.closed) await removeClosed(gh, id, thread);
+      continue;
+    }
+    if (!done) continue;
+    if (thread) {
+      await gh.editReviewComment(thread.commentId, withClosed(thread.body, verdict));
       try {
         await gh.resolveThread(thread.threadId);
       } catch (e) {
-        console.warn(`::warning::The thread of finding ${id} could not be resolved: ${(e as Error).message.slice(0, 500).replaceAll("\n", " ")}`);
+        warn(`The thread of finding ${id} could not be resolved`, e);
+        await removeClosed(gh, id, thread);
         notes.set(id, ` (${verdict}, but the thread could not be resolved)`);
         continue;
       }
@@ -161,12 +191,13 @@ async function resolveThreads(review: Review, gh: ReviewGitHub, threads: Map<str
 function nextState(context: RunContext, review: Review, old: ReviewState | null, openImportant: string[], findings: CheckFinding[]): ReviewState {
   const { headSha, baseRef } = context.pr;
   const moved = { reviewed: { sha: headSha, baseRef, fingerprint: review.fingerprint }, incomplete: 0, openImportant };
-  if (!review.incomplete) return { v: 1, ...moved, findings };
+  const partial = old?.partial ? { partial: true as const } : {};
+  if (!review.incomplete) return { v: 1, ...moved, findings, ...(review.mode === "incremental" ? partial : {}) };
   const incomplete = (old?.incomplete ?? 0) + (review.incomplete === "error" ? 0 : 1);
   // Else 1 large PR uses the budget again with each push.
   if (review.incomplete !== "error" && incomplete >= 2) return { v: 1, ...moved, findings, partial: true };
   return {
-    v: 1, reviewed: old?.reviewed ?? null, incomplete, openImportant: old?.openImportant ?? [], findings, ...(old?.partial ? { partial: true as const } : {}),
+    v: 1, reviewed: old?.reviewed ?? null, incomplete, openImportant: old?.openImportant ?? [], findings, ...partial,
   };
 }
 

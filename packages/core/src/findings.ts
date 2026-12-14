@@ -33,7 +33,7 @@ export const reviewStateSchema = z.strictObject({
   openImportant: z.array(id),
   /** Only findings without a thread. */
   findings: z.array(checkFindingSchema),
-  /** The reviewed commit moved after incomplete reviews, so a part of the PR was never reviewed. */
+  /** The reviewed commit moved after incomplete reviews, so a part of the PR was never reviewed. Only a complete full review clears it. */
   partial: z.literal(true).optional(),
 });
 export type ReviewState = z.infer<typeof reviewStateSchema>;
@@ -68,7 +68,7 @@ export type ReviewInput = z.infer<typeof reviewInputSchema>;
 
 // The result of the agent job is untrusted, so each text has a limit.
 export const newFindingSchema = z.strictObject({
-  id, severity, category, path, line,
+  id, severity, category, path, line: line.max(10_000_000),
   title: z.string().max(120),
   explanation: z.string().max(2000),
   fix: z.string().max(2000).nullable(),
