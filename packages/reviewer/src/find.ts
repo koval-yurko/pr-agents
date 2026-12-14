@@ -112,10 +112,12 @@ Your last message is only 1 JSON object, without other text:
 - line: the number of 1 line in the new file, as the diff shows it. Use the line that causes the bug, if possible an added line. For removed code, use the nearest line that still exists.
 - severity: ${severitySchema.options.join(", ")}.
 - category: ${categorySchema.options.join(", ")}.
-- title: what goes wrong, in 1 short sentence of at most 100 characters.
-- explanation: the situation and the wrong result, in 1 to 3 short sentences with simple words.
+- title: the wrong result and when it happens, in 1 short sentence of at most 100 characters. It must agree with the explanation.
+- explanation: the situation and the wrong result of the title, in 1 to 3 short sentences with simple words. An example must show the wrong result: calculate it step by step before you write it, and write only the final example.
 - evidence: what you read that proves it, with file names and lines.
-- fix: the smallest correction, as a short text or code. null when you are not sure.
+- fix: the smallest correction of this 1 problem, as a short text or code. null when you are not sure.
+
+Each candidate names only 1 problem: 1 wrong result with 1 cause. Different inputs that give the same wrong result for the same cause are 1 problem. Write no side remarks: nothing about another result, another weakness or a possible improvement, also not in the fix. A person must be able to say "fixed" or "not fixed" for the whole text. When the other problem is a real bug by the rules above, make a separate candidate for it. When it is not, leave it out.
 
 1 candidate for each bug, the most severe first, at most ${MAX_CANDIDATES}. With no bug, answer {"candidates": []}.`;
 }
