@@ -44,7 +44,7 @@ The three agents share one event router and one state store; only the agent logi
    - **Layer 2, a synonym table** (deterministic code with a test table) for everything else. Filler words (`do`, `make`, `please`, `a`, `the`) are removed first. Example: `review`, `do review`, `make review`, `re-review`, `check`, `look` all mean a full review.
    - **Layer 3, suggestion only.** When layers 1 and 2 find nothing, a cheap model (Haiku 5.5) picks the closest command, and the bot replies "Did you mean `@pr-agents review`? Reply with it to run it." Nothing runs from a suggestion. GitHub Actions has no trigger for reactions, so the confirmation is a reply, not a 👍. A suggestion that is then posted by the same user counts as a confirmed synonym (FE signal); the most frequent ones are proposed as a PR to the synonym table.
 5. **Trust boundary.** Config and instruction files (`REVIEW.md`, policy, steward skill, classifier definitions) are read from the base or default branch, never from the PR head. PR text, comments and code are treated as untrusted data in every prompt.
-6. **State store.** Per-PR state (last reviewed SHA, open findings with stable IDs, subscriptions, Steward watch status, Approvals evaluations) is kept as a hidden HTML-comment JSON marker in the bot's own summary comment or check output, so no external DB is needed in v1.
+6. **State store.** Per-PR state of the Reviewer and Approvals (last reviewed SHA, open findings with stable IDs, subscriptions, evaluations) is kept as a hidden HTML-comment JSON marker in the bot's own check output. The Steward state (watch status, attempts, pushes, signals) is in Supabase, because the loop guard needs counts that a person cannot edit.
 7. **Concurrency.** One run per agent per PR at a time (Actions `concurrency` group `agent-<name>-pr-<n>`, cancel-in-progress for Reviewer, queue for Steward).
 8. **Drafts and forks.** Automatic runs skip draft PRs, PRs from forks and PRs opened by bots or users without write access. One exception: Approvals runs automatically on bot PRs from the same repo (see Approvals: bot PRs). Comment commands still work on drafts and forks; for fork PRs the `agent` job gets only the capped model key (see Runtime), and nothing is pushed to the fork.
 9. **Model config.** Model and effort per agent and per level set in a repo variable or `.pr-agents/config.yml` on the default branch. Defaults ("balanced", Reviewer level `standard`):
@@ -117,27 +117,27 @@ Steward keeps an open PR passing by pushing fixes for failing checks, merge conf
 
 **Start and stop**
 
-1. **Auto-start** on PR open, reopen, ready for review, or the first push to an open PR it has not watched. Skips drafts (unless enabled), forks, bot-authored PRs and authors without write access.
-2. **Repo mode:** `auto`, `manual` (start only on command or label) or `off`; option to include drafts.
+1. **Auto-start** on PR open, reopen, ready for review, or the first push to an open PR it has not watched. Skips drafts (automatic runs on drafts are part of epic Steward complete), forks, bot-authored PRs and authors without write access. A person with write access can start it on a draft or a bot PR with a command.
+2. **Repo mode:** `auto`, `manual` (start only on command or label) or `off`; the option to include drafts is part of epic Steward complete.
 3. **Labels:** `pr-agents-steward-watching` while watching, `pr-agents-steward-working` while a job runs. Adding the watching label (write access) starts it; removing it (anyone allowed) stops it.
 4. **Commands:** `@pr-agents fix` starts (synonyms `steward`, `watch`); `@pr-agents stop` stops. On stop, remove labels and confirm in a comment. Stopped stays stopped until restarted.
-5. **Opt-out marker** `<!-- pr-agents-steward-disable -->` in the PR body.
+5. **Opt-out marker** `<!-- pr-agents-disable: steward -->` in the PR body, the same form as for the other agents. The marker also stops a watch that runs.
 
 **What it fixes**
 
 6. **Failing check:** read the job logs; fix and push only when the cause is in code the PR touches. Otherwise explain in a comment.
 7. **Flaky check:** re-run a failed job once when it failed before any test ran or passed earlier on the same commit.
-8. **Merge conflict:** merge the base branch in (never rebase or force-push) and resolve conflicts. Branch-update mode: `when_behind`, `only_on_conflicts` (default) or `never`.
+8. **Merge conflict:** merge the base branch in (never rebase or force-push) and resolve conflicts. Branch-update mode (`when_behind`, `only_on_conflicts` or `never`) is part of epic Steward complete; until then the Steward merges only when there is a conflict. A push to any branch makes the Steward look for PRs that have a conflict.
 9. **Lockfiles and generated files:** regenerate with the project's tool, never hand-edit.
 10. **Human review comment:** small, specific requests (rename, add a test) → push, reply, resolve the thread. Large or design-level requests → reply only, no push, unless the reviewer names the exact change.
-11. **Reviewer findings:** push fixes for Important findings; for Nits, reply and resolve without pushing. For other bots, handle lint findings and bugs only.
+11. **Reviewer findings:** push fixes for Important findings only. Nits are ignored, and the Steward writes no reply in a review thread, because a reply keeps a fixed thread open and a thread that another account resolved makes the Reviewer silent. A finding whose thread has a reply from a person with write access is left alone. For other bots, handle lint findings and bugs only.
 12. **Approvals check:** if it waits on something a commit can fix (open Important findings), fix that; if it waits on human approvals, leave it.
 13. **Approach:** picks an approach itself and does not ask the author which to take.
 
 **Reporting**
 
-14. **First comment** headed "PR Steward" when it starts: what it will do, how to stop it, which instruction file it follows.
-15. **Progress comments** before and after each piece of work. After each push: the commit SHAs, what changed, and "revert \<sha> to undo". Waits (for example, for other checks) are announced.
+14. **First comment** headed "PR Steward" when it starts: what it will do, how to stop it, which instruction file it follows. It is 1 status comment for each PR, and the Steward edits it later. It has no hidden marker.
+15. **Progress comments:** the status comment is edited before and after each piece of work, and waits (for example, for other checks) are announced there. Each push gets 1 new comment: the commit SHAs, what changed, and "revert \<sha> to undo".
 16. **Commits** are ordinary commits on the PR branch with the bot author, one logical fix per commit, Conventional Commit messages.
 
 **Instructions and steering**
@@ -152,7 +152,7 @@ Steward keeps an open PR passing by pushing fixes for failing checks, merge conf
 21. **Push scope:** push only to the PR's head branch in the same repo. Refuse approve, merge, auto-merge, force-push, branch deletion, tag push, branch-protection or ruleset changes, writing other agents' check runs.
 22. **Sandbox:** Steward runs in the `agent` job of the runtime, with no GitHub token. It only makes local commits; the `publish` job enforces the push scope, the loop guard and the workflow-files rule in code before it pushes. The OpenCode permission config also denies those commands, as a second layer only.
 23. **Comment intake:** only comments from the author, write-access users and allow-listed bots reach the model; all others are ignored.
-24. **Loop guard:** max N fix attempts per failing check per SHA (default 3), max pushes per hour per PR (default 5), and a stop after the same fix is reverted by a human.
+24. **Loop guard:** 3 attempts for each problem, 5 pushes in a row without a person, 5 pushes in 1 hour, and a problem whose fix a person reverted stays untouched until `@pr-agents fix`.
 25. **Workflow files:** changes under `.github/workflows/` need an explicit opt-in.
 26. **Local mode:** an OpenCode `/steward` command watches one PR from a developer's machine, acting as that developer.
 
@@ -258,7 +258,7 @@ Goal: know when each agent was wrong, and turn each failed case into an improvem
 
 **Record**
 
-1. **Outcome store.** A small Postgres database on Supabase keeps 1 record for each Reviewer finding, Steward push and Approvals decision: PR, SHA, agent, Langfuse trace ID and the outcome fields below. The PR markers (state store) stay the source of per-PR run state. The store holds history for metrics and evals.
+1. **Outcome store.** A small Postgres database on Supabase keeps 1 record for each Reviewer finding, Steward push and Approvals decision: PR, SHA, agent, Langfuse trace ID and the outcome fields below. The PR markers of the Reviewer and Approvals (state store) stay the source of their per-PR run state. The store holds history for metrics and evals.
 2. **Run version.** Each run records the agent version (commit SHA of the agent code), model, level and a hash of the `REVIEW.md` content it used, so each metric change can be traced to its cause.
 
 **Signals**
