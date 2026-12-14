@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { severitySchema } from "../../core/src/findings.ts";
 import type { Runner } from "../../core/src/opencode.ts";
-import { askJson, isLimit, Stop } from "./ask.ts";
+import { askEach, askJson } from "./ask.ts";
 import { type Candidate, severityRank } from "./find.ts";
 import { type Group, jsonLines } from "./group.ts";
 import { data, type Shared, sharedPrompt } from "./prompt.ts";
@@ -13,7 +13,6 @@ export interface Verified extends Candidate {
 }
 
 const MAX_VERIFICATIONS = 20;
-const AT_THE_SAME_TIME = 4;
 
 const answerSchema = z.discriminatedUnion("verdict", [
   z.object({ verdict: z.literal("confirmed"), severity: severitySchema, reasoning: z.string() }),
@@ -56,34 +55,22 @@ Your last message is only 1 JSON object, without other text:
 - reasoning: how you confirmed or refuted it, in 1 or 2 short sentences with simple words: what you followed and what you found. The team reads it under the finding, so do not repeat the report.`;
 }
 
-/** Never throws. After a limit, no new session starts, but the open sessions still count. */
+/** Never throws. */
 export async function verify(
   oc: Runner, s: Shared, groups: Group[],
 ): Promise<{ verified: Verified[]; skipped: number; failed: number; stop: "cost" | "time" | null }> {
   const queue = [...groups].sort((a, b) => severityRank(a.candidate) - severityRank(b.candidate)).slice(0, MAX_VERIFICATIONS);
-  const results: (Verified | null)[] = queue.map(() => null);
-  let [started, refuted, failed] = [0, 0, 0];
-  let stop: "cost" | "time" | null = null;
-
-  const worker = async () => {
-    while (!stop && started < queue.length) {
-      const i = started++;
-      const { candidate, returnOf } = queue[i]!;
-      try {
-        const answer = await askJson(oc, {
-          name: `verify:${candidate.path}:${candidate.line}`, model: s.context.config.models["reviewer.verify"], prompt: verifierPrompt(s, candidate),
-        }, answerSchema);
-        if (answer.verdict === "refuted") refuted++;
-        else results[i] = { ...candidate, severity: answer.severity, reasoning: answer.reasoning, returnOf };
-      } catch (e) {
-        if (isLimit(e)) stop ??= e instanceof Stop ? e.reason : "cost";
-        else failed++;
-      }
-    }
+  const { results, stop } = await askEach(queue, async ({ candidate, returnOf }): Promise<Verified | "refuted"> => {
+    const answer = await askJson(oc, {
+      name: `verify:${candidate.path}:${candidate.line}`, model: s.context.config.models["reviewer.verify"], prompt: verifierPrompt(s, candidate),
+    }, answerSchema);
+    return answer.verdict === "refuted" ? "refuted" : { ...candidate, severity: answer.severity, reasoning: answer.reasoning, returnOf };
+  });
+  return {
+    verified: results.filter((r) => typeof r === "object"),
+    // The rest got no session, or a limit stopped it.
+    skipped: groups.length - results.filter((r) => r !== undefined).length,
+    failed: results.filter((r) => r === "failed").length,
+    stop,
   };
-  await Promise.all(Array.from({ length: AT_THE_SAME_TIME }, worker));
-
-  const verified = results.filter((v) => v !== null);
-  // The rest got no session, or a limit stopped it.
-  return { verified, skipped: groups.length - verified.length - refuted - failed, failed, stop };
 }

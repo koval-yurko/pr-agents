@@ -10,7 +10,7 @@ export interface Candidate {
   title: string; explanation: string; evidence: string; fix: string | null;
 }
 /** 0 is the most severe. */
-export const severityRank = (c: Candidate): number => severitySchema.options.indexOf(c.severity);
+export const severityRank = (c: { severity: Severity }): number => severitySchema.options.indexOf(c.severity);
 
 export interface Lens { name: string; category: Category; focus: string }
 

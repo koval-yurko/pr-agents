@@ -11,6 +11,8 @@ export class Stop extends Error {
   }
 }
 
+const AT_THE_SAME_TIME = 4;
+
 export const isLimit = (e: unknown): boolean => e instanceof CapReached || e instanceof Stop;
 
 /** Reads the JSON object at the end of the answer, also after a sentence or inside a code fence. */
@@ -31,4 +33,29 @@ export async function askJson<T>(oc: Runner, input: { name: string; model: Model
       if (last || isLimit(e)) throw e;
     }
   }
+}
+
+/**
+ * Runs `work` for each item, 4 at the same time. Never throws. After a limit, no new work starts, but the open work still counts.
+ * A result is undefined when a limit stopped the item or it never started.
+ */
+export async function askEach<T, R>(
+  items: T[], work: (item: T) => Promise<R>,
+): Promise<{ results: (R | "failed" | undefined)[]; stop: "cost" | "time" | null }> {
+  const results: (R | "failed" | undefined)[] = items.map(() => undefined);
+  let started = 0;
+  let stop: "cost" | "time" | null = null;
+  const worker = async () => {
+    while (!stop && started < items.length) {
+      const i = started++;
+      try {
+        results[i] = await work(items[i]!);
+      } catch (e) {
+        if (isLimit(e)) stop ??= e instanceof Stop ? e.reason : "cost";
+        else results[i] = "failed";
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: AT_THE_SAME_TIME }, worker));
+  return { results, stop };
 }
