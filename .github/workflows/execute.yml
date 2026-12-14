@@ -25,7 +25,7 @@ jobs:
   collect:
     if: inputs.collect == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 10 # the step limits are below it: a slow step fails, and publish then writes the check
     permissions: {}
     outputs:
       context_artifact_id: ${{ steps.context.outputs.artifact-id }}
@@ -40,6 +40,7 @@ jobs:
         with: { node-version: 24 }
       - run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
         working-directory: pr-agents
+        timeout-minutes: 3
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { artifact-ids: "${{ inputs.context_artifact_id }}", path: context }
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -52,6 +53,7 @@ jobs:
           permission-issues: read
           permission-checks: read
       - run: node pr-agents/packages/core/src/jobs/collect.ts
+        timeout-minutes: 5
         env:
           APP_ID: ${{ inputs.app_id }}
           APP_SLUG: ${{ steps.app.outputs.app-slug }}
@@ -65,7 +67,7 @@ jobs:
     needs: collect
     if: ${{ !cancelled() && (needs.collect.result == 'success' || needs.collect.result == 'skipped') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40 # above the step limits plus the 25 minutes of agent.ts, for the same reason
     permissions: {}
     outputs:
       artifact_id: ${{ steps.result.outputs.artifact-id }}
@@ -84,7 +86,9 @@ jobs:
         with: { node-version: 24 }
       - run: npm ci --ignore-scripts --no-audit --no-fund && npm run setup:opencode
         working-directory: pr-agents
+        timeout-minutes: 5
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           ref: ${{ inputs.head_sha }}
           path: pr

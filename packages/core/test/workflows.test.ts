@@ -91,6 +91,24 @@ test("agent and publish use the full context, or the context of prepare when the
   }
 });
 
+test("a slow step of collect or agent fails before its job reaches the time limit", () => {
+  // A job at its limit counts as cancelled, and then publish writes no check.
+  const SCRIPT_LIMIT = 25; // agent.ts stops itself
+  for (const [job, ownLimit] of [[execute.jobs.collect, 0], [execute.jobs.agent, SCRIPT_LIMIT]]) {
+    const slow = job.steps.filter((s: any) => s.run?.includes("npm ci") || s.run?.includes("collect.ts") || s.with?.path === "pr");
+    assert.equal(slow.length, 2);
+    for (const step of slow) assert.ok(step["timeout-minutes"] > 0, step.run ?? step.uses);
+    const sum = slow.reduce((n: number, s: any) => n + s["timeout-minutes"], ownLimit);
+    assert.ok(sum < job["timeout-minutes"], `${sum} of ${job["timeout-minutes"]} minutes`);
+  }
+});
+
+test("the PR checkout has the full history only for a run with collect", () => {
+  const checkout = execute.jobs.agent.steps.find((s: any) => s.with?.path === "pr");
+  // Strings: the number 0 counts as false, and the depth would always be 1.
+  assert.equal(checkout.with["fetch-depth"], "${{ inputs.collect == 'true' && '0' || '1' }}");
+});
+
 test("bot and fork PRs start no job, because GitHub gives them no secrets", () => {
   for (const job of Object.values<any>(thin.jobs)) {
     assert.match(job.if, /github\.event\.pull_request\.user\.type != 'Bot'/);

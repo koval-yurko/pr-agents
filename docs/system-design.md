@@ -41,7 +41,7 @@ flowchart LR
 pr-agents/
   .github/workflows/
     run-agent.yml         # reusable (on: workflow_call), 1 for all agents: prepare, then execute.yml
-    execute.yml           # nested reusable: agent, publish
+    execute.yml           # nested reusable: collect (Reviewer only), agent, publish
   packages/
     core/                 # router, command parser, state marker, GitHub client, budget, artifact schema, publish validator
     reviewer/             # find/verify/rank orchestrator, prompts
@@ -67,7 +67,7 @@ pr-agents/
 
 | Secret | Job that may read it |
 | --- | --- |
-| `<AGENT>_APP_KEY` | `prepare`, `publish` only |
+| `<AGENT>_APP_KEY` | `prepare`, `collect`, `publish` only |
 | `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` | `route`, `prepare`, `publish` only |
 | `LANGFUSE_*` | `publish` only |
 | `MODEL_API_KEY` (capped) | `agent` only |
