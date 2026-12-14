@@ -25,7 +25,7 @@ const ok = (dir: string, args: string[]): boolean => {
   try { git(dir, args); return true; } catch { return false; }
 };
 
-const HUNK = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+export const HUNK = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 
 /** Walks the rows of a hunk by the counts of its header, so a text line like `+++ b/x` is never taken for a header. */
 function hunkRows(rows: string[], i: number, m: RegExpExecArray, each: (row: string) => void): number {
