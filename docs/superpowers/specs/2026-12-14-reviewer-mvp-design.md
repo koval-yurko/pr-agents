@@ -1,6 +1,6 @@
 # Reviewer MVP: design
 
-Dec 14, 2026 · Status: draft, waits for approval
+Dec 14, 2026 · Status: approved by the owner on 14 Dec 2026
 
 Sources: [PRD](../../PRD-opencode-pr-agents.md), [system design](../../system-design.md), [epics](../../epics.md). Where this document differs from them, this document is newer. The section "Changes to other documents" lists the differences.
 
@@ -47,6 +47,8 @@ Tested on 14 Dec 2026 in `koval-yurko/pr-agents-sandbox`:
 | A token of the Steward App with only `contents: write` resolves a thread of the Reviewer App | 49249671792 |
 | The workflow token with `pull-requests: write` cannot resolve it | 49249671792 |
 | After the App change, the installation must also accept the new permission. Until then, a token request with `contents: write` fails | 49254649480 |
+| The App has `contents: write`, but the sandbox installation still has `contents: read` | 49274023451 |
+| 1 wrong inline comment makes GitHub refuse the whole review with HTTP 422 | 49274023451 |
 
 ## What starts a run
 
