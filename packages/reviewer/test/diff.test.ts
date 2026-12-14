@@ -53,6 +53,23 @@ test("the diff starts at the merge base", () => {
   assert.equal(diff.mode, "full");
 });
 
+for (const [kind, flag] of [["merge commit", "--no-ff"], ["fast-forward", "--ff-only"]]) {
+  test(`a PR merged during the review (${kind}) still gives its real diff`, () => {
+    const { dir, root, setBase } = repo();
+    git(dir, "checkout", "-q", "-b", "feat");
+    write(dir, "f.ts", "x\n");
+    commit(dir);
+    const before = readDiff(dir, pr(dir, root), null);
+    git(dir, "checkout", "-q", "main");
+    git(dir, "merge", "-q", flag, "-m", "merge", "feat");
+    setBase();
+    git(dir, "checkout", "-q", "feat");
+    const diff = readDiff(dir, pr(dir, root), null);
+    assert.deepEqual(diff.files.map((f) => f.path), ["f.ts"]);
+    assert.equal(diff.fingerprint, before.fingerprint);
+  });
+}
+
 test("the base sha is used when the remote ref is missing", () => {
   const { dir, root } = repo();
   git(dir, "update-ref", "-d", "refs/remotes/origin/main");

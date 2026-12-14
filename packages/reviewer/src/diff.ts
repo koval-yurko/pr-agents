@@ -114,7 +114,9 @@ export function lineText(dir: string, headSha: string, path: string, line: numbe
 export function readDiff(dir: string, pr: { headSha: string; baseSha: string; baseRef: string }, state: ReviewState | null): PrDiff {
   const remote = `refs/remotes/origin/${pr.baseRef}`;
   const base = ok(dir, ["rev-parse", "--verify", "--quiet", `${remote}^{commit}`]) ? remote : pr.baseSha;
-  const start = git(dir, ["merge-base", base, pr.headSha]).trim();
+  let start = git(dir, ["merge-base", base, pr.headSha]).trim();
+  // The PR merged while the review ran: the base branch has the head, so use the base commit from before the review.
+  if (start === pr.headSha && ok(dir, ["cat-file", "-e", `${pr.baseSha}^{commit}`])) start = git(dir, ["merge-base", pr.baseSha, pr.headSha]).trim();
 
   // The index line only changes with the blob IDs: drop it for text, where the hunks say what changed.
   // A binary file has no hunk, so its full blob IDs stay.
