@@ -61,7 +61,7 @@ pr-agents/
 
 | Identity | Permissions (see GitHub App identities in the PRD) | Holds secrets for |
 | --- | --- | --- |
-| `pr-agents-reviewer[bot]` | contents R, pull requests R/W, issues R/W, checks R/W | Reviewer posts, Reviewer check run |
+| `pr-agents-reviewer[bot]` | contents R/W (only to resolve review threads), pull requests R/W, issues R/W, checks R/W | Reviewer posts, Reviewer check run |
 | `pr-agents-steward[bot]` | contents R/W, pull requests R/W, issues R/W, checks R, statuses R, actions R/W | Pushes, labels, re-runs, learned-rule PRs (Proposal) |
 | `pr-agents-approvals[bot]` | contents R, pull requests R/W, issues R/W, checks R/W | Approvals check, comment, review |
 
@@ -95,8 +95,11 @@ flowchart LR
 | --- | --- | --- | --- | --- |
 | `route` | trusted | event payload, commenter permission (live API), config from default branch, budget totals | nothing except a 👀 reaction or a skip notice | no |
 | `prepare` | trusted | PR metadata, diff, comments, reviews, CI logs, earlier state, `REVIEW.md`/`AGENTS.md`/policy from base branch | artifact `context/` | no |
+| `collect` | trusted | Reviewer only: review state, rules, known findings with threads, replies and reactions, the permission of each person who replied | artifact `context/` | no |
 | `agent` | **untrusted** | `context/`, PR checkout | artifact `result/` | **yes** (Steward tests, lockfile tools) |
 | `publish` | trusted | `result/`, live PR state | GitHub, Supabase, Langfuse | no |
+
+**`collect` (Reviewer only).** It is the first job inside the concurrency group, so it starts after the earlier run has ended and sees all findings that run posted. `prepare` runs before the group and cannot promise this. Other agents have no `collect`. Design: Reviewer MVP.
 
 **Rules that make the split safe:**
 1. `agent` has `permissions: {}` and no App key. It checks out with `persist-credentials: false` (trust-split spike: a write attempt returned 403).
@@ -226,6 +229,8 @@ flowchart LR
 | Steward | Its "PR Steward" status comment | Comment is already there (Steward first comment). Users with write access can edit it; they already have write access, so the risk is low. |
 | Approvals | Output of its check run `PR Agents Approvals` | Same reason as Reviewer. |
 
+For the Reviewer, the findings live in review threads. The marker holds only the findings that have no thread.
+
 Check run output has a size limit (65,535 characters per text field), so the marker holds IDs, SHAs and counts, not finding bodies.
 
 ### 7.2 Outcome store (Supabase)
@@ -274,6 +279,7 @@ erDiagram
 | Runaway Steward | Fix, fail, fix loop | Attempt and push limits in trusted code (Steward loop guard) |
 | Fork PR with secrets | `issue_comment` command on a fork | `agent` gets only the capped key; nothing is pushed to forks (drafts and forks) |
 | A person hides a change in a bot PR | Push to the bot branch, or a false bot name in a commit, under a rule with `seats: 0` | The rule tests `ALL pr/authors`, and an unverified commit with a bot name also adds an unknown author (Approvals: bot PRs) |
+| Stolen Reviewer App key | The key can push code | Only 1 separate token in `publish` asks for `contents: write`; rotate the key on suspicion |
 | Approval without a human | Bot code plus bot approval | `bot:steward` in `pr/authors`; a policy can require a human (Approvals: author seat) |
 
 **Remaining risk:** the capped model key and the code of a public repo can leave the runner, because hosted runners do not filter outbound traffic. Accepted for v1; rotate the key on suspicion.

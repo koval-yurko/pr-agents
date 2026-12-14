@@ -24,7 +24,7 @@ The three agents share one event router and one state store; only the agent logi
 
    | App | Permissions |
    | --- | --- |
-   | `pr-agents-reviewer[bot]` | contents R, pull requests R/W, issues R/W, checks R/W, metadata R |
+   | `pr-agents-reviewer[bot]` | contents R/W (only to resolve review threads), pull requests R/W, issues R/W, checks R/W, metadata R |
    | `pr-agents-steward[bot]` | contents R/W, pull requests R/W, issues R/W, checks R, statuses R, actions R/W (read logs, re-run jobs for Steward: flaky check), workflows R/W only where Steward: workflow files is opted in, metadata R |
    | `pr-agents-approvals[bot]` | contents R, pull requests R/W, issues R/W, checks R/W, metadata R |
 

@@ -20,13 +20,14 @@ The artifacts of a public repo are public. Never write a secret to `context.json
 3. Add the secrets `REVIEWER_APP_KEY`, `STEWARD_APP_KEY`, `APPROVALS_APP_KEY`, `MODEL_API_KEY`, `LANGFUSE_BASE_URL`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `SUPABASE_URL` and `SUPABASE_SERVICE_KEY`.
 4. Copy `templates/pr-agents.yml` to `.github/workflows/pr-agents.yml`.
 5. List each CI workflow of the repo by name under `workflow_run.workflows`.
-6. Merge it to the default branch, then comment `@pr-agents ping` on a PR.
+6. When an App gets a new permission, accept it for the installation at `https://github.com/settings/installations`. Until then, a token request with the new permission fails.
+7. Merge it to the default branch, then comment `@pr-agents ping` on a PR.
 
 `MODEL_API_KEY` must be a key that only these agents use, with a low spend cap at the provider.
 
 | App | Permissions |
 | --- | --- |
-| Reviewer | contents read, pull requests write, issues write, checks write |
+| Reviewer | contents write (only to resolve review threads), pull requests write, issues write, checks write |
 | Steward | contents write, pull requests write, issues write, checks read, commit statuses read, actions write |
 | Approvals | contents read, pull requests write, issues write, checks write |
 
