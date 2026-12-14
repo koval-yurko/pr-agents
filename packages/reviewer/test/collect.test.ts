@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { encodeFindingMarker, type CheckFinding, type ReviewState } from "../../core/src/findings.ts";
+import { encodeFindingMarker, reviewInputSchema, type CheckFinding, type ReviewState } from "../../core/src/findings.ts";
 import type { GitHub, Thread } from "../../core/src/github.ts";
 import { sampleContext } from "../../core/test/samples.ts";
 import { collectReview } from "../src/collect.ts";
 
-const SLUG = "pr-agents[bot]";
+const SLUG = "pr-agents-reviewer";
 const marker = (id: string, closed?: "fixed" | "withdrawn") =>
   encodeFindingMarker({ id, severity: "important", category: "logic", run: "r1", ...(closed ? { closed } : {}) });
 const ID1 = "a".repeat(12);
@@ -99,4 +99,16 @@ test("a wrong state counts as null; merged and rules are filled in", async () =>
   assert.equal(input.reviewed, false);
   assert.equal(input.merged, true);
   assert.deepEqual(input.rules, [{ path: "CLAUDE.md", text: "rules" }]);
+});
+
+test("the input passes its schema, with thread and state-only findings together", async () => {
+  const input = await run(fakeGh({ threads: [thread()], state: state([finding(ID2)]) }).gh);
+  assert.deepEqual(reviewInputSchema.parse(input), input);
+});
+
+test("a deleted user has no permission, and none is asked", async () => {
+  const t = thread({ replies: [{ githubId: "r", login: "", isBot: false, body: "x" }] });
+  const { gh, asked } = fakeGh({ threads: [t] });
+  assert.equal((await run(gh)).known[0]!.replies[0]!.by.permission, "none");
+  assert.deepEqual(asked, []);
 });

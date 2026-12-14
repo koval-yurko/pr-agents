@@ -13,7 +13,7 @@ export async function collectReview(context: RunContext, gh: GitHub, appSlug: st
 
   const permissions = new Map<string, Promise<Person["permission"]>>();
   const person = async (login: string, isBot: boolean): Promise<Person> => {
-    if (isBot) return { login, isBot, permission: "none" };
+    if (isBot || login === "") return { login, isBot, permission: "none" };
     if (!permissions.has(login)) permissions.set(login, gh.permission(login));
     return { login, isBot, permission: await permissions.get(login)! };
   };
@@ -36,7 +36,8 @@ export async function collectReview(context: RunContext, gh: GitHub, appSlug: st
   }
   for (const f of state?.findings ?? []) {
     if (known.has(f.id)) continue;
-    known.set(f.id, { ...f, body: f.detail, inline: false, replies: [], reactions: [] });
+    const { detail, ...rest } = f;
+    known.set(f.id, { ...rest, body: detail, inline: false, replies: [], reactions: [] });
   }
 
   return {
