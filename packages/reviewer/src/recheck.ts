@@ -16,6 +16,12 @@ const answerSchema = z.object({ verdict: verdictSchema, reason: z.string(), repl
 const byWriter = ({ by, isReviewer }: Reply): boolean =>
   !isReviewer && !by.isBot && (by.permission === "admin" || by.permission === "write");
 
+/** The thread ends with a comment that gets 1 reply when the thread stays open. */
+export function writerWroteLast(f: KnownFinding): boolean {
+  const last = f.replies.at(-1);
+  return last !== undefined && byWriter(last);
+}
+
 function recheckPrompt(f: KnownFinding, changes: string, final: boolean, answerPerson: boolean): string {
   const thread = f.replies.filter((r) => r.isReviewer || byWriter(r));
   const others = f.replies.filter((r) => !thread.includes(r));
@@ -94,8 +100,7 @@ export async function recheck(oc: Runner, input: {
   const findings = [...input.findings].sort((a, b) => severityRank(a) - severityRank(b)).slice(0, input.limit ?? undefined);
 
   const { results } = await askEach(findings, async (f): Promise<Recheck> => {
-    const last = f.replies.at(-1);
-    const answerPerson = !final && last !== undefined && byWriter(last);
+    const answerPerson = !final && writerWroteLast(f);
     const answer = await askJson(oc, {
       name: `recheck:${f.id}`, model: context.config.models.judge, prompt: recheckPrompt(f, input.changes(f.path), final, answerPerson),
     }, answerSchema);
@@ -115,6 +120,9 @@ export async function recheck(oc: Runner, input: {
       reply: (answerPerson && staysOpen && cut(answer.reply?.trim() ?? "", MAX_TEXT)) || null,
     };
   });
-  return results.flatMap((r, i) => (r === "failed"
-    ? { id: findings[i]!.id, verdict: "unclear" as const, reason: "The check of this finding failed.", reply: null } : r ?? []));
+  return results.flatMap((r, i): Recheck | [] => (r === "failed" ? {
+    id: findings[i]!.id, verdict: "unclear", reason: "The check of this finding failed.",
+    reply: !final && writerWroteLast(findings[i]!)
+      ? "Thank you for your comment. This finding could not be checked again in this review, so this thread stays open." : null,
+  } : r ?? []));
 }

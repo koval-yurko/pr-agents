@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
+import { setImmediate as tick } from "node:timers/promises";
 import type { RunContext } from "../../core/src/artifacts.ts";
 import { type KnownFinding, type ReviewInput, type ReviewResult, reviewResultSchema, type ReviewState } from "../../core/src/findings.ts";
 import { handlers } from "../../core/src/handlers.ts";
@@ -117,6 +118,37 @@ test("a push with new changes is incremental, also after a person resolved a fin
   assert.deepEqual([result.findings, result.notPosted], [[], { nit: 1, pre_existing: 0 }]);
 });
 
+test("an opened, reopened or ready PR with new changes gets a full review", async () => {
+  const { dir, context, state } = pr();
+  const before = state();
+  commit(dir, { "src/a.ts": code(11, 25) });
+  const { oc } = runner({ verify: () => ({ verdict: "confirmed", severity: "nit", reasoning: "R" }) });
+  const result = await review(context({ state: before }, { trigger: "pr_opened" }), oc, dir);
+  assert.equal(result.mode, "full");
+  assert.equal(result.findings.length, 1);
+});
+
+test("a PR with only files over the size limit is not complete", async () => {
+  const { dir, context } = pr({ "big.ts": "x".repeat(200 * 1024) });
+  const { oc, asks } = runner();
+  const result = await review(context(), oc, dir);
+  assert.equal(result.incomplete, "error");
+  assert.deepEqual(result.notes, ["Not reviewed, because the diff or the path is too long: big.ts."]);
+  assert.equal(asks.length, 0);
+});
+
+test("a file with a path that is too long for the contract is left out, and the note names it", async () => {
+  const { dir, context } = pr();
+  const path = `${"d".repeat(200)}/`.repeat(5) + "a.ts";
+  // Only in the index: some systems cannot write such a path.
+  git(dir, "update-index", "--add", "--cacheinfo", `100644,${git(dir, "rev-parse", "HEAD:src/a.ts")},${path}`);
+  git(dir, "commit", "-q", "-m", "long");
+  const { oc } = runner({ "find:logic": () => ({ candidates: [sampleCandidate(), sampleCandidate({ path })] }) });
+  const result = await review(context(), oc, dir);
+  assert.deepEqual(result.findings.map((f) => f.path), ["src/a.ts"]);
+  assert.deepEqual(result.notes, [`Not reviewed, because the diff or the path is too long: ${"d".repeat(200)}.`]);
+});
+
 test("a PR with only lock files starts no session", async () => {
   const { dir, context } = pr({ "package-lock.json": "{}\n" });
   const { oc, asks } = runner();
@@ -160,6 +192,14 @@ test("a recheck says fixed but a finder still sees the bug: not_fixed", async ()
     assert.deepEqual(result.findings, []);
     assert.equal(result.rechecks[0]!.verdict, verdict);
     assert.equal(result.rechecks[0]!.reason, answer === "fixed" ? "The review of this commit found the same bug again." : "R");
+    // The thread stays open, so the person who wrote last gets an answer.
+    assert.equal(result.rechecks[0]!.reply, answer === "fixed"
+      ? "Thank you for your comment. The review of the latest commit found the same bug again, so this thread stays open." : null);
+  }
+  for (const replies of [[], [writer, { ...writer, isReviewer: true }], [{ ...writer, by: { ...writer.by, permission: "read" as const } }]]) {
+    const { oc } = runner({ group: () => ({ groups: [{ candidates: [0], known: known[0]!.id }] }) });
+    const [r] = (await review(context({ known: [{ ...known[0]!, replies }] }), oc, dir)).rechecks;
+    assert.deepEqual([r!.verdict, r!.reply], ["not_fixed", null]);
   }
 });
 
@@ -293,6 +333,24 @@ test("a failed finder gives incomplete error; all failed finders throw", async (
   await assert.rejects(runReview(context(), runner({ "find:logic": broken, find: broken }).oc, dir), /broken/);
 });
 
+test("after all finders failed, no new recheck session starts", async () => {
+  const { dir, context } = pr();
+  const broken = () => new Error("broken");
+  const { oc, asks } = runner({ "find:logic": broken, find: broken });
+  let release = () => {};
+  const finders = new Promise<void>((resolve) => { release = resolve; });
+  const slow: Runner = { ...oc, async ask(input) {
+    const answer = oc.ask(input);
+    if (input.name.startsWith("recheck:")) await finders;
+    return answer;
+  } };
+  const known = Array.from({ length: 10 }, (_, i) => sampleKnown({ id: idOf(i) }));
+  await assert.rejects(runReview(context({ known }), slow, dir), /broken/);
+  release();
+  for (let i = 0; i < 20; i++) await tick();
+  assert.equal(asks.filter((a) => a.name.startsWith("recheck:")).length, 4);
+});
+
 test("a failed verifier gives incomplete error, a failed recheck alone does not", async () => {
   const { dir, context } = pr();
   const broken = () => new Error("broken");
@@ -317,7 +375,7 @@ test("more than 20 groups give a note, not an incomplete review", async () => {
 test("files over the size limit and rules that were left out are in the notes", async () => {
   const { dir, context } = pr({ "src/a.ts": code(11), "big.ts": "x".repeat(200 * 1024) });
   const one = await review(context({ rulesLeftOut: ["docs/CLAUDE.md"] }), runner().oc, dir);
-  assert.deepEqual(one.notes, ["Not reviewed, because the diff is too large: big.ts.", "Rules that were not used, because they are too large: docs/CLAUDE.md."]);
+  assert.deepEqual(one.notes, ["Not reviewed, because the diff or the path is too long: big.ts.", "Rules that were not used, because they are too large: docs/CLAUDE.md."]);
   assert.equal(one.incomplete, null);
 
   // A long list is cut between 2 names, and a long name in itself.

@@ -10,7 +10,7 @@ import { find } from "./find.ts";
 import { group } from "./group.ts";
 import { cut, type Shared } from "./prompt.ts";
 import { rank } from "./rank.ts";
-import { recheck } from "./recheck.ts";
+import { recheck, writerWroteLast } from "./recheck.ts";
 import { selectFiles } from "./scope.ts";
 import { verify } from "./verify.ts";
 
@@ -70,11 +70,14 @@ const changesIn = (dir: string, context: RunContext, { state }: ReviewInput) => 
   state?.reviewed ? changesSince(dir, state.reviewed.sha, context.pr.headSha, path) : "";
 
 export async function runReview(context: RunContext, oc: Runner, dir: string, now: () => number = Date.now): Promise<ReviewResult> {
-  const { early, late, stopped } = limited(oc, context.config.capsUsd[context.agent], now() + WORK_MS, now);
+  // After all finders failed the time counts as used, so no recheck session starts for a run that is lost.
+  let lost = false;
+  const { early, late, stopped } = limited(oc, context.config.capsUsd[context.agent], now() + WORK_MS, () => (lost ? Infinity : now()));
   const input = reviewInputSchema.parse(context.input);
   const { state, known } = input;
 
-  let diff = readDiff(dir, context.pr, context.command ? null : state);
+  // Only a push is reviewed incrementally. An opened, reopened or ready PR gets a full review.
+  let diff = readDiff(dir, context.pr, context.trigger === "pr_pushed" ? state : null);
   if (!context.command && diff.fingerprint === state?.reviewed?.fingerprint) {
     const closedByPerson = known.some((f) => f.status === "resolved_by_person" && state.openImportant.includes(f.id));
     if (!closedByPerson) return { kind: "kept", fingerprint: diff.fingerprint };
@@ -91,7 +94,10 @@ export async function runReview(context: RunContext, oc: Runner, dir: string, no
       return { ...(await group(early, shared, candidates)), failed };
     } catch (e) {
       // All finders stopped at a limit: the review is not complete, but it did not fail.
-      if (!isLimit(e)) throw e;
+      if (!isLimit(e)) {
+        lost = true;
+        throw e;
+      }
       return { groups: [], stillOpen: [], failed: [] };
     }
   };
@@ -119,15 +125,19 @@ export async function runReview(context: RunContext, oc: Runner, dir: string, no
 
   return {
     kind: "review", mode: diff.mode, fingerprint: diff.fingerprint,
-    incomplete: stopped() ?? (found.failed.length || failed ? "error" : null),
+    // When each file was left out, nothing was reviewed.
+    incomplete: stopped() ?? (found.failed.length || failed || (!files.length && leftOut.length) ? "error" : null),
     summary: cut(ranked.summary, 1500),
     findings,
-    rechecks: checked.map((r) => (r.verdict === "fixed" && found.stillOpen.includes(r.id)
-      ? { ...r, verdict: "not_fixed", reason: "The review of this commit found the same bug again." } : r)),
+    rechecks: checked.map((r) => (r.verdict === "fixed" && found.stillOpen.includes(r.id) ? {
+      ...r, verdict: "not_fixed", reason: "The review of this commit found the same bug again.",
+      reply: known.some((f) => f.id === r.id && writerWroteLast(f))
+        ? "Thank you for your comment. The review of the latest commit found the same bug again, so this thread stays open." : null,
+    } : r)),
     notPosted: ranked.notPosted,
     notes: [
-      ...(files.length ? [] : ["There are no files to review."]),
-      ...(leftOut.length ? [nameNote("Not reviewed, because the diff is too large", leftOut)] : []),
+      ...(files.length || leftOut.length ? [] : ["There are no files to review."]),
+      ...(leftOut.length ? [nameNote("Not reviewed, because the diff or the path is too long", leftOut)] : []),
       ...(input.rulesLeftOut.length ? [nameNote("Rules that were not used, because they are too large", input.rulesLeftOut)] : []),
       ...(found.failed.length ? [nameNote("The search for bugs did not finish for these topics", found.failed)] : []),
       ...(failed ? [`Possible findings whose check failed: ${failed}.`] : []),

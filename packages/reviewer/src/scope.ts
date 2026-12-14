@@ -4,6 +4,9 @@ const LOCK = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|go\
 const GENERATED = /\.min\.[^/]+$|\.map$|\.snap$/;
 const SKIPPED_FOLDERS = new Set(["dist", "build", "vendor", "node_modules", "generated"]);
 
+/** The limit of a path in the result. */
+const MAX_PATH = 1000;
+
 const ignored = (f: DiffFile) =>
   f.binary || LOCK.test(f.path) || GENERATED.test(f.path) || f.path.split("/").slice(0, -1).some((d) => SKIPPED_FOLDERS.has(d));
 
@@ -14,7 +17,7 @@ export function selectFiles(files: DiffFile[], maxBytes = 200 * 1024): { files: 
   const leftOut: string[] = [];
   let total = 0;
   for (const { f, size } of kept) {
-    if (total + size <= maxBytes) { total += size; selected.push(f); } else leftOut.push(f.path);
+    if (total + size <= maxBytes && f.path.length <= MAX_PATH) { total += size; selected.push(f); } else leftOut.push(f.path);
   }
   return { files: selected, leftOut, ignored: files.length - kept.length };
 }

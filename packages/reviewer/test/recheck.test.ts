@@ -87,11 +87,15 @@ test("a reply is kept only when the thread stays open and a writer wrote last", 
 
 test("a failed session gives unclear", async () => {
   const { oc, asks } = fakeRunner((name) => (name.endsWith("0") ? new Error("broken") : { verdict: "fixed", reason: "R", reply: null }));
+  const reply = "Thank you for your comment. This finding could not be checked again in this review, so this thread stays open.";
   const failed = { verdict: "unclear", reason: "The check of this finding failed.", reply: null };
   assert.deepEqual(await run(oc, many(2, { replies: [writer] })), [
-    { id: idOf(0), ...failed }, { id: idOf(1), verdict: "fixed", reason: "R", reply: null },
+    { id: idOf(0), ...failed, reply }, { id: idOf(1), verdict: "fixed", reason: "R", reply: null },
   ]);
   assert.equal(asks.length, 3);
+  // Only a writer who wrote last gets an answer, and nobody in the final judgement.
+  for (const replies of [[], [writer, reviewer], [reader], [bot]]) assert.deepEqual(await run(oc, many(1, { replies })), [{ id: idOf(0), ...failed }]);
+  assert.deepEqual(await run(oc, many(1, { replies: [writer] }), { final: true }), [{ id: idOf(0), ...failed }]);
   // git can fail too.
   assert.deepEqual(await run(oc, many(1, {}, 1), { changes: () => { throw new Error("git"); } }), [{ id: idOf(1), ...failed }]);
 });
