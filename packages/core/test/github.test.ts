@@ -22,20 +22,20 @@ function fake(routes: Record<string, Route>, resolveToken?: string) {
 
 const pull = (over: object = {}) => ({
   number: 7, state: "open", draft: false, merged: false, title: "T", body: null, created_at: "2026-12-01T10:00:00Z", user: { login: "ann", type: "User" },
-  head: { sha: "h", repo: { full_name: "o/r" } }, base: { sha: "b", ref: "main" }, ...over,
+  labels: [{ name: "bug" }], head: { sha: "h", ref: "feat", repo: { full_name: "o/r" } }, base: { sha: "b", ref: "main" }, ...over,
 });
 
 test("pr reads the facts, with an empty body for null", async () => {
   const { gh } = fake({ "GET /repos/o/r/pulls/7": { body: pull() } });
   assert.deepEqual(await gh.pr(7), {
     number: 7, state: "open", isDraft: false, isFork: false, title: "T", body: "",
-    author: { login: "ann", isBot: false }, headSha: "h", baseSha: "b", baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z",
+    author: { login: "ann", isBot: false }, headSha: "h", headRef: "feat", baseSha: "b", baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", labels: ["bug"],
   });
 });
 
 test("a PR from another repo or from a deleted fork is a fork", async () => {
   for (const repo of [{ full_name: "eve/r" }, null]) {
-    const { gh } = fake({ "GET /repos/o/r/pulls/7": { body: pull({ head: { sha: "h", repo } }) } });
+    const { gh } = fake({ "GET /repos/o/r/pulls/7": { body: pull({ head: { sha: "h", ref: "feat", repo } }) } });
     assert.equal((await gh.pr(7)).isFork, true);
   }
 });

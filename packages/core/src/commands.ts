@@ -39,6 +39,8 @@ const SYNONYMS = new Map<string, [Command["name"], Command["agent"]]>([
   ["review stop", ["review stop", "reviewer"]],
   ["rerun approvals", ["rerun approvals", "approvals"]],
   ["resolve", ["resolve", "approvals"]],
+  ["steward", ["fix", "steward"]],
+  ["watch", ["fix", "steward"]],
 ]);
 
 /** null: the comment is not for us. "unknown": it is for us, but only a suggestion may follow. */

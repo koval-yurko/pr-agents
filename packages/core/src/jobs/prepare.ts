@@ -79,7 +79,7 @@ export async function prepare(input: PrepareInput): Promise<Record<string, strin
     schema: 1, runId, agent, trigger, command, commentText: event.commentText,
     commentId: byComment ? payload.comment.node_id : null, repo: input.repo,
     pr: {
-      number: pr.number, title: pr.title, body: pr.body, author: pr.author.login, headSha: pr.headSha,
+      number: pr.number, title: pr.title, body: pr.body, author: pr.author.login, headSha: pr.headSha, headRef: pr.headRef,
       baseSha: pr.baseSha, baseRef: pr.baseRef, isFork: pr.isFork, isDraft: pr.isDraft, createdAt: pr.createdAt,
     },
     actor: { login: actor, permission: actorPermission },

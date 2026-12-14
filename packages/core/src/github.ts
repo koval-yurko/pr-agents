@@ -5,7 +5,7 @@ import type { PrFacts } from "./route.ts";
 import { decodeState } from "./state.ts";
 import { AGENTS, type AgentName } from "./types.ts";
 
-export type PrData = PrFacts & Pick<RunContext["pr"], "title" | "baseSha" | "baseRef" | "createdAt"> & { merged: boolean };
+export type PrData = PrFacts & Pick<RunContext["pr"], "title" | "baseSha" | "baseRef" | "headRef" | "createdAt"> & { merged: boolean; labels: string[] };
 export type GitHub = ReturnType<typeof openGitHub>;
 
 /** shortcut: looks for a state on the newest 20 commits; raise it if a PR gets more pushes than that without a run. */
@@ -86,10 +86,12 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
         body: data.body ?? "",
         author: { login: data.user.login, isBot: data.user.type === "Bot" },
         headSha: data.head.sha,
+        headRef: data.head.ref,
         baseSha: data.base.sha,
         baseRef: data.base.ref,
         merged: data.merged,
         createdAt: data.created_at,
+        labels: data.labels.map((l) => l.name),
       };
     },
 

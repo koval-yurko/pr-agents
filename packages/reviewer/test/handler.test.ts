@@ -484,7 +484,7 @@ function wholeRun() {
   const checks: { id: number; sha: string; title: string; text: string }[] = [];
   const removed: string[] = [];
   const answer = (method: string, path: string, body: any): unknown => {
-    if (path.endsWith("/pulls/7")) return { number: 7, user: { login: "ann" }, head: { sha: "h", repo: null }, base: { sha: "b", ref: "main" }, merged: false };
+    if (path.endsWith("/pulls/7")) return { number: 7, user: { login: "ann" }, labels: [], head: { sha: "h", ref: "feat", repo: null }, base: { sha: "b", ref: "main" }, merged: false };
     if (path.endsWith("/pulls/7/commits")) return git(dir, "rev-list", "--reverse", "main..HEAD").split("\n").map((sha) => ({ sha }));
     if (path.endsWith("/pulls/7/files")) return [];
     if (path.endsWith("/permission")) return { permission: "write" };

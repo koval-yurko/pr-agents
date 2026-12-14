@@ -1,6 +1,7 @@
 import { createClient } from "@supabase/supabase-js";
 import type { Permission, Trigger } from "./artifacts.ts";
 import type { Category, Severity } from "./findings.ts";
+import type { AttemptRow, SignalRow, Watch } from "./steward.ts";
 import type { AgentName } from "./types.ts";
 
 export interface RunStart {
@@ -82,6 +83,15 @@ export interface Store {
   saveFeedback(rows: FeedbackRow[]): Promise<boolean>;
   /** Cost of all finished Reviewer runs of the PR without `exceptRun`. null: Supabase did not answer. */
   prCost(repo: string, pr: number, exceptRun: string): Promise<number | null>;
+  /** "none": Supabase answered and has no row. null: Supabase did not answer. */
+  watch(repo: string, pr: number): Promise<Watch | "none" | null>;
+  /** Creates the row, or changes only the given fields. */
+  saveWatch(repo: string, pr: number, change: Partial<Watch>): Promise<boolean>;
+  history(repo: string, pr: number): Promise<{ attempts: AttemptRow[]; signals: SignalRow[] } | null>;
+  /** Replaces the rows with the same run and key. */
+  saveAttempts(rows: AttemptRow[]): Promise<boolean>;
+  /** Keeps existing rows, so `at` stays the first time. */
+  saveSignals(rows: SignalRow[]): Promise<boolean>;
 }
 
 /** No method throws: without Supabase the agents still run, and the caps per run and per key stay. */
@@ -126,6 +136,20 @@ export function openStore(url: string, key: string, timeoutMs = 5_000): Store {
         .eq("repo", repo).eq("pr", pr).eq("agent", "reviewer").neq("id", exceptRun).not("cost_usd", "is", null));
       return rows && rows.reduce((sum, r) => sum + r.cost_usd, 0);
     },
+    async watch(repo, pr) {
+      const rows = await call<Watch[]>("watch read", (db) => db.from("steward_watches")
+        .select("status,by_person,person_at,person_sha,fix_at,comment_id").eq("repo", repo).eq("pr", pr) as PromiseLike<{ data: Watch[]; error: unknown }>);
+      return rows && (rows[0] ?? "none");
+    },
+    // A merge upsert writes only the given columns, so the other fields of an existing row stay.
+    saveWatch: (repo, pr, change) => save("steward_watches", [{ repo, pr, ...change }], "repo,pr"),
+    async history(repo, pr) {
+      const read = <T>(table: string) => call<T[]>(`${table} read`, (db) => db.from(table).select("*").eq("repo", repo).eq("pr", pr) as PromiseLike<{ data: T[]; error: unknown }>);
+      const [attempts, signals] = await Promise.all([read<AttemptRow>("steward_attempts"), read<SignalRow>("steward_signals")]);
+      return attempts && signals && { attempts, signals };
+    },
+    saveAttempts: (rows) => save("steward_attempts", rows, "repo,pr,run_id,key"),
+    saveSignals: (rows) => save("steward_signals", rows, "repo,pr,commit_sha,kind", true),
   };
 }
 

@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test, type TestContext } from "node:test";
+import type { SignalRow } from "../src/steward.ts";
+import { sampleAttempt, sampleWatch } from "./samples.ts";
 import { type FeedbackRow, type FindingRow, openStore, type OutcomeRow, type RunStart } from "../src/store.ts";
 
 async function fakeSupabase(t: TestContext, handler: (req: IncomingMessage, body: string, res: ServerResponse) => void) {
@@ -123,4 +125,48 @@ test("prCost adds the finished Reviewer runs of the PR, without the given run", 
   assert.equal(await openStore(url, "key").prCost("o/r", 7, run.id), 1.75);
   const none = await fakeSupabase(t, (_req, _body, res) => json(res, 200, []));
   assert.equal(await openStore(none, "key").prCost("o/r", 7, run.id), 0);
+});
+
+const attempt = sampleAttempt();
+const signal: SignalRow = { repo: "o/r", pr: 7, commit_sha: "c".repeat(40), kind: "reverted", at: "2026-12-15T10:05:00Z" };
+
+test("watch tells a missing row from a missing answer", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const row = sampleWatch();
+  const url = await fakeSupabase(t, (_req, _body, res) => json(res, 200, [row]));
+  assert.deepEqual(await openStore(url, "key").watch("o/r", 7), row);
+  const none = await fakeSupabase(t, (_req, _body, res) => json(res, 200, []));
+  assert.equal(await openStore(none, "key").watch("o/r", 7), "none");
+  const down = await fakeSupabase(t, (_req, _body, res) => json(res, 500, { message: "down" }));
+  assert.equal(await openStore(down, "key").watch("o/r", 7), null);
+});
+
+test("saveWatch sends only the given fields, and the attempts and signals use their keys", async (t) => {
+  const seen: unknown[][] = [];
+  const url = await fakeSupabase(t, (req, body, res) => {
+    const to = new URL(req.url!, "http://x");
+    seen.push([to.pathname, to.searchParams.get("on_conflict"), /resolution=([a-z-]+)/.exec(String(req.headers.prefer))?.[1], JSON.parse(body)]);
+    res.writeHead(201).end();
+  });
+  const store = openStore(url, "key");
+  assert.deepEqual([await store.saveWatch("o/r", 7, { status: "stopped" }), await store.saveAttempts([attempt]), await store.saveSignals([signal])], [true, true, true]);
+  assert.deepEqual(seen, [
+    ["/rest/v1/steward_watches", "repo,pr", "merge-duplicates", [{ repo: "o/r", pr: 7, status: "stopped" }]],
+    ["/rest/v1/steward_attempts", "repo,pr,run_id,key", "merge-duplicates", [attempt]],
+    ["/rest/v1/steward_signals", "repo,pr,commit_sha,kind", "ignore-duplicates", [signal]],
+  ]);
+});
+
+test("history reads both tables", async (t) => {
+  const url = await fakeSupabase(t, (req, _body, res) => json(res, 200, req.url!.includes("steward_attempts") ? [attempt] : [signal]));
+  assert.deepEqual(await openStore(url, "key").history("o/r", 7), { attempts: [attempt], signals: [signal] });
+});
+
+test("each Steward store call gives null or false when Supabase fails", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const url = await fakeSupabase(t, (_req, _body, res) => json(res, 500, { message: "down" }));
+  const store = openStore(url, "key");
+  assert.deepEqual(
+    [await store.watch("o/r", 7), await store.saveWatch("o/r", 7, {}), await store.history("o/r", 7), await store.saveAttempts([attempt]), await store.saveSignals([signal])],
+    [null, false, null, false, false]);
 });

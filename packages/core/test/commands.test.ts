@@ -9,6 +9,8 @@ const table: [string, unknown][] = [
   ["@pr-agents approve", cmd("approve", "approvals")],
   ["@PR-Agents STOP", cmd("stop", "steward")],
   ["@pr-agents fix", cmd("fix", "steward")],
+  ["@pr-agents watch", cmd("fix", "steward")],
+  ["@pr-agents steward", cmd("fix", "steward")],
   ["@pr-agents fix Rename the Cart class", cmd("fix", "steward", "Rename the Cart class")],
   ["@pr-agents review", cmd("review", "reviewer")],
   ["@pr-agents do review", cmd("review", "reviewer")],

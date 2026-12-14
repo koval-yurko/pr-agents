@@ -26,7 +26,7 @@ function recorder() {
 }
 const prData = (over: Partial<PrData> = {}): PrData => ({
   number: 7, state: "open", isDraft: false, isFork: false, title: "T", body: "", author: { login: "ann", isBot: false },
-  headSha: "h", baseSha: "b", baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", ...over,
+  headSha: "h", headRef: "feat", baseSha: "b", baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", labels: [], ...over,
 });
 
 function setup(over: Partial<PrepareInput> = {}, gh: Partial<GitHub> = {}, store: Partial<Store> = {}) {
@@ -234,6 +234,8 @@ const fakeStore = (r: ReturnType<typeof recorder>, down: (keyof Store)[] = []): 
       r.log.push(["prCost", ...args]);
       return down.includes("prCost") ? null : 1.5;
     },
+    watch: async () => "none", saveWatch: async () => true, history: async () => ({ attempts: [], signals: [] }),
+    saveAttempts: async () => true, saveSignals: async () => true,
   };
 };
 
