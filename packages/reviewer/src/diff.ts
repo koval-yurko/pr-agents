@@ -20,7 +20,7 @@ const git = (dir: string, args: string[]): string =>
   execFileSync("git", [`--attr-source=${EMPTY_TREE}`, "--literal-pathspecs", "-c", "core.quotepath=false", ...args], {
     cwd: dir, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
   });
-const diffArgs = ["diff", "--no-ext-diff", "--no-textconv", "--no-color"];
+const diffArgs = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=none"];
 const ok = (dir: string, args: string[]): boolean => {
   try { git(dir, args); return true; } catch { return false; }
 };
@@ -130,14 +130,17 @@ export function readDiff(dir: string, pr: { headSha: string; baseSha: string; ba
   const incremental = !!reviewed && reviewed.baseRef === pr.baseRef
     && ok(dir, ["merge-base", "--is-ancestor", reviewed.sha, pr.headSha]);
 
+  // 1 diff of the whole range for all files, not 1 git call for each file.
+  const since = new Map<string, string>();
+  if (incremental) for (const f of byFile(dir, ["-U0", "--no-renames"], reviewed!.sha, pr.headSha)) since.set(f.path, f.patch);
   const files = byFile(dir, ["-U3", "-M"], start, pr.headSha).map(({ path, patch }): DiffFile => {
     const { lines, added, deleted } = parseHunks(patch);
     let changed: Set<number> | null = null;
     if (incremental) {
-      const since = parseHunks(changesSince(dir, reviewed!.sha, pr.headSha, path));
-      changed = new Set([...added].filter((n) => since.added.has(n) || since.marks.has(n)));
+      const now = parseHunks(since.get(path) ?? "");
+      changed = new Set([...added].filter((n) => now.added.has(n) || now.marks.has(n)));
       // A deletion of base code counts only when the PR diff has it too: a merge of the base branch does not.
-      for (const n of since.marks) if (deleted.has(n) && lines.has(n)) changed.add(n);
+      for (const n of now.marks) if (deleted.has(n) && lines.has(n)) changed.add(n);
     }
     return { path, patch, binary: lines.size === 0 && /^Binary files /m.test(patch), lines, changed };
   });

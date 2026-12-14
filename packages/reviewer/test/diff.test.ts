@@ -360,3 +360,20 @@ test("lineText gives null for a folder", () => {
   const head = commit(dir);
   assert.equal(lineText(dir, head, "app", 1), null);
 });
+
+test("a .gitmodules with ignore = all cannot hide a submodule change", () => {
+  const { dir, root, setBase } = repo();
+  git(dir, "checkout", "-q", "-b", "feat");
+  write(dir, ".gitmodules", '[submodule "sub"]\n\tpath = sub\n\turl = ../sub\n\tignore = all\n');
+  git(dir, "update-index", "--add", "--cacheinfo", `160000,${root},sub`);
+  git(dir, "add", ".gitmodules"); // not add -A: sub has no folder
+  git(dir, "commit", "-q", "-m", "sub");
+  const first = readDiff(dir, pr(dir, root), null);
+  assert.ok(first.files.some((f) => f.path === "sub"));
+  const other = git(dir, "commit-tree", "-m", "o", `${root}^{tree}`);
+  git(dir, "update-index", "--cacheinfo", `160000,${other},sub`);
+  git(dir, "commit", "-q", "-m", "move");
+  const second = readDiff(dir, pr(dir, root), null);
+  assert.ok(second.files.some((f) => f.path === "sub"));
+  assert.notEqual(second.fingerprint, first.fingerprint);
+});
