@@ -161,7 +161,7 @@ When one of these Important findings was resolved by a person or as `fixed`, or 
 1. **Review of the new changes.** The finders get the PR diff and the list of lines that changed since the last review. A merge of the base branch does not count as a new change. Each new Important finding is posted, also when its line did not change since the last review. Nits and pre-existing findings are counted, not posted. The text says, for example: "2 nits and 1 pre-existing finding found and not posted."
 2. **Recheck of each open finding.** At most 30, Important first. Findings above that limit stay open.
 
-**The recheck step.** 1 new session with the model `judge` gets the finding, the replies, the changes since the last review and read access to the code. It judges the problem in the title and its result: another way to fix it is also a fix, and a side remark that is still true does not keep the finding open. It returns 1 of 4 verdicts:
+**The recheck step.** 1 new session with the model `judge` gets the finding, the replies, the changes since the last review and read access to the code. It judges the problem in the title and its result: another way to fix it is also a fix, and a side remark about a different and smaller result does not keep the finding open. Another input that still gives the wrong result of the title does. It returns 1 of 4 verdicts:
 
 | Verdict | What `publish` does |
 | --- | --- |

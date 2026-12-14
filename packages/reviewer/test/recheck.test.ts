@@ -162,7 +162,9 @@ test("the prompt judges the problem in the title, also for a fix in another way,
     const { prompt } = await one({ verdict: "unclear", reason: "R" }, [], { final });
     assert.match(prompt, /problem in the title/);
     assert.match(prompt, /in another way than the suggested fix/);
-    assert.match(prompt, /side remark/);
+    assert.match(prompt, /Another input that still gives the wrong result of the title is a part of the main problem/);
+    assert.match(prompt, /A side remark is about a different and smaller result/);
+    assert.match(prompt, /no input that you can find still gives the wrong result of the title/);
     assert.match(prompt, /- not_fixed: .*also when only a part of the main problem is fixed/);
     assert.match(prompt, /The worst mistake is to call a bug fixed while it is still there/);
   }
