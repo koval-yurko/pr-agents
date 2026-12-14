@@ -107,7 +107,7 @@ A run that stops after its comments but before its check leaves no state. The ne
 
 ## The review pipeline
 
-1. **Scope.** Code makes the diff and removes lock files, generated, vendored, minified and binary files. The prompt gets at most 200 KB of diff, smallest files first. The check names each file that was left out for size.
+1. **Scope.** Code makes the diff and removes lock files, generated, vendored, minified and binary files. The prompt gets at most 200 KB of diff, smallest files first. The check names each file that was left out for size, and gives the number of the other files that were removed.
 2. **Find.** Parallel sessions with the model `reviewer.find`, 1 for each lens:
    - logic and edge cases
    - security
@@ -117,7 +117,7 @@ A run that stops after its comments but before its check leaves no state. The ne
    - 1 for each "Always check" rule, at most 5. More rules share the fifth session.
 
    Each finder returns at most 10 candidates: path, line in the new code, severity, category, title, explanation, evidence and an optional fix.
-3. **Group.** Code drops a candidate when its file is not in the diff. Then 1 cheap session (`reviewer.rank`) joins candidates that name the same bug, and matches them with the known findings. A match needs the same file. When the model is not sure, there is no match. An answer with an unknown finding ID is a wrong answer. Code also corrects a missed match: a candidate belongs to a known finding that is not `fixed` when both have the same ID without its suffix and the lines are at most 3 apart. Such a finding also wins over a `fixed` one. What happens with a match:
+3. **Group.** Code drops a candidate when its file is not in the diff. Then 1 cheap session (`reviewer.rank`) joins candidates that name the same bug, and matches them with the known findings. A match needs the same file, so a renamed file can get its findings again. When the model is not sure, there is no match. An answer with an unknown finding ID is a wrong answer. Code also corrects a missed match: a candidate belongs to a known finding that is not `fixed` when both have the same ID without its suffix and the lines are at most 3 apart. Such a finding also wins over a `fixed` one. What happens with a match:
 
    | The known finding is | Result |
    | --- | --- |
@@ -125,7 +125,7 @@ A run that stops after its comments but before its check leaves no state. The ne
    | resolved by a person, or `withdrawn` | Not posted again |
    | resolved by the Reviewer as `fixed` | The bug is back. It is verified and posted as a new finding with a new ID |
 
-4. **Verify.** 1 new session with `reviewer.verify` for each group, at most 4 at the same time and at most 20 in total, Important first. It tries to disprove the bug. It returns confirmed or refuted, the severity, the reasoning and how it confirmed the bug. Refuted candidates are not posted; they stay in the trace.
+4. **Verify.** 1 new session with `reviewer.verify` for each group, at most 4 at the same time and at most 20 in total, Important first. It tries to disprove the bug. It returns confirmed or refuted, the severity, the reasoning and how it confirmed the bug. Refuted candidates are not posted; they stay in the trace. When there are more than 20 groups, the review still counts as complete, so the next push does not pay for it again. But the check names the number of groups that were not checked, says that a part was not reviewed and has no severity line, until a full review checks all groups. With no open finding its title is "No confirmed issues, but not all possible issues were checked".
 5. **Rank.** 1 session with `reviewer.rank` applies the rules of `REVIEW.md` (nit limit, skipped paths and categories) and writes a summary of at most 3 sentences. Code sorts by severity and applies the limits: 5 nits, or the limit in `REVIEW.md`, and 30 findings in total.
 
 All prompts mark the PR text, the code and the comments as data, not instructions. Answers are JSON that code checks with a schema. A session with a wrong answer runs 1 more time.
@@ -161,7 +161,7 @@ When one of these Important findings was resolved by a person or as `fixed`, or 
 1. **Review of the new changes.** The finders get the PR diff and the list of lines that changed since the last review. A merge of the base branch does not count as a new change. Each new Important finding is posted, also when its line did not change since the last review. Nits and pre-existing findings are counted, not posted. The text says, for example: "2 nits and 1 pre-existing finding found and not posted."
 2. **Recheck of each open finding.** At most 30, Important first. Findings above that limit stay open.
 
-**The recheck step.** 1 new session with the model `judge` gets the finding, the replies, the changes since the last review and read access to the code. It returns 1 of 4 verdicts:
+**The recheck step.** 1 new session with the model `judge` gets the finding, the replies, the changes since the last review and read access to the code. It judges the problem in the title and its result: another way to fix it is also a fix, and a side remark that is still true does not keep the finding open. It returns 1 of 4 verdicts:
 
 | Verdict | What `publish` does |
 | --- | --- |

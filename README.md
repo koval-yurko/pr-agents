@@ -21,8 +21,9 @@ The artifacts of a public repo are public. Never write a secret to `context.json
 3. Add the secrets `REVIEWER_APP_KEY`, `STEWARD_APP_KEY`, `APPROVALS_APP_KEY`, `MODEL_API_KEY`, `LANGFUSE_BASE_URL`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `SUPABASE_URL` and `SUPABASE_SERVICE_KEY`.
 4. Copy `templates/pr-agents.yml` to `.github/workflows/pr-agents.yml`.
 5. List each CI workflow of the repo by name under `workflow_run.workflows`.
-6. When an App gets a new permission, accept it for the installation at `https://github.com/settings/installations`. Until then, a token request with the new permission fails.
-7. Merge it to the default branch, then comment `@pr-agents ping` on a PR.
+6. Merge the workflow file to the default branch, then comment `@pr-agents ping` on a PR.
+
+When an App gets a new permission later, accept it for the installation at `https://github.com/settings/installations`. Until then, a token request with the new permission fails.
 
 `MODEL_API_KEY` must be a key that only these agents use, with a low spend cap at the provider.
 
@@ -34,7 +35,7 @@ The artifacts of a public repo are public. Never write a secret to `context.json
 
 ## The Reviewer
 
-It looks for bugs, not for style. Each finding is a comment on the line. The check `PR Agents Review` has the list and is always neutral, so it never blocks a merge.
+It looks for bugs, not for style. Each finding is a comment on its line. GitHub does not accept a comment on each line: such a finding is only in the list of the check. The check `PR Agents Review` lists all open findings and is always neutral, so it never blocks a merge.
 
 - **Push:** it checks the open findings again, resolves the fixed ones and posts only new Important findings. When the PR has the same changes as before, it repeats nothing and uses no model.
 - **Reply in a thread:** on the next push or review, it resolves the finding or answers 1 time.
@@ -44,7 +45,9 @@ It looks for bugs, not for style. Each finding is a comment on the line. The che
 
 **Rule files.** It reads `CLAUDE.md`, `AGENTS.md` and `REVIEW.md` from the default branch, in the root and in the folders of the changed files. A PR cannot change the rules of its own review. Each list item under a heading "Always check" in `REVIEW.md` gets its own check. `REVIEW.md` can also limit the nits and name paths or categories to skip.
 
-**Known limit.** GitHub starts no workflow for a push or a close when the PR has a merge conflict, or when it did not calculate the merge state yet. Such a PR gets no review until the conflict is solved. If it closes without a merge, its findings have no outcome.
+**Known limits.** A renamed file can get its findings again, because a finding belongs to its file name.
+
+GitHub starts no workflow for a push or a close when the PR has a merge conflict, or when it did not calculate the merge state yet. Such a PR gets no review until the conflict is solved. If it closes without a merge, its findings have no outcome.
 
 ## Supabase
 
