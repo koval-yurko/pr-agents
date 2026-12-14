@@ -1,0 +1,408 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { after, test } from "node:test";
+import type { RunContext } from "../../core/src/artifacts.ts";
+import { type KnownFinding, type ReviewInput, type ReviewResult, reviewResultSchema, type ReviewState } from "../../core/src/findings.ts";
+import { handlers } from "../../core/src/handlers.ts";
+import { CapReached, type Runner } from "../../core/src/opencode.ts";
+import { sampleContext } from "../../core/test/samples.ts";
+import { Stop } from "../src/ask.ts";
+import { readDiff } from "../src/diff.ts";
+import { findingId, limited, reviewerHandlers, runFinal, runReview } from "../src/handler.ts";
+import { fakeRunner, sampleCandidate, sampleInput, sampleKnown } from "./samples.ts";
+
+const dirs: string[] = [];
+after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
+
+const ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+const git = (dir: string, ...args: string[]) =>
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: dir, env: ENV, encoding: "utf8" }).trim();
+function commit(dir: string, files: Record<string, string>): string {
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), text);
+  }
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "--allow-empty", "-m", "c");
+  return git(dir, "rev-parse", "HEAD");
+}
+const code = (...changed: number[]) => Array.from({ length: 40 }, (_, i) => `line ${i + 1}${changed.includes(i + 1) ? " changed" : ""}\n`).join("");
+
+/** A PR that changes these files. Without files it changes line 11 of src/a.ts. */
+function pr(files: Record<string, string> = { "src/a.ts": code(11) }) {
+  const dir = mkdtempSync(join(tmpdir(), "handler-test-"));
+  dirs.push(dir);
+  git(dir, "init", "-q", "-b", "main");
+  const baseSha = commit(dir, { "src/a.ts": code() });
+  git(dir, "update-ref", "refs/remotes/origin/main", baseSha);
+  git(dir, "checkout", "-q", "-b", "feat");
+  commit(dir, files);
+  const context = (input: Partial<ReviewInput> = {}, over: Partial<RunContext> = {}): RunContext => {
+    const sample = sampleContext();
+    return {
+      ...sample, trigger: "pr_pushed", command: null, input: sampleInput(input),
+      pr: { ...sample.pr, headSha: git(dir, "rev-parse", "HEAD"), baseSha }, ...over,
+    };
+  };
+  /** The state after a complete review of the commit of today. */
+  const state = (openImportant: string[] = []): ReviewState => {
+    const { pr } = context();
+    return { v: 1, reviewed: { sha: pr.headSha, baseRef: "main", fingerprint: readDiff(dir, pr, null).fingerprint }, incomplete: 0, openImportant, findings: [] };
+  };
+  return { dir, context, state };
+}
+
+const idOf = (n: number) => n.toString(16).padStart(12, "0");
+const command: Partial<RunContext> = { trigger: "command", command: { name: "review", agent: "reviewer", arg: "" } };
+
+/** The answers of a run with 1 bug from the logic finder. `over` replaces the answer of a step. */
+function runner(over: Record<string, (name: string) => unknown> = {}) {
+  const steps: Record<string, (name: string) => unknown> = {
+    "find:logic": () => ({ candidates: [sampleCandidate()] }),
+    find: () => ({ candidates: [] }),
+    group: () => ({ groups: [] }),
+    verify: () => ({ verdict: "confirmed", severity: "important", reasoning: "R" }),
+    rank: () => ({ summary: "S", drop: [], nitLimit: null }),
+    recheck: () => ({ verdict: "fixed", reason: "R", reply: null }),
+    ...over,
+  };
+  return fakeRunner((name) => (steps[name] ?? steps[name.split(":")[0]!]!)(name));
+}
+async function review(...args: Parameters<typeof runReview>): Promise<Extract<ReviewResult, { kind: "review" }>> {
+  const result = reviewResultSchema.parse(await runReview(...args));
+  assert.ok(result.kind === "review");
+  return result;
+}
+
+test("the same fingerprint gives kept, without a session", async () => {
+  const { dir, context, state } = pr();
+  const before = state();
+  const { oc, asks } = runner();
+  // A rebase or an empty commit moves the head, but not the fingerprint.
+  commit(dir, {});
+  for (const trigger of ["pr_pushed", "pr_opened"] as const) {
+    const known = [sampleKnown()];
+    const result = await runReview(context({ state: { ...before, openImportant: [known[0]!.id] }, known }, { trigger }), oc, dir);
+    assert.deepEqual(reviewResultSchema.parse(result), { kind: "kept", fingerprint: before.reviewed!.fingerprint });
+  }
+  assert.equal(asks.length, 0);
+});
+
+test("a command, or a person who resolved an important finding since the review, gives a full review", async () => {
+  const { dir, context, state } = pr();
+  const known = [sampleKnown({ status: "resolved_by_person", line: 30 })];
+  for (const c of [context({ state: state() }, command), context({ state: state([known[0]!.id]), known })]) {
+    const result = await review(c, runner().oc, dir);
+    assert.equal(result.mode, "full");
+    assert.equal(result.incomplete, null);
+    assert.equal(result.summary, "S");
+    assert.equal(result.findings.length, 1);
+    assert.equal(result.fingerprint, state().reviewed!.fingerprint);
+  }
+  // A finding that a person resolved before the last complete review is not in openImportant.
+  assert.equal((await runReview(context({ state: state(), known }), runner().oc, dir)).kind, "kept");
+});
+
+test("a push with new changes is incremental, also after a person resolved a finding", async () => {
+  const { dir, context, state } = pr();
+  const known = [sampleKnown({ status: "resolved_by_person", line: 30 })];
+  const before = state([known[0]!.id]);
+  commit(dir, { "src/a.ts": code(11, 25) });
+  const { oc } = runner({ verify: () => ({ verdict: "confirmed", severity: "nit", reasoning: "R" }) });
+  const result = await review(context({ state: before, known }), oc, dir);
+  assert.equal(result.mode, "incremental");
+  assert.deepEqual([result.findings, result.notPosted], [[], { nit: 1, pre_existing: 0 }]);
+});
+
+test("a PR with only lock files starts no session", async () => {
+  const { dir, context } = pr({ "package-lock.json": "{}\n" });
+  const { oc, asks } = runner();
+  const result = await review(context(), oc, dir);
+  assert.deepEqual([result.findings, result.notes, result.incomplete], [[], ["There are no files to review."], null]);
+  assert.equal(asks.length, 0);
+  // An open finding of an earlier commit is still checked.
+  assert.equal((await review(context({ known: [sampleKnown()] }), oc, dir)).rechecks.length, 1);
+  assert.deepEqual(asks.map((a) => a.name), [`recheck:${sampleKnown().id}`]);
+});
+
+test("only open findings get a recheck, at most 30, with the changes since the reviewed commit", async () => {
+  const { dir, context, state } = pr();
+  const before = state();
+  commit(dir, { "src/a.ts": code(11, 25) });
+  const open = Array.from({ length: 31 }, (_, i) => sampleKnown({ id: idOf(i), line: 30 }));
+  const closed = (["fixed", "withdrawn", "resolved_by_person"] as const).map((status, i) => sampleKnown({ id: idOf(100 + i), status, line: 30 }));
+  const { oc, asks } = runner({ "find:logic": () => ({ candidates: [] }) });
+  const result = await review(context({ state: before, known: [...closed, ...open] }), oc, dir);
+  assert.deepEqual(result.rechecks.map((r) => r.id), open.slice(0, 30).map((f) => f.id));
+  const prompt = asks.find((a) => a.name.startsWith("recheck:"))!.prompt;
+  assert.match(prompt, /\+line 25 changed/);
+  assert.doesNotMatch(prompt, /\+line 11 changed/);
+
+  // Without a reviewed commit there are no changes to show.
+  const first = runner();
+  await review(context({ known: [open[0]!] }), first.oc, dir);
+  assert.match(first.asks.find((a) => a.name.startsWith("recheck:"))!.prompt, /There is no diff/);
+});
+
+test("a recheck says fixed but a finder still sees the bug: not_fixed", async () => {
+  const { dir, context } = pr();
+  const writer = { githubId: "g", by: { login: "ann", isBot: false, permission: "write" as const }, isReviewer: false, body: "wanted" };
+  const known = [sampleKnown({ replies: [writer] })];
+  for (const [answer, verdict] of [["fixed", "not_fixed"], ["withdrawn", "withdrawn"], ["unclear", "unclear"]]) {
+    const { oc } = runner({
+      group: () => ({ groups: [{ candidates: [0], known: known[0]!.id }] }),
+      recheck: () => ({ verdict: answer, reason: "R", reply: null }),
+    });
+    const result = await review(context({ known }), oc, dir);
+    assert.deepEqual(result.findings, []);
+    assert.equal(result.rechecks[0]!.verdict, verdict);
+    assert.equal(result.rechecks[0]!.reason, answer === "fixed" ? "The review of this commit found the same bug again." : "R");
+  }
+});
+
+test("a finding on a line outside the hunks has inline false", async () => {
+  const { dir, context } = pr();
+  const { oc } = runner({ "find:logic": () => ({ candidates: [sampleCandidate({ line: 11 }), sampleCandidate({ line: 30 })] }) });
+  const { findings } = await review(context(), oc, dir);
+  assert.deepEqual(findings.map((f) => [f.line, f.inline]), [[11, true], [30, false]]);
+  assert.deepEqual(findings[0], {
+    id: findingId("src/a.ts", "line 11 changed", "logic", new Set()), path: "src/a.ts", line: 11, severity: "important", category: "logic",
+    title: "T", explanation: "E", fix: null, reasoning: "R", inline: true,
+  });
+});
+
+test("findingId ignores spaces in the line and adds -2 for a taken ID", () => {
+  const id = findingId("a.ts", "if (a) b();", "logic", new Set());
+  assert.match(id, /^[0-9a-f]{12}$/);
+  assert.equal(findingId("a.ts", "\t if(a)  b();\r", "logic", new Set()), id);
+  assert.equal(findingId("a.ts", "if (a) b();", "logic", new Set([id])), `${id}-2`);
+  assert.equal(findingId("a.ts", "if (a) b();", "logic", new Set([id, `${id}-2`])), `${id}-3`);
+  for (const other of [findingId("b.ts", "if (a) b();", "logic", new Set()), findingId("a.ts", "if (a) c();", "logic", new Set()), findingId("a.ts", "if (a) b();", "api", new Set())]) {
+    assert.notEqual(other, id);
+  }
+});
+
+test("2 bugs on 1 line and a known ID of each status never share an ID", async () => {
+  const { dir, context } = pr();
+  const id = findingId("src/a.ts", "line 11 changed", "logic", new Set());
+  const { oc } = runner({ "find:logic": () => ({ candidates: [sampleCandidate(), sampleCandidate({ title: "U" })] }) });
+  const { findings } = await review(context({ known: [sampleKnown({ id, status: "withdrawn", path: "src/old.ts" })] }), oc, dir);
+  assert.deepEqual(findings.map((f) => f.id), [`${id}-2`, `${id}-3`]);
+});
+
+test("a line that cannot be read gives an ID from the title", async () => {
+  const { dir, context } = pr();
+  const { oc } = runner({ "find:logic": () => ({ candidates: [sampleCandidate({ line: 999 })] }) });
+  const { findings } = await review(context(), oc, dir);
+  assert.equal(findings[0]!.id, findingId("src/a.ts", "T", "logic", new Set()));
+});
+
+test("a bug that came back gets a new ID", async () => {
+  const { dir, context } = pr();
+  for (const [old, next] of [[idOf(5), `${idOf(5)}-2`], [`${idOf(5)}-2`, `${idOf(5)}-3`]] as const) {
+    // The first ID is known too when the bug came back before.
+    const known = [...new Set([idOf(5), old])].map((id) => sampleKnown({ id, status: "fixed" }));
+    const { oc } = runner({ group: () => ({ groups: [{ candidates: [0], known: old }] }) });
+    const { findings } = await review(context({ known }), oc, dir);
+    assert.deepEqual(findings.map((f) => f.id), [next]);
+  }
+});
+
+test("limited refuses only new sessions and remembers the first limit", async () => {
+  let cost = 0;
+  let time = 0;
+  let answer: unknown = "ok";
+  const { oc } = fakeRunner(() => answer);
+  const input = { name: "x", model: { model: "m" }, prompt: "" };
+  const open = () => limited({ ...oc, costUsd: () => cost }, 3, 100, () => time);
+  const stop = (reason: string) => (e: unknown) => e instanceof Stop && e.reason === reason;
+
+  const a = open();
+  cost = 1.79;
+  assert.equal(await a.early.ask(input), "ok");
+  assert.equal(a.early.costUsd(), 1.79);
+  assert.equal(a.stopped(), null);
+  cost = 1.8;
+  await assert.rejects(a.early.ask(input), stop("cost"));
+  assert.equal(await a.late.ask(input), "ok");
+  time = 101;
+  await assert.rejects(a.late.ask(input), stop("time"));
+  assert.equal(a.stopped(), "cost");
+
+  const b = open();
+  await assert.rejects(b.early.ask(input), stop("time"));
+  assert.equal(b.stopped(), "time");
+
+  time = 0;
+  cost = 3;
+  const c = open();
+  await assert.rejects(c.late.ask(input), stop("cost"));
+
+  cost = 0;
+  const d = open();
+  answer = new Error("broken");
+  await assert.rejects(d.late.ask(input), /broken/);
+  assert.equal(d.stopped(), null);
+  answer = new CapReached(3);
+  await assert.rejects(d.late.ask(input), CapReached);
+  assert.equal(d.stopped(), "cost");
+});
+
+test("limits stop new sessions at 60% for the first steps, and the result says cost", async () => {
+  const { dir, context } = pr();
+  let cost = 0;
+  const { oc, asks } = runner({ "find:logic": () => { cost = 1.8; return { candidates: [sampleCandidate()] }; } });
+  const result = await review(context({ known: [sampleKnown({ line: 30 })] }), { ...oc, costUsd: () => cost }, dir);
+  assert.deepEqual(asks.map((a) => a.name), ["find:logic", "verify:src/a.ts:11", "rank"]);
+  assert.equal(result.incomplete, "cost");
+  assert.equal(result.findings.length, 1);
+  assert.deepEqual(result.rechecks, []);
+
+  // A limit that stops all finders is an incomplete review, not a failed run.
+  const none = await review(context(), { ...oc, costUsd: () => 1.8 }, dir);
+  assert.deepEqual([none.incomplete, none.findings], ["cost", []]);
+  const capped = await review(context(), runner({ "find:logic": () => new CapReached(3), find: () => new CapReached(3) }).oc, dir);
+  assert.equal(capped.incomplete, "cost");
+});
+
+test("after 20 minutes the result says time, with the findings until then", async () => {
+  const { dir, context } = pr();
+  let time = 0;
+  const lines = [2, 8, 11, 17, 23, 29];
+  const { oc, asks } = runner({
+    "find:logic": () => ({ candidates: lines.map((line) => sampleCandidate({ line })) }),
+    verify: () => { time = 20 * 60_000; return { verdict: "confirmed", severity: "important", reasoning: "R" }; },
+  });
+  const result = await review(context(), oc, dir, () => time);
+  assert.equal(result.incomplete, "time");
+  assert.equal(result.findings.length, 1);
+  assert.equal(asks.filter((a) => a.name.startsWith("verify:")).length, 1);
+  assert.ok(result.notes.includes("Possible findings that were not checked because of the limits of a review: 5."));
+});
+
+test("a failed finder gives incomplete error; all failed finders throw", async () => {
+  const { dir, context } = pr();
+  const broken = () => new Error("broken");
+  const one = await review(context(), runner({ "find:api": broken }).oc, dir);
+  assert.equal(one.incomplete, "error");
+  assert.equal(one.findings.length, 1);
+  assert.deepEqual(one.notes, ["The search for bugs did not finish for these topics: api."]);
+  await assert.rejects(runReview(context(), runner({ "find:logic": broken, find: broken }).oc, dir), /broken/);
+});
+
+test("a failed verifier gives incomplete error, a failed recheck alone does not", async () => {
+  const { dir, context } = pr();
+  const broken = () => new Error("broken");
+  const verifier = await review(context(), runner({ verify: broken }).oc, dir);
+  assert.equal(verifier.incomplete, "error");
+  assert.deepEqual(verifier.notes, ["Possible findings whose check failed: 1."]);
+  const recheck = await review(context({ known: [sampleKnown({ line: 30 })] }), runner({ recheck: broken }).oc, dir);
+  assert.equal(recheck.incomplete, null);
+  assert.equal(recheck.rechecks[0]!.verdict, "unclear");
+});
+
+test("more than 20 groups give a note, not an incomplete review", async () => {
+  const { dir, context } = pr();
+  const some = (from: number) => () => ({ candidates: Array.from({ length: 10 }, (_, i) => sampleCandidate({ line: from + i })) });
+  const { oc } = runner({ "find:logic": some(1), "find:api": some(11), "find:security": () => ({ candidates: [sampleCandidate({ line: 21 }), sampleCandidate({ line: 22 })] }) });
+  const result = await review(context(), oc, dir);
+  assert.equal(result.incomplete, null);
+  assert.equal(result.findings.length, 20);
+  assert.deepEqual(result.notes, ["Possible findings that were not checked because of the limits of a review: 2."]);
+});
+
+test("files over the size limit and rules that were left out are in the notes", async () => {
+  const { dir, context } = pr({ "src/a.ts": code(11), "big.ts": "x".repeat(200 * 1024) });
+  const one = await review(context({ rulesLeftOut: ["docs/CLAUDE.md"] }), runner().oc, dir);
+  assert.deepEqual(one.notes, ["Not reviewed, because the diff is too large: big.ts.", "Rules that were not used, because they are too large: docs/CLAUDE.md."]);
+  assert.equal(one.incomplete, null);
+
+  // A long list is cut between 2 names, and a long name in itself.
+  const names = Array.from({ length: 1000 }, (_, i) => `folder-${i}/CLAUDE.md`);
+  const { notes } = await review(context({ rulesLeftOut: names }), runner().oc, dir);
+  const shown = /too large: (.*) and (\d+) more\.$/.exec(notes[1]!)!;
+  const count = shown[1]!.split(", ").length;
+  assert.deepEqual(shown[1]!.split(", "), names.slice(0, count));
+  assert.ok(count > 5);
+  assert.equal(count + Number(shown[2]), 1000);
+  const long = await review(context({ rulesLeftOut: ["d".repeat(900), "e".repeat(900)] }), runner().oc, dir);
+  assert.match(long.notes[1]!, /: d+ and 1 more\.$/);
+});
+
+test("the final judgement gives an outcome for each known finding", async () => {
+  const { dir, context } = pr();
+  const statuses: KnownFinding["status"][] = ["open", "fixed", "withdrawn", "resolved_by_person"];
+  // More than the 30 of a normal review.
+  const known = Array.from({ length: 32 }, (_, i) => sampleKnown({ id: idOf(i), status: statuses[i % 4]! }));
+  const { oc, asks } = runner({
+    recheck: (name) => (name.endsWith(idOf(1)) ? { verdict: "withdrawn", reason: "R" } : name.endsWith(idOf(31)) ? new CapReached(3) : { verdict: "fixed", reason: "R" }),
+  });
+  const result = reviewResultSchema.parse(await runFinal(context({ reviewed: true, known }, { trigger: "pr_closed" }), oc, dir));
+  assert.ok(result.kind === "final");
+  assert.deepEqual(result.outcomes.map((o) => o.id), known.map((f) => f.id));
+  assert.deepEqual(result.outcomes[0], { id: idOf(0), outcome: "fixed", reason: "R" });
+  assert.equal(result.outcomes[1]!.outcome, "not_fixed");
+  assert.deepEqual(result.outcomes[31], { id: idOf(31), outcome: "unclear", reason: "The run reached its limit before the check of this finding." });
+  assert.equal(asks.length, 32);
+
+  for (const input of [{ reviewed: false }, { reviewed: true }]) {
+    assert.deepEqual(await runFinal(context(input), runner().oc, dir), { kind: "final", outcomes: [] });
+  }
+});
+
+test("the final judgement also starts no session after 20 minutes", async (t) => {
+  const { dir, context } = pr();
+  t.mock.timers.enable({ apis: ["Date"], now: 0 });
+  const known = Array.from({ length: 6 }, (_, i) => sampleKnown({ id: idOf(i) }));
+  const { oc, asks } = runner({ recheck: () => { t.mock.timers.setTime(20 * 60_000); return { verdict: "fixed", reason: "R" }; } });
+  const result = await runFinal(context({ reviewed: true, known }), oc, dir);
+  assert.ok(result.kind === "final");
+  assert.deepEqual(result.outcomes.map((o) => o.outcome), ["fixed", ...Array(5).fill("unclear")]);
+  assert.equal(asks.length, 1);
+});
+
+test("texts over the limits of the contract are cut, so the result is valid", async () => {
+  const { dir, context } = pr();
+  // An emoji has 2 halves; the offset puts the cut in the middle of one.
+  const long = "x" + "😀".repeat(3000);
+  const { oc } = runner({
+    "find:logic": () => ({ candidates: [sampleCandidate({ title: long, explanation: long, fix: long })] }),
+    verify: () => ({ verdict: "confirmed", severity: "important", reasoning: long }),
+    rank: () => ({ summary: long, drop: [], nitLimit: null }),
+    recheck: () => ({ verdict: "not_fixed", reason: long, reply: null }),
+  });
+  const result = await review(context({ known: [sampleKnown({ line: 30 })] }), oc, dir);
+  const [f] = result.findings;
+  assert.deepEqual([f!.title, f!.explanation, f!.fix!, f!.reasoning, result.summary, result.rechecks[0]!.reason].map((t) => t.length), [119, 1999, 1999, 1999, 1499, 999]);
+  assert.ok(JSON.stringify(result).isWellFormed() && !JSON.stringify(result).includes("\\ud83d"));
+});
+
+test("core has the handlers of the Reviewer, and each one gives its kind of result", async () => {
+  const { dir, context } = pr();
+  for (const [key, kind] of [["reviewer:pr_opened", "review"], ["reviewer:pr_pushed", "review"], ["command:review", "review"], ["reviewer:pr_closed", "final"], ["command:feedback", "feedback"]] as const) {
+    assert.equal(handlers[key], reviewerHandlers[key]);
+    const { oc, asks } = runner();
+    const { actions, review } = await handlers[key]!.run(context(), oc, dir);
+    assert.deepEqual([actions, review!.kind], [[], kind]);
+    assert.equal(handlers[key]!.collect === undefined, kind === "feedback");
+    if (kind === "feedback") assert.equal(asks.length, 0);
+  }
+  assert.equal(Object.keys(reviewerHandlers).length, 5);
+  await assert.rejects(runReview(context({}, { input: { reviewed: true } }), runner().oc, dir));
+  await assert.rejects(runFinal(context({}, { input: undefined }), runner().oc, dir));
+});
+
+test("collect of the handlers reads the PR with the name of the App", async () => {
+  const { context } = pr();
+  const slugs: string[] = [];
+  const gh = {
+    appSlug: "our-app", readState: async () => null, reviewThreads: async (_: number, slug: string) => { slugs.push(slug); return []; },
+    pr: async () => ({ merged: true }), changedPaths: async () => [], defaultBranchPaths: async () => [],
+  };
+  const input = await reviewerHandlers["reviewer:pr_closed"]!.collect!(context(), gh as never);
+  assert.deepEqual(input, sampleInput({ merged: true }));
+  assert.deepEqual(slugs, ["our-app"]);
+});

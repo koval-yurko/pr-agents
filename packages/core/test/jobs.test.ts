@@ -81,17 +81,17 @@ test("prepare says if the run needs collect, and then does not read the state", 
 
 test("an event without a handler makes no API call", async () => {
   const fail = () => assert.fail("API call");
-  const { r, input } = setup(pushEvent, { pr: fail, permission: fail, defaultBranchFile: fail });
+  const { r, input } = setup({ ...pushEvent, handlers: {} }, { pr: fail, permission: fail, defaultBranchFile: fail });
   assert.deepEqual(await prepare(input), { run: "false" });
   assert.deepEqual(r.log, []);
   assert.ok(!existsSync(join(input.contextDir, "context.json")));
 });
 
 test("a known command without a handler gets a reply, but only for writers", async () => {
-  const payload = commentEvent("@pr-agents review");
+  const payload = commentEvent("@pr-agents review once");
   const writer = setup({ payload });
   assert.equal((await prepare(writer.input)).run, "false");
-  assert.match(String(writer.r.log[0]![2]), /`@pr-agents review` is not available yet/);
+  assert.match(String(writer.r.log[0]![2]), /`@pr-agents review once` is not available yet/);
   const stranger = setup({ payload }, { permission: async () => "read" });
   await prepare(stranger.input);
   assert.deepEqual(stranger.r.log, []);
@@ -163,6 +163,12 @@ test("agent passes the review result on, also at the cap", async () => {
   assert.deepEqual(result.review, review);
   const capped = asWithOpenCode(async () => ({ value: { actions: [], review }, status: "cap_reached", usage: usage(3) }));
   assert.deepEqual((await agentJob(async () => ({ actions: [] }), capped)).result.review, review);
+});
+
+test("agent gives the handler the folder of the PR checkout", async () => {
+  let seen = "";
+  await agentJob(async (_context, _oc, prDir) => { seen = prDir; return { actions: [] }; });
+  assert.equal(seen, "/pr");
 });
 
 test("agent reports the cap when the handler has no partial result", async () => {

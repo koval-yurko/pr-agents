@@ -54,11 +54,12 @@ export async function rank(
   let nitLimit = DEFAULT_NITS;
   let summary = "";
   const notes: string[] = [];
+  const hasReviewMd = s.input.rules.some((r) => r.path.split("/").pop() === "REVIEW.md");
   try {
     const answer = await askJson(oc, { name: "rank", model: s.context.config.models["reviewer.rank"], prompt: rankPrompt(s, findings) }, answerSchema);
     summary = answer.summary;
     // Without a REVIEW.md nothing can exclude a finding, so a drop is a mistake or a trick of the PR.
-    if (s.input.rules.some((r) => r.path.split("/").pop() === "REVIEW.md")) {
+    if (hasReviewMd) {
       nitLimit = answer.nitLimit ?? DEFAULT_NITS;
       findings = findings.filter((_, i) => !answer.drop.some((d) => d.index === i));
       const dropped = verified.length - findings.length;
@@ -66,7 +67,7 @@ export async function rank(
     }
   } catch {
     // Also after a limit: the verified findings are still posted.
-    notes.push("The limits of REVIEW.md were not applied.");
+    if (hasReviewMd) notes.push("The limits of REVIEW.md were not applied.");
   }
 
   const important = findings.filter((f) => f.severity === "important");

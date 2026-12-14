@@ -10,6 +10,10 @@ export interface Shared {
   files: DiffFile[];
 }
 
+/** Cuts a text, but never in the middle of a character that has 2 halves, for example an emoji. */
+export const cut = (text: string, max: number): string =>
+  (text.length > max ? text.slice(0, max).replace(/[\uD800-\uDBFF]$/, "") : text);
+
 /** Puts untrusted text in a block. Each form of the closing tag that a model could accept is broken up. */
 export function data(tag: string, text: string): string {
   const closing = new RegExp(`<(?=[\\s\\p{Cf}\\\\]*/[\\s\\p{Cf}/]*${tag}\\b)`, "giu");

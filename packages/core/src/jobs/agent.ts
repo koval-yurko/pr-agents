@@ -35,7 +35,7 @@ export async function runAgent(input: AgentInput): Promise<void> {
   const capUsd = context.config.capsUsd[context.agent];
   const { value, status, usage } = await withOpenCode(
     { directory: input.prDir, capUsd, modelApiKey: input.modelApiKey, onUsage: saveFailed },
-    (oc) => handler.run(context, oc),
+    (oc) => handler.run(context, oc, input.prDir),
   );
   save({
     status,

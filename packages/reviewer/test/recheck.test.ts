@@ -61,11 +61,13 @@ test("withdrawn without a reply from a writer becomes unclear", async () => {
   for (const replies of [[], [reader], [bot], [reviewer], [ownWithPermission]]) {
     const { result, prompt } = await one(answer, replies);
     assert.equal(result.verdict, "unclear");
+    assert.equal(result.reason, "Nobody with write access said that this finding is wrong, so it stays open. The check said: R");
     assert.doesNotMatch(prompt, /- withdrawn:/);
   }
   for (const replies of [[writer], [admin, reviewer, reader]]) {
     const { result, prompt } = await one(answer, replies);
     assert.equal(result.verdict, "withdrawn");
+    assert.equal(result.reason, "R");
     assert.match(prompt, /- withdrawn:/);
   }
 });
@@ -115,7 +117,7 @@ test("at the cap the findings without an answer are left out", async () => {
 test("the final judgement has no withdrawn and no reply", async () => {
   for (const replies of [[writer], []]) {
     const { result, prompt } = await one({ verdict: "withdrawn", reason: "R", reply: "A" }, replies, { final: true });
-    assert.deepEqual(result, { id: known().id, verdict: "not_fixed", reason: "R", reply: null });
+    assert.deepEqual(result, { id: known().id, verdict: "not_fixed", reason: "The check found no correction of this finding. The check said: R", reply: null });
     assert.match(prompt, /The PR is closed/);
     assert.doesNotMatch(prompt, /- withdrawn:|- reply:/);
   }
@@ -125,6 +127,9 @@ test("the final judgement has no withdrawn and no reply", async () => {
 test("texts over the limits of the contract are cut", async () => {
   const { result } = await one({ verdict: "not_fixed", reason: "r".repeat(1001), reply: "a".repeat(1001) }, [writer]);
   assert.deepEqual([result.reason.length, result.reply!.length], [1000, 1000]);
+  const changed = await one({ verdict: "withdrawn", reason: "r".repeat(1001) }, []);
+  assert.match(changed.result.reason, /^Nobody with write access/);
+  assert.equal(changed.result.reason.length, 1000);
 });
 
 test("the prompt keeps replies of people without write access apart, and marks all texts as data", async () => {

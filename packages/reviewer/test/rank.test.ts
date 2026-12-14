@@ -71,6 +71,8 @@ test("when rank fails, the defaults apply and a note says so", async () => {
     });
     assert.equal(asks.length, sessions);
   }
+  // Without a REVIEW.md there are no limits that the note can be about.
+  assert.deepEqual((await rank(fakeRunner(() => new Error("broken")).oc, sampleShared(), nits)).notes, []);
 });
 
 test("without findings rank starts no session", async () => {

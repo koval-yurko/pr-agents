@@ -5,7 +5,7 @@ import type { Runner } from "../../core/src/opencode.ts";
 import { askEach, askJson } from "./ask.ts";
 import { severityRank } from "./find.ts";
 import { jsonLines } from "./group.ts";
-import { data, DATA_RULE } from "./prompt.ts";
+import { cut, data, DATA_RULE } from "./prompt.ts";
 
 const MAX_TEXT = 1000;
 const MAX_DIFF_BYTES = 200 * 1024;
@@ -100,13 +100,19 @@ export async function recheck(oc: Runner, input: {
       name: `recheck:${f.id}`, model: context.config.models.judge, prompt: recheckPrompt(f, input.changes(f.path), final, answerPerson),
     }, answerSchema);
 
-    let { verdict } = answer;
-    if (verdict === "withdrawn" && final) verdict = "not_fixed";
-    else if (verdict === "withdrawn" && !f.replies.some(byWriter)) verdict = "unclear";
+    let { verdict, reason } = answer;
+    // The words of the model explain "withdrawn", so the reason first says why the verdict is another one.
+    if (verdict === "withdrawn" && final) {
+      verdict = "not_fixed";
+      reason = `The check found no correction of this finding. The check said: ${reason}`;
+    } else if (verdict === "withdrawn" && !f.replies.some(byWriter)) {
+      verdict = "unclear";
+      reason = `Nobody with write access said that this finding is wrong, so it stays open. The check said: ${reason}`;
+    }
     const staysOpen = verdict === "not_fixed" || verdict === "unclear";
     return {
-      id: f.id, verdict, reason: answer.reason.slice(0, MAX_TEXT),
-      reply: (answerPerson && staysOpen && answer.reply?.trim().slice(0, MAX_TEXT)) || null,
+      id: f.id, verdict, reason: cut(reason, MAX_TEXT),
+      reply: (answerPerson && staysOpen && cut(answer.reply?.trim() ?? "", MAX_TEXT)) || null,
     };
   });
   return results.flatMap((r, i) => (r === "failed"
