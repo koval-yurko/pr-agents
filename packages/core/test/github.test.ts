@@ -313,3 +313,45 @@ test("rerunJob uses the second token", async () => {
   assert.equal(calls[0]!.auth, "token second");
   await assert.rejects(fake({}).gh.rerunJob(5));
 });
+
+/** A fetch whose log link answers with the given chunks, and which records the headers of each call. */
+function logFetch(chunks: Uint8Array[]) {
+  const auth: (string | null)[] = [];
+  const fetch = async (url: string | URL | Request, init?: RequestInit) => {
+    auth.push(new Headers(init?.headers).get("authorization"));
+    if (!String(url).includes("logs.example")) return new Response(null, { status: 302, headers: { location: "https://logs.example/5" } });
+    return new Response(new ReadableStream({ start(c) { chunks.forEach((x) => c.enqueue(x)); c.close(); } }), { status: 200 });
+  };
+  return { gh: openGitHub("token", "o/r", 1, fetch as typeof globalThis.fetch), auth };
+}
+
+test("jobLog sends no token to the log link", async () => {
+  const { gh, auth } = logFetch([Buffer.from("a\nb")]);
+  assert.equal(await gh.jobLog(5, 100), "a\nb");
+  assert.equal(auth[0], "token token");
+  assert.equal(auth[1], null);
+});
+
+test("jobLog keeps a character that arrives in 2 chunks", async () => {
+  const euro = Buffer.from("€");
+  const { gh } = logFetch([Buffer.from("x\n"), euro.subarray(0, 1), euro.subarray(1), Buffer.from("\ny")]);
+  assert.equal(await gh.jobLog(5, 100), "x\n€\ny");
+});
+
+test("jobLog keeps 1 very long line below the limit, over many chunks", async () => {
+  const { gh } = logFetch(Array.from({ length: 2000 }, () => Buffer.from("€".repeat(50))));
+  const log = await gh.jobLog(5, 1000);
+  assert.ok(Buffer.byteLength(log) <= 1000);
+  assert.ok(log.length > 300);
+  assert.match(log, /^€+$/);
+});
+
+test("jobLog drops the part of a line that the cut leaves, and gives a clear error without a location", async () => {
+  const lines = Array.from({ length: 5000 }, (_, i) => `line ${i}`).join("\n");
+  const { gh } = logFetch([Buffer.from(lines)]);
+  const log = await gh.jobLog(5, 50);
+  assert.match(log, /^line \d+\nline /);
+  assert.ok(log.endsWith("line 4999"));
+  const none = fake({ [logPath]: { status: 302, body: null } }).gh;
+  await assert.rejects(none.jobLog(5, 100), /no location/);
+});

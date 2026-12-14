@@ -15,6 +15,7 @@ const STATE_COMMITS = 20;
 /** Newest commits plus the commits that force pushes removed. */
 const STATE_COMMITS_MAX = 50;
 const ANNOTATIONS_MAX = 50;
+const JOB_LOG_TIMEOUT_MS = 30_000;
 export const MERGEABLE_ASKS = 12;
 export const MERGEABLE_WAIT_MS = 5_000;
 
@@ -230,48 +231,60 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
       };
     },
 
-    /** The end of the log of a job, lines only, without timestamps and colour codes. "" when GitHub has no log. */
+    /** The end of the log of a job, whole lines, without timestamps and colour codes. "" when GitHub has no log. Throws on a timeout (30 s) or another error. */
     async jobLog(jobId: number, maxBytes: number): Promise<string> {
+      const signal = AbortSignal.timeout(JOB_LOG_TIMEOUT_MS);
       let location: string | undefined;
       try {
         // The answer is a redirect to a signed link. We follow it without our token.
-        const r = await api.request("GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs", { owner, repo, job_id: jobId, request: { redirect: "manual" } });
+        const r = await api.request("GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs", { owner, repo, job_id: jobId, request: { redirect: "manual", signal } });
         location = r.headers.location;
       } catch (e) {
         if ([404, 410].includes((e as { status?: number }).status ?? 0)) return "";
         throw e;
       }
-      const res = await fetch(location!);
-      if (!res.ok || !res.body) {
-        if (res.status === 404 || res.status === 410) return "";
-        throw new Error(`GitHub log download failed (HTTP ${res.status})`);
-      }
-      // Keeps only the newest whole lines that fit, so the memory stays near maxBytes.
-      const kept: string[] = [];
+      if (!location) throw new Error("GitHub gave no location header for the log of a job");
+      const res = await fetch(location, { signal });
+      if (res.status === 404 || res.status === 410) return "";
+      if (!res.ok || !res.body) throw new Error(`GitHub log download failed (HTTP ${res.status})`);
+      // Keeps only the newest raw bytes, so the memory stays below about 8 times maxBytes plus 1 chunk.
+      const keep = maxBytes * 4;
+      let chunks: Buffer[] = [];
       let size = 0;
-      const add = (raw: string) => {
-        const line = raw.replace(/\r$/, "").replace(/^\uFEFF/, "").replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z ?/, "").replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "");
-        kept.push(line);
-        size += Buffer.byteLength(line) + 1;
-        while (size > maxBytes && kept.length > 1) size -= Buffer.byteLength(kept.shift()!) + 1;
-      };
-      const decoder = new TextDecoder();
-      let rest = "";
+      let cut = false;
       for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
-        const parts = (rest + decoder.decode(chunk, { stream: true })).split("\n");
-        rest = parts.pop()!;
-        parts.forEach(add);
+        chunks.push(Buffer.from(chunk));
+        size += chunk.byteLength;
+        if (size > keep * 2) {
+          const all = Buffer.concat(chunks);
+          chunks = [all.subarray(-keep)];
+          size = keep;
+          cut = true;
+        }
       }
-      add(rest + decoder.decode());
-      let text = kept.join("\n");
-      // One line longer than the limit: cut its start, on a character border.
-      if (Buffer.byteLength(text) > maxBytes) {
-        let tail = Buffer.from(text).subarray(-maxBytes);
-        let k = 0;
-        while (k < 3 && (tail[k]! & 0xc0) === 0x80) k++;
-        text = tail.subarray(k).toString("utf8");
+      let raw = Buffer.concat(chunks);
+      if (raw.length > keep) { raw = raw.subarray(-keep); cut = true; }
+      let k = 0;
+      while (cut && k < 3 && k < raw.length && (raw[k]! & 0xc0) === 0x80) k++;
+      const lines = raw.subarray(k).toString("utf8").split("\n");
+      // The first line of a cut log is only a part, unless it is the only one.
+      if (cut && lines.length > 1) lines.shift();
+      if (lines.at(-1) === "") lines.pop();
+      const clean = lines.map((l) => l.replace(/\r$/, "").replace(/^\uFEFF/, "").replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z ?/, "").replace(/\u001b\[[0-9;?]*[A-Za-z]/g, ""));
+      const out: string[] = [];
+      let total = 0;
+      for (const line of clean.reverse()) {
+        const bytes = Buffer.byteLength(line) + (out.length ? 1 : 0);
+        if (total + bytes > maxBytes) break;
+        out.unshift(line);
+        total += bytes;
       }
-      return text;
+      if (out.length) return out.join("\n");
+      // The last line alone is longer than the limit: keep its end, on a character border.
+      const tail = Buffer.from(clean[0] ?? "").subarray(-maxBytes);
+      let j = 0;
+      while (j < 3 && (tail[j]! & 0xc0) === 0x80) j++;
+      return tail.subarray(j).toString("utf8");
     },
 
     /** Uses the second token: the App token may not rerun jobs. */

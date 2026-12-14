@@ -102,3 +102,12 @@ test("cancelled, skipped, neutral and action_required are no failures", () => {
   const checkRuns = ["cancelled", "skipped", "neutral", "action_required", "stale"].map((conclusion, i) => cr({ name: `c${i}`, conclusion }));
   assert.deepEqual(readChecks(raw({ checkRuns }), I).failing, []);
 });
+
+test("a missing suite ID matches no workflow run", () => {
+  const out = readChecks(raw({
+    workflowRuns: [ci(0, THIN, "pull_request")],
+    checkRuns: [cr({ suiteId: 0, name: "reviewer / prepare", status: "in_progress", conclusion: null }), cr({ suiteId: 0, conclusion: "failure" })],
+  }), I);
+  assert.equal(out.review.state, "none");
+  assert.deepEqual(out.failing.map((f) => f.workflow), [null]);
+});

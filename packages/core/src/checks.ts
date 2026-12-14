@@ -14,9 +14,11 @@ const FAILED = ["failure", "timed_out"];
 const STALE_MS = 60 * 60 * 1000;
 
 export function readChecks(raw: RawChecks, i: { ownAppIds: number[]; reviewerAppId: number; now: Date }): HeadChecks {
-  const wfBySuite = new Map(raw.workflowRuns.map((w) => [w.suiteId, w]));
-  const thinSuites = new Set(raw.workflowRuns.filter((w) => w.name === THIN_WORKFLOW_NAME).map((w) => w.suiteId));
-  const thinPrSuites = new Set(raw.workflowRuns.filter((w) => w.name === THIN_WORKFLOW_NAME && w.event === "pull_request").map((w) => w.suiteId));
+  // Suite ID 0 means that GitHub gave none, so it matches nothing.
+  const known = raw.workflowRuns.filter((w) => w.suiteId !== 0);
+  const wfBySuite = new Map(known.map((w) => [w.suiteId, w]));
+  const thinSuites = new Set(known.filter((w) => w.name === THIN_WORKFLOW_NAME).map((w) => w.suiteId));
+  const thinPrSuites = new Set(known.filter((w) => w.name === THIN_WORKFLOW_NAME && w.event === "pull_request").map((w) => w.suiteId));
   const reviewName = AGENTS.reviewer.checkName;
 
   const reviewRun = raw.checkRuns.find((c) => c.appId === i.reviewerAppId && c.name === reviewName);
