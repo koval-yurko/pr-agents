@@ -1,6 +1,6 @@
 # Steward MVP: design
 
-Dec 14, 2026 · Status: draft, waits for the approval of the owner
+Dec 14, 2026 · Status: approved by the owner on 14 Dec 2026
 
 Sources: [PRD](../../PRD-opencode-pr-agents.md), [system design](../../system-design.md), [epics](../../epics.md), [Reviewer MVP design](2026-12-14-reviewer-mvp-design.md). Where this document differs from them, this document is newer. The section "Changes to other documents" lists the differences.
 
@@ -323,9 +323,9 @@ The first task of the plan changes these documents:
 - **Epics:** the branch update modes and automatic runs on drafts move to Steward complete.
 - **README:** the Steward section, the key `steward.mode`, the new triggers, the labels, and the proven facts.
 
-## My calls for the owner to check
+## Calls that the owner approved
 
-The owner did not decide these points. They are proposals. The most important ones are first:
+The design proposed these points, and the owner approved all of them on 14 Dec 2026:
 1. `steward.mode` is `auto` by default.
 2. 1 status comment that is edited, and 1 new comment for each push. The PRD asks for a comment before and after each piece of work.
 3. Without Supabase, the Steward does not push.
