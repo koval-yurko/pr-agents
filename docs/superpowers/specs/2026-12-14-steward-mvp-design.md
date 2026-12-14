@@ -256,7 +256,7 @@ Only the PR title and description, the code, the logs, the checks, the Reviewer 
 
 | Signal | How the code finds it |
 | --- | --- |
-| A person reverted the commit | A new commit of a person contains the line of `git revert` with the SHA of the Steward commit |
+| A person reverted the commit | A commit of a person in the PR contains the line of `git revert` with the SHA of the Steward commit |
 | The same check still fails | The check of a pushed fix fails on a later commit, before a person pushed |
 | A person rewrote the lines within 24 hours | A push of a person removes a line that the Steward commit added in the same file |
 
@@ -272,7 +272,7 @@ New Supabase tables. Only trusted jobs write, with the same access rules as `run
 | `steward_attempts` | each problem in a run | repo, PR, run, problem key, kind, result, commit, explanation, time |
 | `steward_signals` | each signal | repo, PR, commit, kind, time. The same signal is saved 1 time |
 
-The status comment has a hidden marker, so the Steward finds it again. The marker has no counts, because without Supabase there is no push.
+The status comment has no hidden marker. `steward_watches` keeps its ID, and without Supabase the Steward does nothing. The owner approved this change with the plan on 15 Dec 2026.
 
 ## Security
 
