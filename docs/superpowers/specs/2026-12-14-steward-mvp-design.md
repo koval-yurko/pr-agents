@@ -315,7 +315,7 @@ The Reviewer prompts do not change, so the 10 planted cases do not run again.
 
 The first task of the plan changes these documents:
 - **PRD:** the loop guard (attempts for each problem, not for each SHA; 5 pushes in a row), nits, the single status comment, the documented opt-out marker, and the thread replies.
-- **System design:** `collect` also for the Steward, the new events in the event table, the tables, and no counts in the marker.
+- **System design:** `collect` also for the Steward, the new events in the event table, the tables, and no marker for the Steward.
 - **Epics:** the branch update modes and automatic runs on drafts move to Steward complete.
 - **README:** the Steward section, the key `steward.mode`, the new triggers, the labels, and the proven facts.
 

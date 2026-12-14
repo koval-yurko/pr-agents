@@ -173,22 +173,23 @@ sequenceDiagram
 
 ```mermaid
 sequenceDiagram
-  participant R as route
   participant P as prepare
+  participant C as collect
   participant A as agent (OpenCode with shell)
   participant PB as publish
-  R->>R: watching? stopped? loop guards, push budget
-  R->>P: work items: failing checks, conflicts, Important findings
-  P->>A: CI logs, findings, CLAUDE.md and AGENTS.md (base branch)
-  A->>A: per item: diagnose, edit, run tests, one local commit
-  A-->>PB: commits.bundle + actions.json (replies, progress, re-run requests)
-  PB->>PB: validate: head branch only, fast-forward only, no workflow files unless opted in, size, commit count
-  PB->>PB: push as pr-agents-steward, then post the undo command with each commit SHA (progress comments)
+  P->>P: run rules, then save a start, a stop or a person's push
+  P->>C: wake up for this PR (the runs of 1 PR wait in a queue)
+  C->>C: read the current PR and the counts from Supabase, list the problems, apply the loop guards
+  C->>A: plan, CI logs, findings, CLAUDE.md and AGENTS.md (default branch)
+  A->>A: for each problem: diagnose, edit, run tests, one local commit
+  A-->>PB: commits.bundle + 1 answer for each problem
+  PB->>PB: validate the bundle, then read the live state, the stop and the limits again
+  PB->>PB: push without force as pr-agents-steward, then post the undo command with each commit SHA
 ```
 
 - **Shell is allowed** in the `agent` job, because Steward must run tests and lockfile tools (Steward: failing check, lockfiles and generated files). The job has no GitHub token, so a hostile test can only reach the capped model key and the PR code.
 - **Merge conflicts:** `agent` merges the base branch locally; the merge commit travels in the bundle.
-- **Re-runs of flaky checks** are an action in `actions.json`; `publish` calls the Actions API with the Steward token.
+- **Re-runs of flaky checks:** the agent answers `flaky`; `publish` calls the Actions API with the Steward token.
 - **Loop guards** live in `collect` and `publish`, with counts read from Supabase (the tables `steward_watches`, `steward_attempts` and `steward_signals`), not from the model and not from a comment. Without an answer of Supabase there is no push.
 - **Tokens.** Only `publish` makes a token with `contents: write` and `actions: write`. `prepare` makes a second token with `contents: write` only for a `push` event, because `repository_dispatch` needs it.
 - **Concurrency:** queue, not cancel, so a push is never half-published.
