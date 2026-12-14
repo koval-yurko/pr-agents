@@ -2,6 +2,7 @@ import { Octokit } from "@octokit/rest";
 import { PERMISSIONS, type Permission, type RunContext } from "./artifacts.ts";
 import type { CheckWrite } from "./publish-validate.ts";
 import type { PrFacts } from "./route.ts";
+import { DISPATCH_EVENT } from "./steward.ts";
 import { decodeState } from "./state.ts";
 import { AGENTS, type AgentName } from "./types.ts";
 
@@ -13,6 +14,35 @@ const STATE_COMMITS = 20;
 /** Newest commits plus the commits that force pushes removed. */
 const STATE_COMMITS_MAX = 50;
 const ANNOTATIONS_MAX = 50;
+const MERGEABLE_ASKS = 12;
+const MERGEABLE_WAIT_MS = 5_000;
+
+/** What the list and the get of the API both give. */
+interface PullFields {
+  number: number; state: string; draft?: boolean; title: string; body: string | null; created_at: string;
+  user: { login: string; type: string } | null; labels: { name: string }[];
+  head: { sha: string; ref: string; repo: { full_name: string } | null }; base: { sha: string; ref: string };
+}
+
+function toPrData(data: PullFields, fullName: string, merged: boolean): PrData {
+  return {
+    number: data.number,
+    state: data.state as PrData["state"],
+    isDraft: data.draft ?? false,
+    // The head repo is null when the fork was deleted.
+    isFork: data.head.repo?.full_name !== fullName,
+    title: data.title,
+    body: data.body ?? "",
+    author: { login: data.user!.login, isBot: data.user!.type === "Bot" },
+    headSha: data.head.sha,
+    headRef: data.head.ref,
+    baseSha: data.base.sha,
+    baseRef: data.base.ref,
+    merged,
+    createdAt: data.created_at,
+    labels: data.labels.map((l) => l.name),
+  };
+}
 
 export interface Thread {
   threadId: string; commentId: number; path: string; line: number; isResolved: boolean; body: string;
@@ -49,7 +79,7 @@ interface GqlThread {
     reactions: { nodes: { id: string; content: string; user: GqlActor | null }[] } }[] };
 }
 
-export function openGitHub(token: string, fullName: string, appId: number, fetch = globalThis.fetch, resolveToken?: string, appSlug = "") {
+export function openGitHub(token: string, fullName: string, appId: number, fetch = globalThis.fetch, secondToken?: string, appSlug = "") {
   const api = new Octokit({ auth: token, request: { fetch } });
   const [owner, repo] = fullName.split("/") as [string, string];
   const orNull = async <T>(call: Promise<T>): Promise<T | null> => {
@@ -76,23 +106,46 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
 
     async pr(number: number): Promise<PrData> {
       const { data } = await api.rest.pulls.get({ owner, repo, pull_number: number });
-      return {
-        number: data.number,
-        state: data.state,
-        isDraft: data.draft ?? false,
-        // The head repo is null when the fork was deleted.
-        isFork: data.head.repo?.full_name !== fullName,
-        title: data.title,
-        body: data.body ?? "",
-        author: { login: data.user.login, isBot: data.user.type === "Bot" },
-        headSha: data.head.sha,
-        headRef: data.head.ref,
-        baseSha: data.base.sha,
-        baseRef: data.base.ref,
-        merged: data.merged,
-        createdAt: data.created_at,
-        labels: data.labels.map((l) => l.name),
-      };
+      return toPrData(data, fullName, data.merged);
+    },
+
+    /** Same repo, base or head is the branch, newest update first. shortcut: reads the newest 100 open PRs, upgrade for a repo with more. */
+    async openPrs(branch: string): Promise<PrData[]> {
+      const { data } = await api.rest.pulls.list({ owner, repo, state: "open", sort: "updated", direction: "desc", per_page: 100 });
+      return data
+        .filter((p) => p.base.ref === branch || (p.head.ref === branch && p.head.repo?.full_name === fullName))
+        .map((p) => toPrData(p, fullName, false));
+    },
+
+    /** The REST field. null: GitHub did not calculate it yet. */
+    async mergeable(pr: number): Promise<boolean | null> {
+      const { data } = await api.rest.pulls.get({ owner, repo, pull_number: pr });
+      return data.mergeable;
+    },
+
+    /** Asks 12 times, 5 s apart. */
+    async waitMergeable(pr: number, wait: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))): Promise<boolean | null> {
+      for (let i = 0; ; i++) {
+        const state = await this.mergeable(pr);
+        if (state !== null || i === MERGEABLE_ASKS - 1) return state;
+        await wait(MERGEABLE_WAIT_MS);
+      }
+    },
+
+    async addLabel(pr: number, label: string): Promise<void> {
+      await api.rest.issues.addLabels({ owner, repo, issue_number: pr, labels: [label] });
+    },
+
+    async removeLabel(pr: number, label: string): Promise<void> {
+      await orNull(api.rest.issues.removeLabel({ owner, repo, issue_number: pr, name: label }));
+    },
+
+    /** Uses the second token: an event from the App token would start no workflow. */
+    async dispatch(payload: { pr: number; push: { before: string; after: string } | null }): Promise<void> {
+      if (!secondToken) throw new Error("dispatch needs the second token, and none was given");
+      await new Octokit({ auth: secondToken, request: { fetch } }).rest.repos.createDispatchEvent({
+        owner, repo, event_type: DISPATCH_EVENT, client_payload: payload,
+      });
     },
 
     async prForSha(sha: string): Promise<number | null> {
@@ -189,8 +242,8 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
 
     /** Uses the second token: the App token may not resolve threads. */
     async resolveThread(threadId: string): Promise<void> {
-      if (!resolveToken) throw new Error("resolveThread needs the second token, and none was given");
-      await new Octokit({ auth: resolveToken, request: { fetch } }).graphql(
+      if (!secondToken) throw new Error("resolveThread needs the second token, and none was given");
+      await new Octokit({ auth: secondToken, request: { fetch } }).graphql(
         "mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { id } } }", { id: threadId });
     },
 

@@ -16,7 +16,7 @@ const table: [string, string, object, (string | null)[]][] = [
   ["opened", "pull_request", { action: "opened", pull_request: pr }, ["pr_opened", "pr_opened", "pr_opened"]],
   ["reopened", "pull_request", { action: "reopened", pull_request: pr }, ["pr_opened", "pr_opened", "pr_opened"]],
   ["ready", "pull_request", { action: "ready_for_review", pull_request: pr }, ["pr_opened", "pr_opened", "pr_opened"]],
-  ["push by our bot", "pull_request", { action: "synchronize", pull_request: pr, sender: bot }, ["pr_pushed", "pr_pushed", "pr_pushed"]],
+  ["push by our bot", "pull_request", { action: "synchronize", pull_request: pr, sender: bot }, ["pr_pushed", null, "pr_pushed"]],
   ["edited", "pull_request", { action: "edited", pull_request: pr }, [null, null, "pr_edited"]],
   ["closed", "pull_request", { action: "closed", pull_request: pr }, ["pr_closed", "pr_closed", null]],
   ["labeled", "pull_request", { action: "labeled", pull_request: pr }, [null, null, null]],
@@ -36,6 +36,29 @@ const table: [string, string, object, (string | null)[]][] = [
 for (const [name, event, payload, expected] of table) {
   test(`classifies: ${name}`, () => assert.deepEqual(triggers(event, payload), expected));
 }
+
+test("label events count only for the watching label and only from a person", () => {
+  const label = (action: string, name: string, sender: object) => ({ action, pull_request: pr, label: { name }, sender });
+  const steward = (p: object) => classify("pull_request", p, "steward", OWN);
+  assert.equal(steward(label("labeled", "pr-agents-steward-watching", human))?.trigger, "label_added");
+  assert.equal(steward(label("unlabeled", "pr-agents-steward-watching", human))?.trigger, "label_removed");
+  assert.equal(steward(label("labeled", "bug", human)), null);
+  assert.equal(steward(label("labeled", "pr-agents-steward-watching", bot)), null);
+  assert.deepEqual(triggers("pull_request", label("labeled", "pr-agents-steward-watching", human)), [null, "label_added", null]);
+});
+
+test("a push by a bot does not wake the Steward, but it still wakes the Reviewer", () => {
+  assert.deepEqual(triggers("pull_request", { action: "synchronize", pull_request: pr, sender: bot }), ["pr_pushed", null, "pr_pushed"]);
+  assert.deepEqual(triggers("pull_request", { action: "synchronize", pull_request: pr, sender: human }), ["pr_pushed", "pr_pushed", "pr_pushed"]);
+});
+
+test("the dispatch event gives a conflict run for the PR of the payload, to the Steward only", () => {
+  const p = { action: "pr-agents-steward", client_payload: { pr: 9, push: null }, sender: human };
+  assert.deepEqual(triggers("repository_dispatch", p), [null, "conflict", null]);
+  assert.equal(classify("repository_dispatch", p, "steward", OWN)?.pr, 9);
+  assert.equal(classify("repository_dispatch", { ...p, action: "other" }, "steward", OWN), null);
+  assert.equal(classify("repository_dispatch", { ...p, client_payload: { pr: "9" } }, "steward", OWN), null);
+});
 
 test("a CI event has the SHA and no PR number", () => {
   const c = classify("status", { state: "error", sha: "abc" }, "steward", OWN);

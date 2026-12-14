@@ -1,6 +1,7 @@
 import type { Permission, Trigger } from "./artifacts.ts";
 import type { Config } from "./config.ts";
 import { type Command, parseComment } from "./commands.ts";
+import { DISPATCH_EVENT, WATCH_LABEL } from "./steward.ts";
 import { AGENTS, type AgentName, THIN_WORKFLOW_NAME } from "./types.ts";
 
 export interface Classified {
@@ -27,6 +28,12 @@ export function classify(eventName: string, payload: any, agent: AgentName, ownA
     ({ trigger, command: null, commentText: "", pr, sha });
   switch (eventName) {
     case "pull_request": {
+      if (payload.action === "labeled" || payload.action === "unlabeled") {
+        const watching = payload.label?.name === WATCH_LABEL && payload.sender.type !== "Bot";
+        return agent === "steward" && watching ? event(payload.action === "labeled" ? "label_added" : "label_removed", payload.pull_request.number) : null;
+      }
+      // Our own push is not a person's push. The checks of the new commit wake the Steward.
+      if (agent === "steward" && payload.action === "synchronize" && payload.sender.type === "Bot") return null;
       const hit = Object.hasOwn(PULL_REQUEST, payload.action) ? PULL_REQUEST[payload.action]! : null;
       return hit?.[1].includes(agent) ? event(hit[0], payload.pull_request.number) : null;
     }
@@ -44,6 +51,10 @@ export function classify(eventName: string, payload: any, agent: AgentName, ownA
         return agent === "reviewer" ? { ...event("suggest", pr), commentText: command.text } : null;
       }
       return command.agent === agent ? { ...event("command", pr), command, commentText: command.name } : null;
+    }
+    case "repository_dispatch": {
+      const pr = payload.client_payload?.pr;
+      return agent === "steward" && payload.action === DISPATCH_EVENT && Number.isInteger(pr) && pr > 0 ? event("conflict", pr) : null;
     }
     case "workflow_run":
       if (agent !== "steward" || payload.workflow_run.name === THIN_WORKFLOW_NAME) return null;
@@ -88,9 +99,9 @@ export type Decision =
   | { run: true; group: string; cancel: boolean }
   | { run: false; reason: string; notice: Notice };
 
-const canWrite = (p: Permission) => p === "admin" || p === "write";
+export const canWrite = (p: Permission) => p === "admin" || p === "write";
 
-function optedOut(agent: AgentName, body: string): boolean {
+export function optedOut(agent: AgentName, body: string): boolean {
   if (agent === "steward" && /<!--\s*pr-agents-steward-disable\s*-->/i.test(body)) return true;
   return [...body.matchAll(/<!--\s*pr-agents-disable:([^>]*)-->/gi)]
     .some((m) => m[1]!.toLowerCase().split(/[|,\s]+/).includes(agent));

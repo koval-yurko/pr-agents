@@ -8,6 +8,8 @@ import { reviewerHandlers } from "../../reviewer/src/handler.ts";
 import type { AgentName } from "./types.ts";
 
 export interface Handler {
+  /** The collect step decides if there is work. It checks the budget and starts the row in `runs`. */
+  plans?: true;
   /** The stage whose model the run records in the outcome store. */
   stage: Stage;
   /** Runs in the trusted job, before the agent. Its output goes to `context.input`. */

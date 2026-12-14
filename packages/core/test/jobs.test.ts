@@ -125,17 +125,6 @@ test("the budget notice of Approvals does not open the merge gate", async () => 
   assert.equal((r.log[0]![2] as any).conclusion, "action_required");
 });
 
-test("Steward has no check, so it comments about the budget only when a PR opens", async () => {
-  const full = { monthCost: async () => 40 };
-  const handlers = { "steward:pr_opened": noop, "steward:pr_pushed": noop };
-  const opened = setup({ ...pushEvent, agent: "steward", handlers, payload: { ...pushEvent.payload, action: "opened" } }, {}, full);
-  await prepare(opened.input);
-  assert.deepEqual(opened.r.names(), ["comment"]);
-  const pushed = setup({ ...pushEvent, agent: "steward", handlers }, {}, full);
-  await prepare(pushed.input);
-  assert.deepEqual(pushed.r.names(), []);
-});
-
 test("a config error stops prepare", async () => {
   const { input } = setup({}, { defaultBranchFile: async () => "capUsd: 1" });
   await assert.rejects(prepare(input), ConfigError);

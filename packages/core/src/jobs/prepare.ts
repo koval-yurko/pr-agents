@@ -6,6 +6,8 @@ import { loadConfig } from "../config.ts";
 import { type GitHub, openGitHub } from "../github.ts";
 import { agentTitle, handlers as allHandlers, handlerKey, type Handler } from "../handlers.ts";
 import { classify, decide } from "../route.ts";
+import { applySteward, checkConflicts, type StewardPrepareGitHub } from "../steward-prepare.ts";
+import { decideSteward } from "../steward-route.ts";
 import { openStore, type Store } from "../store.ts";
 import { AGENTS, type AgentName } from "../types.ts";
 
@@ -18,8 +20,9 @@ export interface PrepareInput {
   agentVersion: string;
   configVariable: string | null;
   contextDir: string;
-  gh: Pick<GitHub, "pr" | "prForSha" | "permission" | "defaultBranchFile" | "readState" | "react" | "comment" | "checkRun">;
-  store: Pick<Store, "monthCost" | "startRun">;
+  gh: Pick<GitHub, "pr" | "prForSha" | "permission" | "defaultBranchFile" | "readState" | "react" | "comment" | "checkRun"> & Partial<StewardPrepareGitHub>;
+  /** `watch` and `saveWatch` are needed for the Steward only. */
+  store: Pick<Store, "monthCost" | "startRun"> & Partial<Pick<Store, "watch" | "saveWatch">>;
   handlers?: Record<string, Handler>;
 }
 
@@ -31,46 +34,82 @@ export async function prepare(input: PrepareInput): Promise<Record<string, strin
     return { run: "false" };
   };
 
+  const readConfig = async () => {
+    const { config, warnings } = loadConfig(await gh.defaultBranchFile(".pr-agents/config.yml"), input.configVariable);
+    for (const warning of warnings) console.warn(`::warning::${warning}`);
+    return config;
+  };
+  const steward = { gh: gh as StewardPrepareGitHub, store: store as Pick<Store, "watch" | "saveWatch"> };
+
+  // A push has no PR number: the conflict check finds the PRs itself.
+  if (input.eventName === "push") {
+    if (agent === "steward") await checkConflicts({ payload, repo: input.repo, mode: (await readConfig()).steward.mode, ...steward });
+    return skip("a push needs no run of its own");
+  }
+
   const event = classify(input.eventName, payload, agent, input.ownAppIds);
   if (!event) return skip("the event is not for this agent");
   const { trigger, command } = event;
   const byComment = trigger === "command" || trigger === "suggest";
   const handler = handlers[handlerKey({ agent, trigger, command })];
-  if (!handler && !byComment) return skip(`there is no handler for ${trigger} yet`);
+  // The Steward also handles events that end a watch. They need no handler.
+  const stewardPath = agent === "steward" && command?.name !== "ping";
+  const ends = trigger === "pr_closed" || trigger === "label_removed" || command?.name === "stop";
+  if (!handler && !byComment && !(stewardPath && ends)) return skip(`there is no handler for ${trigger} yet`);
 
   const number = event.pr ?? (await gh.prForSha(event.sha!));
   if (number === null) return skip("no open PR has this commit as its head");
   const pr = await gh.pr(number);
-  const { config, warnings } = loadConfig(await gh.defaultBranchFile(".pr-agents/config.yml"), input.configVariable);
-  for (const warning of warnings) console.warn(`::warning::${warning}`);
+  const config = await readConfig();
 
   const actor: string = payload.sender.login;
   const actorPermission = await gh.permission(actor);
-  const decision = decide({
-    agent, trigger, command, pr, actorPermission,
-    authorPermission: byComment ? "none" : await gh.permission(pr.author.login),
-    monthCost: await store.monthCost(input.repo),
-    monthlyCapUsd: config.monthlyCapUsd,
-    reviewerMode: config.reviewer.mode,
-  });
-  if (!decision.run) {
-    const text = `${agentTitle(agent)} did not run: ${decision.reason}.`;
-    const { checkName } = AGENTS[agent];
-    if (decision.notice === "reply" || (decision.notice === "budget" && byComment)) await gh.comment(pr.number, text);
-    else if (decision.notice === "budget" && checkName) {
-      // The Approvals check is the merge gate, and GitHub accepts "neutral" as passed.
-      const conclusion = agent === "approvals" ? "action_required" : "neutral";
-      await gh.checkRun(pr.headSha, { name: checkName, title: "Skipped for budget", summary: text, text: "", conclusion });
-    } else if (decision.notice === "budget" && trigger === "pr_opened") {
-      // Steward has no check. 1 comment for each PR is enough.
-      await gh.comment(pr.number, text);
+  const authorPermission = byComment ? "none" : await gh.permission(pr.author.login);
+  let decision: { group: string; cancel: boolean };
+  // A push by a person: the event of the PR, or the payload of the conflict dispatch.
+  const push: { before: string; after: string } | null = stewardPath
+    ? (trigger === "pr_pushed" ? { before: payload.before, after: payload.after } : payload.client_payload?.push ?? null)
+    : null;
+  if (stewardPath) {
+    const watch = await steward.store.watch(input.repo, pr.number);
+    const d = decideSteward({
+      event: { trigger, arg: command?.arg ?? null, isFix: command?.name === "fix", isStop: command?.name === "stop", pushSha: push?.after ?? null },
+      pr, watch: watch ?? "none", mode: config.steward.mode, actorPermission, authorPermission,
+    });
+    if (d.act === "run" && !handler) {
+      if (byComment) await gh.comment(pr.number, `\`@pr-agents ${command!.name}\` is not available yet.`);
+      return skip("the Steward has no handler for this event yet");
     }
-    return skip(decision.reason);
+    if (!(await applySteward(d, { repo: input.repo, pr, watch, pushSha: push?.after ?? null, ...steward, now: new Date() }))) {
+      return skip(d.act === "skip" ? d.reason : `the Steward did ${d.act === "run" ? "not start" : d.act}`);
+    }
+    decision = { group: `agent-steward-pr-${pr.number}`, cancel: false };
+  } else {
+    const d = decide({
+      agent, trigger, command, pr, actorPermission, authorPermission,
+      monthCost: await store.monthCost(input.repo),
+      monthlyCapUsd: config.monthlyCapUsd,
+      reviewerMode: config.reviewer.mode,
+    });
+    if (!d.run) {
+      const text = `${agentTitle(agent)} did not run: ${d.reason}.`;
+      const { checkName } = AGENTS[agent];
+      if (d.notice === "reply" || (d.notice === "budget" && byComment)) await gh.comment(pr.number, text);
+      else if (d.notice === "budget" && checkName) {
+        // The Approvals check is the merge gate, and GitHub accepts "neutral" as passed.
+        const conclusion = agent === "approvals" ? "action_required" : "neutral";
+        await gh.checkRun(pr.headSha, { name: checkName, title: "Skipped for budget", summary: text, text: "", conclusion });
+      }
+      return skip(d.reason);
+    }
+    if (!handler) {
+      await gh.comment(pr.number, `\`@pr-agents ${command!.name}\` is not available yet.`);
+      return skip("the command has no handler yet");
+    }
+    decision = d;
   }
-  if (!handler) {
-    await gh.comment(pr.number, `\`@pr-agents ${command!.name}\` is not available yet.`);
-    return skip("the command has no handler yet");
-  }
+  // Both paths returned already when there is no handler.
+  const run = handler!;
 
   const runId = randomUUID();
   const traceId = await createTraceId(runId);
@@ -84,15 +123,17 @@ export async function prepare(input: PrepareInput): Promise<Record<string, strin
     },
     actor: { login: actor, permission: actorPermission },
     config, agentVersion: input.agentVersion, traceId,
-    state: isInfo || handler.collect ? null : await gh.readState(agent, pr.number),
+    state: isInfo || run.collect ? null : await gh.readState(agent, pr.number),
+    ...(push ? { push } : {}),
   });
   if (byComment) await gh.react(payload.comment.id);
-  await store.startRun({
+  // A handler that plans gets its row from collect, after the budget check.
+  if (!run.plans) await store.startRun({
     id: runId, repo: input.repo, pr: pr.number, agent, trigger, head_sha: pr.headSha, agent_version: input.agentVersion,
-    model: config.models[handler.stage].model, level: null, review_md_hash: null, cap_usd: config.capsUsd[agent], trace_id: traceId,
+    model: config.models[run.stage].model, level: null, review_md_hash: null, cap_usd: config.capsUsd[agent], trace_id: traceId,
   });
   return {
-    run: "true", collect: String(handler.collect !== undefined), run_id: runId, concurrency_group: decision.group, cancel: String(decision.cancel),
+    run: "true", collect: String(run.collect !== undefined), run_id: runId, concurrency_group: decision.group, cancel: String(decision.cancel),
     pr: String(pr.number), head_sha: pr.headSha,
   };
 }
@@ -109,7 +150,7 @@ if (import.meta.main) {
     agentVersion: env.AGENT_VERSION!,
     configVariable: env.CONFIG || null,
     contextDir: env.CONTEXT_DIR!,
-    gh: openGitHub(env.GITHUB_APP_TOKEN!, repo, Number(env.APP_ID)),
+    gh: openGitHub(env.GITHUB_APP_TOKEN!, repo, Number(env.APP_ID), undefined, env.SECOND_TOKEN),
     store: openStore(env.SUPABASE_URL ?? "", env.SUPABASE_SERVICE_KEY ?? ""),
   }).catch((e: Error) => {
     appendFileSync(env.GITHUB_STEP_SUMMARY!, `**${env.AGENT} did not start.** ${e.message}\n`);

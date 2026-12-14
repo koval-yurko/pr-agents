@@ -220,3 +220,37 @@ test("changedPaths and defaultBranchPaths list files", async () => {
   assert.deepEqual(await gh.changedPaths(7), ["a.ts", "b/c.ts"]);
   assert.deepEqual(await gh.defaultBranchPaths(), ["a.ts", "b/c.ts"]);
 });
+
+test("openPrs lists the PRs of the branch, as base or as head of the same repo", async () => {
+  const p = (number: number, base: string, head: string, repo = "o/r") => pull({ number, base: { sha: "b", ref: base }, head: { sha: "h", ref: head, repo: { full_name: repo } } });
+  const { gh, calls } = fake({
+    "GET /repos/o/r/pulls?state=open&sort=updated&direction=desc&per_page=100": { body: [p(1, "main", "a"), p(2, "dev", "main"), p(3, "dev", "main", "eve/r"), p(4, "dev", "x")] },
+  });
+  assert.deepEqual((await gh.openPrs("main")).map((x) => x.number), [1, 2]);
+  assert.equal(calls.length, 1);
+});
+
+test("mergeable gives the field, and waitMergeable asks again until it is known", async () => {
+  const answers = [null, null, false];
+  const { gh } = fake({ "GET /repos/o/r/pulls/7": () => ({ body: { mergeable: answers.shift() } }) });
+  const waits: number[] = [];
+  assert.equal(await gh.waitMergeable(7, async (ms) => void waits.push(ms)), false);
+  assert.deepEqual(waits, [5000, 5000]);
+});
+
+test("labels: add, and remove with 404 as no error", async () => {
+  const { gh, calls } = fake({
+    "POST /repos/o/r/issues/7/labels": { body: [] },
+    "DELETE /repos/o/r/issues/7/labels/gone": { status: 404, body: { message: "Label does not exist" } },
+  });
+  await gh.addLabel(7, "x");
+  await gh.removeLabel(7, "gone");
+  assert.deepEqual(calls[0]!.body, { labels: ["x"] });
+});
+
+test("dispatch uses the second token", async () => {
+  const { gh, calls } = fake({ "POST /repos/o/r/dispatches": { body: {} } }, "second");
+  await gh.dispatch({ pr: 7, push: null });
+  assert.deepEqual([calls[0]!.auth, calls[0]!.body], ["token second", { event_type: "pr-agents-steward", client_payload: { pr: 7, push: null } }]);
+  await assert.rejects(fake({}).gh.dispatch({ pr: 7, push: null }), /second token/);
+});
