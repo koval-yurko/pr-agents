@@ -65,10 +65,15 @@ test("manual mode needs a watching row", () => {
 });
 
 test("the same push counts 1 time", () => {
-  assert.deepEqual(decide(ev("pr_pushed", { pushSha: "a" }), { watch: row() }), run("none"));
-  assert.deepEqual(decide(ev("pr_pushed", { pushSha: "b" }), { watch: row() }), run("person_push"));
-  assert.deepEqual(decide(ev("conflict", { pushSha: "b" }), { watch: row() }), run("person_push"));
-  assert.deepEqual(decide(ev("pr_pushed", { pushSha: "b" })), run("start"));
+  const head = { pr: { headSha: "b" } };
+  assert.deepEqual(decide(ev("pr_pushed", { pushSha: "a" }), { watch: row(), ...head }), run("none"));
+  assert.deepEqual(decide(ev("pr_pushed", { pushSha: "b" }), { watch: row(), ...head }), run("person_push"));
+  assert.deepEqual(decide(ev("conflict", { pushSha: "b" }), { watch: row(), ...head }), run("person_push"));
+  assert.deepEqual(decide(ev("pr_pushed", { pushSha: "b" }), head), run("start"));
+});
+
+test("a late event of an older push does not count as a new push", () => {
+  assert.deepEqual(decide(ev("pr_pushed", { pushSha: "old" }), { watch: row(), pr: { headSha: "newer" } }), run("none"));
 });
 
 test("fix with a text starts nothing and gets a reply", () => {

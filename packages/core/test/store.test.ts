@@ -157,6 +157,26 @@ test("saveWatch sends only the given fields, and the attempts and signals use th
   ]);
 });
 
+test("saveWatch with the condition inserts a missing row and changes a row only where it is not stopped", async (t) => {
+  const seen: unknown[][] = [];
+  const url = await fakeSupabase(t, (req, body, res) => {
+    const to = new URL(req.url!, "http://x");
+    seen.push([req.method, to.pathname, to.search, /resolution=([a-z-]+)/.exec(String(req.headers.prefer))?.[1], JSON.parse(body)]);
+    res.writeHead(req.method === "POST" ? 201 : 204).end();
+  });
+  assert.equal(await openStore(url, "key").saveWatch("o/r", 7, { status: "closed" }, true), true);
+  assert.deepEqual(seen, [
+    ["POST", "/rest/v1/steward_watches", "?on_conflict=repo%2Cpr&columns=%22repo%22%2C%22pr%22%2C%22status%22", "ignore-duplicates", [{ repo: "o/r", pr: 7, status: "closed" }]],
+    ["PATCH", "/rest/v1/steward_watches", "?repo=eq.o%2Fr&pr=eq.7&status=neq.stopped", undefined, { status: "closed" }],
+  ]);
+});
+
+test("a failed conditional save gives false and never throws", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const url = await fakeSupabase(t, (_req, _body, res) => json(res, 500, { message: "down" }));
+  assert.equal(await openStore(url, "key").saveWatch("o/r", 7, { status: "closed" }, true), false);
+});
+
 test("history reads both tables", async (t) => {
   const url = await fakeSupabase(t, (req, _body, res) => json(res, 200, req.url!.includes("steward_attempts") ? [attempt] : [signal]));
   assert.deepEqual(await openStore(url, "key").history("o/r", 7), { attempts: [attempt], signals: [signal] });

@@ -85,8 +85,8 @@ export interface Store {
   prCost(repo: string, pr: number, exceptRun: string): Promise<number | null>;
   /** "none": Supabase answered and has no row. null: Supabase did not answer. */
   watch(repo: string, pr: number): Promise<Watch | "none" | null>;
-  /** Creates the row, or changes only the given fields. */
-  saveWatch(repo: string, pr: number, change: Partial<Watch>): Promise<boolean>;
+  /** Creates the row, or changes only the given fields. With `unlessStopped`, a row with the status `stopped` stays as it is. */
+  saveWatch(repo: string, pr: number, change: Partial<Watch>, unlessStopped?: true): Promise<boolean>;
   history(repo: string, pr: number): Promise<{ attempts: AttemptRow[]; signals: SignalRow[] } | null>;
   /** Replaces the rows with the same run and key. */
   saveAttempts(rows: AttemptRow[]): Promise<boolean>;
@@ -142,7 +142,15 @@ export function openStore(url: string, key: string, timeoutMs = 5_000): Store {
       return rows && (rows[0] ?? "none");
     },
     // A merge upsert writes only the given columns, so the other fields of an existing row stay.
-    saveWatch: (repo, pr, change) => save("steward_watches", [{ repo, pr, ...change }], "repo,pr"),
+    async saveWatch(repo, pr, change, unlessStopped) {
+      if (!unlessStopped) return save("steward_watches", [{ repo, pr, ...change }], "repo,pr");
+      // The database decides, so a stop that another job saved a moment ago cannot be overwritten.
+      const inserted = await save("steward_watches", [{ repo, pr, ...change }], "repo,pr", true);
+      return inserted && await call("watch update", async (db) => {
+        const { error } = await db.from("steward_watches").update(storable(change)).eq("repo", repo).eq("pr", pr).neq("status", "stopped");
+        return { data: true, error };
+      }) === true;
+    },
     async history(repo, pr) {
       const read = <T>(table: string) => call<T[]>(`${table} read`, (db) => db.from(table).select("*").eq("repo", repo).eq("pr", pr) as PromiseLike<{ data: T[]; error: unknown }>);
       const [attempts, signals] = await Promise.all([read<AttemptRow>("steward_attempts"), read<SignalRow>("steward_signals")]);

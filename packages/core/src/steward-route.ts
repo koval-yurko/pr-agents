@@ -52,5 +52,6 @@ export function decideSteward(i: {
   if ((pr.isDraft || pr.author.isBot || !canWrite(i.authorPermission)) && !row?.by_person) return skip("the PR is a draft, from a bot or from an author without write access");
   if (mode === "manual" && row?.status !== "watching") return skip("steward.mode is manual");
   if (!row || row.status === "closed") return { act: "run", change: "start" };
-  return { act: "run", change: event.pushSha && event.pushSha !== row.person_sha ? "person_push" : "none" };
+  // A late event of an older push has a commit that is no longer the head.
+  return { act: "run", change: event.pushSha && event.pushSha === pr.headSha && event.pushSha !== row.person_sha ? "person_push" : "none" };
 }

@@ -26,6 +26,10 @@ export interface PrepareInput {
   handlers?: Record<string, Handler>;
 }
 
+const isCommit = (v: unknown) => typeof v === "string" && /^[0-9a-f]{40}$/.test(v);
+/** The payload of a dispatch event comes from outside, so only 2 commit IDs pass. */
+const commitPair = (v: any): { before: string; after: string } | null => (isCommit(v?.before) && isCommit(v?.after) ? { before: v.before, after: v.after } : null);
+
 /** Trusted job: decides if the agent runs, and collects its input. Returns the job outputs. */
 export async function prepare(input: PrepareInput): Promise<Record<string, string>> {
   const { agent, payload, gh, store, handlers = allHandlers } = input;
@@ -60,7 +64,8 @@ export async function prepare(input: PrepareInput): Promise<Record<string, strin
   const number = event.pr ?? (await gh.prForSha(event.sha!));
   if (number === null) return skip("no open PR has this commit as its head");
   const pr = await gh.pr(number);
-  const config = await readConfig();
+  // A stop, a removed label and a close need no config, so a broken file cannot block them.
+  const config = stewardPath && ends ? null : await readConfig();
 
   const actor: string = payload.sender.login;
   const actorPermission = await gh.permission(actor);
@@ -68,13 +73,13 @@ export async function prepare(input: PrepareInput): Promise<Record<string, strin
   let decision: { group: string; cancel: boolean };
   // A push by a person: the event of the PR, or the payload of the conflict dispatch.
   const push: { before: string; after: string } | null = stewardPath
-    ? (trigger === "pr_pushed" ? { before: payload.before, after: payload.after } : payload.client_payload?.push ?? null)
+    ? (trigger === "pr_pushed" ? { before: payload.before, after: payload.after } : commitPair(payload.client_payload?.push))
     : null;
   if (stewardPath) {
     const watch = await steward.store.watch(input.repo, pr.number);
     const d = decideSteward({
       event: { trigger, arg: command?.arg ?? null, isFix: command?.name === "fix", isStop: command?.name === "stop", pushSha: push?.after ?? null },
-      pr, watch: watch ?? "none", mode: config.steward.mode, actorPermission, authorPermission,
+      pr, watch: watch ?? "none", mode: config?.steward.mode ?? "auto", actorPermission, authorPermission,
     });
     if (d.act === "run" && !handler) {
       if (byComment) await gh.comment(pr.number, `\`@pr-agents ${command!.name}\` is not available yet.`);
@@ -88,8 +93,8 @@ export async function prepare(input: PrepareInput): Promise<Record<string, strin
     const d = decide({
       agent, trigger, command, pr, actorPermission, authorPermission,
       monthCost: await store.monthCost(input.repo),
-      monthlyCapUsd: config.monthlyCapUsd,
-      reviewerMode: config.reviewer.mode,
+      monthlyCapUsd: config!.monthlyCapUsd,
+      reviewerMode: config!.reviewer.mode,
     });
     if (!d.run) {
       const text = `${agentTitle(agent)} did not run: ${d.reason}.`;
@@ -122,7 +127,7 @@ export async function prepare(input: PrepareInput): Promise<Record<string, strin
       baseSha: pr.baseSha, baseRef: pr.baseRef, isFork: pr.isFork, isDraft: pr.isDraft, createdAt: pr.createdAt,
     },
     actor: { login: actor, permission: actorPermission },
-    config, agentVersion: input.agentVersion, traceId,
+    config: config!, agentVersion: input.agentVersion, traceId,
     state: isInfo || run.collect ? null : await gh.readState(agent, pr.number),
     ...(push ? { push } : {}),
   });
@@ -130,7 +135,7 @@ export async function prepare(input: PrepareInput): Promise<Record<string, strin
   // A handler that plans gets its row from collect, after the budget check.
   if (!run.plans) await store.startRun({
     id: runId, repo: input.repo, pr: pr.number, agent, trigger, head_sha: pr.headSha, agent_version: input.agentVersion,
-    model: config.models[run.stage].model, level: null, review_md_hash: null, cap_usd: config.capsUsd[agent], trace_id: traceId,
+    model: config!.models[run.stage].model, level: null, review_md_hash: null, cap_usd: config!.capsUsd[agent], trace_id: traceId,
   });
   return {
     run: "true", collect: String(run.collect !== undefined), run_id: runId, concurrency_group: decision.group, cancel: String(decision.cancel),

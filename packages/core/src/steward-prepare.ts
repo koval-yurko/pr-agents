@@ -1,5 +1,5 @@
 import type { Config } from "./config.ts";
-import type { GitHub, PrData } from "./github.ts";
+import { type GitHub, MERGEABLE_ASKS, MERGEABLE_WAIT_MS, type PrData } from "./github.ts";
 import { type StewardDecision, decideSteward } from "./steward-route.ts";
 import { LIMITS, WATCH_LABEL, WORK_LABEL, type Watch } from "./steward.ts";
 import type { Store } from "./store.ts";
@@ -10,8 +10,7 @@ type WatchStore = Pick<Store, "watch" | "saveWatch">;
 const STOPPED = "Stopped. I push nothing more to this PR. To start me again, comment `@pr-agents fix`.";
 const STOP_NOT_SAVED = "Not saved: the store did not answer. The Steward does not push until it answers. Send `@pr-agents stop` again later.";
 const FIX_NOT_SAVED = "The store did not answer, so the Steward did not start. Try again later.";
-const MERGEABLE_ASKS = 12;
-const MERGEABLE_WAIT_MS = 5_000;
+const MERGE_STATE_DEADLINE_MS = 60_000;
 
 /** Applies the decision. Returns true when a run follows. */
 export async function applySteward(d: StewardDecision, i: {
@@ -33,7 +32,7 @@ export async function applySteward(d: StewardDecision, i: {
     }
     case "close":
       await removeLabels();
-      if (typeof i.watch === "object" && i.watch?.status === "watching") await store.saveWatch(repo, pr.number, { status: "closed" });
+      if (typeof i.watch === "object" && i.watch?.status === "watching") await store.saveWatch(repo, pr.number, { status: "closed" }, true);
       return false;
     case "run": {
       // Without an answer of the store, nothing runs: the loop guard needs the counts.
@@ -43,13 +42,18 @@ export async function applySteward(d: StewardDecision, i: {
       };
       if (i.watch === null) return failed();
       if (d.change === "none") return true;
-      if (d.change === "person_push") return (await store.saveWatch(repo, pr.number, { person_at: at, person_sha: i.pushSha })) || failed();
+      if (d.change === "person_push") return (await store.saveWatch(repo, pr.number, { person_at: at, person_sha: i.pushSha }, true)) || failed();
       await gh.addLabel(pr.number, WATCH_LABEL);
+      // shortcut: `fix` and a `stop` seconds later can be saved in the other order, upgrade with a sequence number in the row.
       const change: Partial<Watch> = d.change === "restart"
         ? { status: "watching", by_person: true, person_at: at, fix_at: at }
         // An old row keeps by_person and fix_at.
         : { status: "watching", person_at: at, person_sha: i.pushSha, ...(i.watch === "none" ? { by_person: false, fix_at: at } : {}) };
-      return (await store.saveWatch(repo, pr.number, change)) || failed();
+      // A restart wins over an old stop. The other starts must not overwrite a stop that was saved after our read.
+      const saved = d.change === "restart" ? store.saveWatch(repo, pr.number, change) : store.saveWatch(repo, pr.number, change, true);
+      if (await saved) return true;
+      await gh.removeLabel(pr.number, WATCH_LABEL);
+      return failed();
     }
   }
 }
@@ -58,42 +62,67 @@ export async function applySteward(d: StewardDecision, i: {
 export async function checkConflicts(i: {
   payload: any; repo: string; mode: Config["steward"]["mode"]; gh: StewardPrepareGitHub; store: WatchStore;
   wait?: (ms: number) => Promise<void>;
+  /** For tests. */
+  deadlineMs?: number;
 }): Promise<number[]> {
   const { payload, gh } = i;
   const wait = i.wait ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms)));
-  if (payload.deleted || !payload.ref?.startsWith("refs/heads/")) return [];
+  if (i.mode === "off" || payload.deleted || !payload.ref?.startsWith("refs/heads/")) return [];
   const branch = (payload.ref as string).slice("refs/heads/".length);
   const byPerson = payload.sender?.type !== "Bot";
+  const failed = (pr: number, e: unknown) => console.warn(`::warning::The conflict check of PR ${pr} failed: ${(e as Error).message}`);
 
   // Cheap questions first: a stopped PR, a fork or a draft must not wait for GitHub.
   const candidates: PrData[] = [];
   for (const pr of await gh.openPrs(branch)) {
-    const watch = await i.store.watch(i.repo, pr.number);
-    if (watch === null) continue;
-    const pushed = byPerson && pr.headRef === branch;
-    const d = decideSteward({
-      event: { trigger: "conflict", arg: null, isFix: false, isStop: false, pushSha: pushed ? payload.after : null },
-      pr, watch, mode: i.mode, actorPermission: "none", authorPermission: await gh.permission(pr.author.login),
-    });
-    if (d.act === "run") candidates.push(pr);
+    try {
+      const watch = await i.store.watch(i.repo, pr.number);
+      // The store does not answer, and the next calls would wait as long.
+      if (watch === null) break;
+      const pushed = byPerson && pr.headRef === branch;
+      const d = decideSteward({
+        event: { trigger: "conflict", arg: null, isFix: false, isStop: false, pushSha: pushed ? payload.after : null },
+        pr, watch, mode: i.mode, actorPermission: "none", authorPermission: await gh.permission(pr.author.login),
+      });
+      if (d.act === "run") candidates.push(pr);
+    } catch (e) {
+      failed(pr.number, e);
+    }
   }
 
-  // 1 wait loop for all PRs, so the total wait stays near 60 seconds.
+  // 1 deadline and 1 wait loop for all PRs, so the total wait stays near 60 seconds.
   const state = new Map<number, boolean | null>(candidates.map((p) => [p.number, null]));
+  const deadline = new Promise<"late">((r) => setTimeout(() => r("late"), i.deadlineMs ?? MERGE_STATE_DEADLINE_MS).unref());
+  const round = async (open: PrData[]) => {
+    await Promise.all(open.map(async (p) => {
+      try {
+        state.set(p.number, await gh.mergeable(p.number));
+      } catch (e) {
+        failed(p.number, e);
+        state.delete(p.number);
+      }
+    }));
+  };
   for (let ask = 0; ask < MERGEABLE_ASKS; ask++) {
     const open = candidates.filter((p) => state.get(p.number) === null);
     if (!open.length) break;
-    if (ask) await wait(MERGEABLE_WAIT_MS);
-    for (const p of open) state.set(p.number, await gh.mergeable(p.number));
+    if (ask && await Promise.race([wait(MERGEABLE_WAIT_MS), deadline]) === "late") break;
+    if (await Promise.race([round(open), deadline]) === "late") break;
   }
 
   const conflicting = candidates.filter((p) => state.get(p.number) === false);
   const chosen = conflicting.slice(0, LIMITS.conflictRuns);
   const later = conflicting.slice(LIMITS.conflictRuns).map((p) => p.number);
   if (later.length) console.log(`These PRs have a conflict and wait for the next push: ${later.join(", ")}`);
+  const started: number[] = [];
   for (const p of chosen) {
     const push = byPerson && p.headRef === branch ? { before: payload.before as string, after: payload.after as string } : null;
-    await gh.dispatch({ pr: p.number, push });
+    try {
+      await gh.dispatch({ pr: p.number, push });
+      started.push(p.number);
+    } catch (e) {
+      failed(p.number, e);
+    }
   }
-  return chosen.map((p) => p.number);
+  return started;
 }

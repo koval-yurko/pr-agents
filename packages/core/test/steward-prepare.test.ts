@@ -60,7 +60,7 @@ test("start adds the label before it saves the row", async () => {
   const f = fakes();
   assert.equal(await apply({ act: "run", change: "start" }, f, { pushSha: "s" }), true);
   assert.deepEqual(f.names(), ["addLabel", "saveWatch"]);
-  assert.deepEqual(f.log[1]!.slice(1), ["o/r", 7, { status: "watching", person_at: now.toISOString(), person_sha: "s", by_person: false, fix_at: now.toISOString() }]);
+  assert.deepEqual(f.log[1]!.slice(1), ["o/r", 7, { status: "watching", person_at: now.toISOString(), person_sha: "s", by_person: false, fix_at: now.toISOString() }, true]);
 });
 
 test("start of an old row keeps by_person and fix_at", async () => {
@@ -73,13 +73,13 @@ test("restart starts the counts again and marks the person", async () => {
   const f = fakes();
   assert.equal(await apply({ act: "run", change: "restart" }, f, { watch: row({ status: "stopped" }) }), true);
   assert.deepEqual(f.names(), ["addLabel", "saveWatch"]);
-  assert.deepEqual(f.log[1]![3], { status: "watching", by_person: true, person_at: now.toISOString(), fix_at: now.toISOString() });
+  assert.deepEqual(f.log[1]!.slice(3), [{ status: "watching", by_person: true, person_at: now.toISOString(), fix_at: now.toISOString() }]);
 });
 
 test("a person push saves only its time and commit; none saves nothing", async () => {
   const f = fakes();
   assert.equal(await apply({ act: "run", change: "person_push" }, f, { watch: row(), pushSha: "s" }), true);
-  assert.deepEqual(f.log, [["saveWatch", "o/r", 7, { person_at: now.toISOString(), person_sha: "s" }]]);
+  assert.deepEqual(f.log, [["saveWatch", "o/r", 7, { person_at: now.toISOString(), person_sha: "s" }, true]]);
   const g = fakes();
   assert.equal(await apply({ act: "run", change: "none" }, g, { watch: row() }), true);
   assert.deepEqual(g.log, []);
@@ -90,7 +90,7 @@ test("close keeps a stop", async () => {
   const watching = fakes();
   assert.equal(await apply({ act: "close" }, watching, { watch: row() }), false);
   assert.deepEqual(watching.names(), [...labels, "saveWatch"]);
-  assert.deepEqual(watching.log[2]!.slice(1), ["o/r", 7, { status: "closed" }]);
+  assert.deepEqual(watching.log[2]!.slice(1), ["o/r", 7, { status: "closed" }, true]);
   for (const watch of [row({ status: "stopped" }), "none", null] as const) {
     const f = fakes();
     await apply({ act: "close" }, f, { watch });
@@ -189,25 +189,122 @@ function setup(eventName: string, payload: object, f: ReturnType<typeof fakes>, 
   };
   return { input, started };
 }
+const B0 = "b".repeat(40), A1 = "a".repeat(40);
 const person = { login: "ann", type: "User" };
 
 test("prepare starts no run row for a handler that plans, and gives the context the push", async () => {
-  const f = fakes({ watch: row() });
-  const { input, started } = setup("pull_request", { action: "synchronize", sender: person, before: "b0", after: "a1", pull_request: { number: 7 } }, f);
+  const f = fakes({ watch: row(), prs: [prData({ headSha: A1 })] });
+  const { input, started } = setup("pull_request", { action: "synchronize", sender: person, before: B0, after: A1, pull_request: { number: 7 } }, f);
   const out = await prepare(input);
   assert.deepEqual([out.run, out.concurrency_group, out.cancel], ["true", "agent-steward-pr-7", "false"]);
   assert.deepEqual(started, []);
-  assert.deepEqual(readArtifact(input.contextDir, "context").push, { before: "b0", after: "a1" });
+  assert.deepEqual(readArtifact(input.contextDir, "context").push, { before: B0, after: A1 });
   assert.deepEqual(f.log.map((l) => l[0]), ["saveWatch"]);
 });
 
 test("prepare reads the push from a dispatch event", async () => {
-  const f = fakes({ watch: row({ person_sha: "a1" }) });
-  const payload = { action: "pr-agents-steward", sender: person, client_payload: { pr: 7, push: { before: "b0", after: "a1" } } };
+  const f = fakes({ watch: row({ person_sha: A1 }) });
+  const payload = { action: "pr-agents-steward", sender: person, client_payload: { pr: 7, push: { before: B0, after: A1 } } };
   const { input } = setup("repository_dispatch", payload, f);
   assert.equal((await prepare(input)).run, "true");
-  assert.deepEqual(readArtifact(input.contextDir, "context").push, { before: "b0", after: "a1" });
+  assert.deepEqual(readArtifact(input.contextDir, "context").push, { before: B0, after: A1 });
   assert.deepEqual(f.log, []);
+});
+
+test("a dispatch push that is not 2 commit IDs is dropped", async () => {
+  for (const push of [{ before: "b0", after: A1 }, { before: B0, after: "x".repeat(40) }, "x", { before: B0 }]) {
+    const f = fakes({ watch: row({ person_sha: A1 }) });
+    const { input } = setup("repository_dispatch", { action: "pr-agents-steward", sender: person, client_payload: { pr: 7, push } }, f);
+    assert.equal((await prepare(input)).run, "true");
+    assert.equal(readArtifact(input.contextDir, "context").push, undefined, JSON.stringify(push));
+    assert.deepEqual(f.log, []);
+  }
+});
+
+test("stop, a removed label and a close need no config", async () => {
+  const stop = { action: "created", sender: person, issue: { number: 7, pull_request: {} }, comment: { id: 5, node_id: "n", body: "@pr-agents stop", user: person } };
+  const cases: [string, object][] = [
+    ["issue_comment", stop],
+    ["pull_request", { action: "unlabeled", sender: person, label: { name: "pr-agents-steward-watching" }, pull_request: { number: 7 } }],
+    ["pull_request", { action: "closed", sender: person, pull_request: { number: 7 } }],
+  ];
+  for (const [name, payload] of cases) {
+    const f = fakes({ watch: row() });
+    const { input } = setup(name, payload, f, {});
+    input.gh = { ...input.gh, defaultBranchFile: async () => "capUsd: 1" } as any;
+    assert.deepEqual(await prepare(input), { run: "false" });
+    assert.ok(f.log.length >= 3, name);
+  }
+});
+
+test("a stop that another job saved after our read is kept by close, start and a person push", async () => {
+  for (const [d, watch] of [
+    [{ act: "close" }, row()], [{ act: "run", change: "start" }, "none"], [{ act: "run", change: "person_push" }, row()],
+  ] as const) {
+    const f = fakes({ watch });
+    // The database row is stopped, as the other job saved it. The conditional save changes nothing then.
+    let status = "stopped";
+    (f.store as any).saveWatch = async (_r: string, _n: number, change: Partial<Watch>, unlessStopped?: true) => {
+      if (!(unlessStopped && status === "stopped") && change.status) status = change.status;
+      return true;
+    };
+    await apply(d, f, { watch, pushSha: "s" });
+    assert.equal(status, "stopped", JSON.stringify(d));
+  }
+});
+
+test("when the save fails after the label, the label is removed again", async () => {
+  for (const change of ["start", "restart"] as const) {
+    const f = fakes({ saved: false });
+    assert.equal(await apply({ act: "run", change }, f, { watch: "none" }), false);
+    assert.deepEqual(f.names().slice(0, 3), ["addLabel", "saveWatch", "removeLabel"], change);
+    assert.deepEqual(f.log[2], ["removeLabel", 7, "pr-agents-steward-watching"]);
+  }
+});
+
+test("a mode off checks no PR", async () => {
+  const f = fakes({ prs: prs(9) });
+  assert.deepEqual(await checkConflicts({ payload: push(), repo: "o/r", mode: "off", gh: f.gh as any, store: f.store as any }), []);
+  assert.deepEqual([f.asked, f.log], [[], []]);
+});
+
+test("the check ends at the first missing answer of the store", async () => {
+  const f = fakes({ prs: prs(9, 8, 7) });
+  let reads = 0;
+  (f.store as any).watch = async () => (++reads, null);
+  assert.deepEqual(await conflicts(f, push()), []);
+  assert.equal(reads, 1);
+});
+
+test("the merge state has 1 deadline, and a round asks all PRs at the same time", async () => {
+  const f = fakes({ prs: prs(9, 8) });
+  const open: number[] = [];
+  let max = 0;
+  (f.gh as any).mergeable = async (n: number) => { open.push(n); max = Math.max(max, open.length); await new Promise((r) => setTimeout(r, 5)); open.pop(); return n === 9 ? null : false; };
+  const started = Date.now();
+  const out = await checkConflicts({ payload: push(), repo: "o/r", mode: "auto", gh: f.gh as any, store: f.store as any, wait: async () => {}, deadlineMs: 50 });
+  assert.deepEqual(out, [8]);
+  assert.equal(max, 2);
+  assert.ok(Date.now() - started < 1000);
+  // A call that never answers is cut at the deadline.
+  const g = fakes({ prs: prs(9) });
+  (g.gh as any).mergeable = () => new Promise(() => {});
+  assert.deepEqual(await checkConflicts({ payload: push(), repo: "o/r", mode: "auto", gh: g.gh as any, store: g.store as any, wait: async () => {}, deadlineMs: 30 }), []);
+});
+
+test("an API error for 1 PR does not stop the others", async () => {
+  const f = fakes({ prs: prs(9, 8, 7) });
+  const watch = f.store.watch;
+  (f.store as any).watch = async (r: string, n: number) => { if (n === 9) throw new Error("boom"); return (watch as any)(); };
+  const merge = f.gh.mergeable;
+  (f.gh as any).mergeable = async (n: number) => { if (n === 8) throw new Error("boom"); return merge(n); };
+  const warn = console.warn, log = console.log;
+  console.warn = console.log = () => {};
+  try {
+    assert.deepEqual(await conflicts(f, push()), [7]);
+  } finally {
+    console.warn = warn; console.log = log;
+  }
 });
 
 test("prepare handles a push event before it needs a PR", async () => {

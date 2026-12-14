@@ -14,8 +14,8 @@ const STATE_COMMITS = 20;
 /** Newest commits plus the commits that force pushes removed. */
 const STATE_COMMITS_MAX = 50;
 const ANNOTATIONS_MAX = 50;
-const MERGEABLE_ASKS = 12;
-const MERGEABLE_WAIT_MS = 5_000;
+export const MERGEABLE_ASKS = 12;
+export const MERGEABLE_WAIT_MS = 5_000;
 
 /** What the list and the get of the API both give. */
 interface PullFields {
