@@ -1,16 +1,19 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
 import type { RunContext } from "../../core/src/artifacts.ts";
 import { type KnownFinding, type ReviewInput, type ReviewResult, reviewResultSchema, type ReviewState } from "../../core/src/findings.ts";
+import { openGitHub } from "../../core/src/github.ts";
 import { handlers } from "../../core/src/handlers.ts";
 import { CapReached, type Runner } from "../../core/src/opencode.ts";
+import { publishReview } from "../../core/src/review-publish.ts";
 import { sampleContext } from "../../core/test/samples.ts";
 import { Stop } from "../src/ask.ts";
+import { collectReview } from "../src/collect.ts";
 import { readDiff } from "../src/diff.ts";
 import { findingId, limited, reviewerHandlers, runFinal, runReview } from "../src/handler.ts";
 import { fakeRunner, sampleCandidate, sampleInput, sampleKnown } from "./samples.ts";
@@ -463,4 +466,140 @@ test("collect of the handlers reads the PR with the name of the App", async () =
   const input = await reviewerHandlers["reviewer:pr_closed"]!.collect!(context(), gh as never);
   assert.deepEqual(input, sampleInput({ merged: true }));
   assert.deepEqual(slugs, ["our-app"]);
+});
+
+/** The whole way of a push, from collect to publish, with a GitHub that keeps its threads and checks. Each changed line 11 with "changed" is the bug. */
+function wholeRun() {
+  const { dir, context } = pr();
+  const bot = { __typename: "Bot", login: "app" };
+  const comment = (id: number, body: string, author: object = bot) => ({ id: `C${id}`, databaseId: id, body, author, reactions: { nodes: [] } });
+  const threads: { id: string; isResolved: boolean; path: string; line: number; originalLine: number; comments: { nodes: ReturnType<typeof comment>[] } }[] = [];
+  const checks: { id: number; sha: string; title: string; text: string }[] = [];
+  const removed: string[] = [];
+  const answer = (method: string, path: string, body: any): unknown => {
+    if (path.endsWith("/pulls/7")) return { number: 7, user: { login: "ann" }, head: { sha: "h", repo: null }, base: { sha: "b", ref: "main" }, merged: false };
+    if (path.endsWith("/pulls/7/commits")) return git(dir, "rev-list", "--reverse", "main..HEAD").split("\n").map((sha) => ({ sha }));
+    if (path.endsWith("/pulls/7/files")) return [];
+    if (path.endsWith("/permission")) return { permission: "write" };
+    if (path.endsWith("/repos/o/r")) return { default_branch: "main" };
+    if (path.includes("/git/trees/")) return { tree: [] };
+    if (path.endsWith("/pulls/7/reviews")) {
+      for (const c of body.comments) {
+        const id = threads.length + 1;
+        threads.push({ id: `T${id}`, isResolved: false, path: c.path, line: c.line, originalLine: c.line, comments: { nodes: [comment(id, c.body)] } });
+      }
+      return {};
+    }
+    if (method === "PATCH") return (threads[Number(path.split("/").pop()) - 1]!.comments.nodes[0]!.body = body.body, {});
+    if (method === "POST" && path.endsWith("/check-runs")) return (checks.push({ id: checks.length, sha: body.head_sha, ...body.output }), {});
+    if (path.endsWith("/check-runs")) {
+      const runs = checks.filter((c) => path.includes(c.sha)).map((c) => ({ id: c.id, app: { id: 1 }, output: { text: c.text } }));
+      return { total_count: runs.length, check_runs: runs };
+    }
+    assert.ok(path.endsWith("/graphql"), `${method} ${path}`);
+    if (body.query.startsWith("mutation")) return (threads.find((t) => t.id === body.variables.id)!.isResolved = true, { data: {} });
+    return { data: { repository: { pullRequest: {
+      reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: structuredClone(threads) },
+      timelineItems: { nodes: removed.map((oid) => ({ beforeCommit: { oid } })) },
+    } } } };
+  };
+  const fetch = async (url: string | URL | Request, init?: RequestInit) => new Response(JSON.stringify(
+    answer(init?.method ?? "GET", decodeURIComponent(new URL(String(url)).pathname), init?.body && JSON.parse(String(init.body)))),
+  { headers: { "content-type": "application/json" } });
+  const gh = openGitHub("t", "o/r", 1, fetch, "second", "app");
+  const hasBug = () => readFileSync(join(dir, "src/a.ts"), "utf8").includes("line 11 changed\n");
+
+  return {
+    dir, threads, checks, hasBug,
+    /** Returns the review and the title of its check. */
+    async push(over: Parameters<typeof runner>[0] = {}) {
+      const c = context();
+      c.input = await collectReview(c, gh, "app");
+      const { oc, asks } = runner({
+        "find:logic": () => ({ candidates: hasBug() ? [sampleCandidate()] : [] }),
+        recheck: () => ({ verdict: hasBug() ? "not_fixed" : "fixed", reason: "R", reply: null }), ...over,
+      });
+      const review = reviewResultSchema.parse(await runReview(c, oc, dir));
+      assert.equal((await publishReview(c, review, gh)).githubError, undefined);
+      return { review, asks, check: checks.at(-1)! };
+    },
+    forcePush(sha: string) {
+      removed.push(git(dir, "rev-parse", "HEAD"));
+      git(dir, "reset", "-q", "--hard", sha);
+    },
+    open: () => threads.filter((t) => !t.isResolved).map((t) => t.id),
+  };
+}
+const FIXED = { "src/a.ts": code().replace("line 11\n", "line 11 correct\n") };
+
+test("a force push back to the commit with the bug posts the bug again, and the next empty commit keeps that", async () => {
+  const { dir, push, forcePush, open } = wholeRun();
+  const bug = git(dir, "rev-parse", "HEAD");
+  assert.equal((await push()).check.title, "1 important");
+  commit(dir, FIXED);
+  assert.equal((await push()).check.title, "Found no issues");
+  assert.deepEqual(open(), []);
+
+  forcePush(bug);
+  const back = await push();
+  assert.equal(back.review.kind, "review");
+  assert.equal(back.check.title, "1 important");
+  assert.deepEqual(open(), ["T2"]);
+
+  commit(dir, {});
+  const empty = await push();
+  assert.deepEqual([empty.review.kind, empty.asks.length, empty.check.title], ["kept", 0, "Review not repeated: earlier findings are still open"]);
+});
+
+test("a revert after an incomplete review that resolved the thread posts the bug again", async () => {
+  const { dir, push, open } = wholeRun();
+  await push();
+  commit(dir, FIXED);
+  assert.match((await push({ "find:api": () => new Error("broken") })).check.title, /^Review did not finish/);
+  assert.deepEqual(open(), []);
+
+  commit(dir, { "src/a.ts": code(11) });
+  assert.equal((await push()).check.title, "1 important");
+  assert.deepEqual(open(), ["T2"]);
+  commit(dir, {});
+  assert.equal((await push()).review.kind, "kept");
+});
+
+test("a force push back to the bug with a new commit on top gets a full review", async () => {
+  const { dir, push, forcePush, open } = wholeRun();
+  const bug = git(dir, "rev-parse", "HEAD");
+  await push();
+  commit(dir, FIXED);
+  await push();
+
+  forcePush(bug);
+  commit(dir, { "src/a.ts": code(11, 25) });
+  const { review, check } = await push();
+  assert.ok(review.kind === "review");
+  assert.deepEqual([review.mode, check.title, open()], ["full", "1 important", ["T2"]]);
+  commit(dir, { "src/a.ts": code(11, 25, 30) });
+  const next = (await push({ group: () => ({ groups: [{ candidates: [0], known: review.findings[0]!.id }] }) })).review;
+  assert.deepEqual(next.kind === "review" && [next.mode, next.findings], ["incremental", []]);
+});
+
+test("a person who resolved a thread causes 1 full review, and then the result is kept", async () => {
+  const { dir, push, threads } = wholeRun();
+  const { review } = await push();
+  assert.ok(review.kind === "review");
+  threads[0]!.isResolved = true;
+  const same = { group: () => ({ groups: [{ candidates: [0], known: review.findings[0]!.id }] }) };
+  for (const kind of ["review", "kept"]) {
+    commit(dir, {});
+    assert.equal((await push(same)).review.kind, kind);
+  }
+  assert.equal(threads.length, 1);
+});
+
+test("a withdrawn finding keeps the result, a finding whose comment is gone does not", async () => {
+  const { dir, context, state } = pr();
+  const id = sampleKnown().id;
+  const { oc, asks } = runner();
+  assert.equal((await runReview(context({ state: state([id]), known: [sampleKnown({ status: "withdrawn" })] }), oc, dir)).kind, "kept");
+  assert.equal(asks.length, 0);
+  assert.equal((await runReview(context({ state: state([id]) }), oc, dir)).kind, "review");
 });

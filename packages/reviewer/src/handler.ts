@@ -76,11 +76,13 @@ export async function runReview(context: RunContext, oc: Runner, dir: string, no
   const input = reviewInputSchema.parse(context.input);
   const { state, known } = input;
 
+  const important = (state?.openImportant ?? []).map((id) => known.find((f) => f.id === id)?.status);
   // Only a push is reviewed incrementally. An opened, reopened or ready PR gets a full review.
-  let diff = readDiff(dir, context.pr, context.trigger === "pr_pushed" ? state : null);
+  // A finding that was fixed after this state can be back in old lines, for example after a force push to an earlier commit.
+  let diff = readDiff(dir, context.pr, context.trigger === "pr_pushed" && !important.includes("fixed") ? state : null);
   if (!context.command && diff.fingerprint === state?.reviewed?.fingerprint) {
-    const closedByPerson = known.some((f) => f.status === "resolved_by_person" && state.openImportant.includes(f.id));
-    if (!closedByPerson) return { kind: "kept", fingerprint: diff.fingerprint };
+    // A withdrawn finding is no bug and is never posted again, so a full review would not change the result.
+    if (important.every((status) => status === "open" || status === "withdrawn")) return { kind: "kept", fingerprint: diff.fingerprint };
     // With the state, the diff would have no changed lines to review.
     diff = readDiff(dir, context.pr, null);
   }

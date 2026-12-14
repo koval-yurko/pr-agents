@@ -144,13 +144,15 @@ A review that is not complete says so in the title of the check. It does not mov
 
 ## Re-review after a push
 
-**Keep the earlier result.** The fingerprint is a hash of the added and removed lines of the PR diff with their file names, without line numbers. Whitespace counts. When the fingerprint is the same and nobody resolved an Important finding since that review, no model session runs. The new check on the head commit says:
+**Keep the earlier result.** The fingerprint is a hash of the added and removed lines of the PR diff with their file names, without line numbers. Whitespace counts. When the fingerprint is the same and each Important finding of that review is still open or `withdrawn`, no model session runs. The new check on the head commit says:
 - "Review skipped: no new changes" when no Important finding is open
 - "Review not repeated: earlier findings are still open" when one is open
 
 The last reviewed commit then moves to the head commit, because the content is the same. This rule comes first. It also applies after a clean rebase, where the rule for a force push would ask for a full review.
 
-**Full review instead.** The Reviewer reviews the whole PR when there is no state, when the last reviewed commit is not an ancestor of the head commit (force push), or when the base branch of the PR changed.
+When one of these Important findings was resolved by a person or as `fixed`, or its comment is gone, the result is not kept and the whole PR is reviewed. Without this, a force push back to a commit with a bug would hide the bug, because its thread is resolved. After this full review, the next push without changes is kept again.
+
+**Full review instead.** The Reviewer reviews the whole PR when there is no state, when the last reviewed commit is not an ancestor of the head commit (force push), or when the base branch of the PR changed. It also does this when an Important finding that was open at the last reviewed commit is now `fixed`: after a force push or an incomplete review, the bug can be back in lines that do not count as new.
 
 **Otherwise, 2 things run at the same time:**
 
