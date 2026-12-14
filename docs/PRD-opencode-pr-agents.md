@@ -8,7 +8,7 @@ We will build three GitHub pull request agents on OpenCode (MIT, model-agnostic)
 
 | Agent | Claude Ship original | What it does | Writes code? | Can approve? |
 | --- | --- | --- | --- | --- |
-| **Reviewer** (CR) | Code Review (GA) | Multi-agent review of a PR: find, verify, rank, post inline findings and a check run | No, read-only | No |
+| **Reviewer** (CR) | Code Review (GA) | Multi-agent review of a PR: find, verify, rank, post inline findings and a check run | No, writes no code | No |
 | **Steward** (ST) | PR Steward (beta) | Keeps a PR green: fixes failing CI, merge conflicts and review feedback, then reports each push | Yes, pushes commits to the PR branch | No, never |
 | **Approvals** (AP) | Claude Approvals (beta) | Applies a repo policy file to decide who must approve; can post an approving review for routine changes | No | Yes, when policy allows |
 
@@ -68,7 +68,7 @@ The three agents share one event router and one state store; only the agent logi
 
 ## Agent 1: Reviewer (Code Review)
 
-Reviewer finds correctness bugs in a PR, verifies each one against the code, and posts only what survives. It is read-only: it never builds, runs or pushes code, and never approves or blocks by itself.
+Reviewer finds correctness bugs in a PR, verifies each one against the code, and posts only what survives. It writes no code: it never builds, runs or pushes code, and never approves or blocks by itself.
 
 **Pipeline**
 

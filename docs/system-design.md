@@ -74,7 +74,7 @@ pr-agents/
 
 ## 4. The run model: 4 jobs per agent run, 5 for the Reviewer
 
-**Built in epic Platform:** `route` is part of `prepare`, so each run has 3 jobs. The concurrency group starts after `prepare` and covers `agent` and `publish` together, so an ignored event cannot cancel a running review.
+**Built in epic Platform:** `route` is part of `prepare`, so each run has 3 jobs. The concurrency group starts after `prepare` and covers `agent` and `publish` together (for the Reviewer also `collect`, as its first job), so an ignored event cannot cancel a running review.
 
 The trust-split spike proved a 2-job split. Real agents also need inputs that require a token: CI logs, PR comments, earlier findings, `REVIEW.md` from the base branch. So each run has a trusted job before and after the untrusted one.
 
@@ -290,7 +290,7 @@ erDiagram
 
 ## 9. Runtime cost and limits
 
-- **Jobs per event.** Up to 4 jobs per agent run, and up to 3 agents per event. Each job has about 20 to 40 seconds of start-up. Public repos have free Actions minutes; private repos pay for them. Merging `route` and `prepare` into one job, and skipping agents early in `route`, keeps the count down.
+- **Jobs per event.** Up to 4 jobs per agent run (5 for the Reviewer), and up to 3 agents per event. Each job has about 20 to 40 seconds of start-up. Public repos have free Actions minutes; private repos pay for them. Merging `route` and `prepare` into one job, and skipping agents early in `route`, keeps the count down.
 - **Artifacts.** Upload and download add seconds per job. Keep `context/` small: send the diff and the files the diff touches, and let `agent` read the rest from its own checkout.
 - **GitHub API.** Each App installation has its own rate limit, so 3 Apps also spread the load.
 - **Model cost.** Per-run cap in the orchestrator, monthly cap per repo in `route`, provider key cap as the hard stop.
