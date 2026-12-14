@@ -2,11 +2,12 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { type AgentResult, readArtifact, type RunContext } from "../artifacts.ts";
 import { type GitHub, openGitHub } from "../github.ts";
-import type { ReviewResult } from "../findings.ts";
+import { isWriter, type Person, type ReviewInput, reviewInputSchema, type ReviewResult } from "../findings.ts";
 import { agentTitle, handlerKey } from "../handlers.ts";
 import { checkReviewResult, type CheckWrite, InvalidResult, planWrites, type Write } from "../publish-validate.ts";
-import { publishReview, type ReviewGitHub } from "../review-publish.ts";
-import { openStore, type RunEnd, type Store } from "../store.ts";
+import { type Published, publishReview, type ReviewGitHub } from "../review-publish.ts";
+import { closeScores, sendScores as realSendScores } from "../scores.ts";
+import { type FeedbackRow, type FindingRow, openStore, type RunEnd, type Store } from "../store.ts";
 import { sendTrace as realSendTrace } from "../traces.ts";
 import { type AgentName, AGENTS } from "../types.ts";
 
@@ -19,8 +20,9 @@ export interface PublishInput {
   /** The outputs of prepare. The agent job cannot change them. */
   expected: { agent: string; runId: string; pr: number; headSha: string };
   gh: Pick<GitHub, "comment"> & ReviewGitHub;
-  store: Pick<Store, "finishRun">;
+  store: Omit<Store, "monthCost" | "startRun">;
   sendTrace?: typeof realSendTrace;
+  sendScores?: typeof realSendScores;
 }
 
 /** Without a state, so the next push covers the same changes again. Without a severity line, so nobody reads it as a result. */
@@ -38,9 +40,44 @@ function failureWrites(context: RunContext, runUrl: string): Write[] {
   return [{ type: "comment", body: `The ${agentTitle(context.agent)} run failed. See the [log](${runUrl}).` }];
 }
 
+function findingRows(context: RunContext, findings: Published["findings"]): FindingRow[] {
+  return findings.map((f) => ({
+    repo: context.repo, pr: context.pr.number, finding_id: f.id, run_id: context.runId, severity: f.severity, category: f.category,
+    path: f.path, line: f.line, title: f.title, body: [f.explanation, f.fix && `Suggested fix: ${f.fix}`].filter(Boolean).join("\n\n"),
+    reasoning: f.reasoning, inline: f.inline,
+  }));
+}
+
+const author = (by: Person) => ({ author: by.login, permission: by.permission, trusted: isWriter(by) });
+
+/** Saves what a closed PR tells about its findings. The order matters: an outcome needs the row of its finding. */
+async function saveClose(context: RunContext, { known, merged }: ReviewInput, outcomes: Extract<ReviewResult, { kind: "final" }>["outcomes"], store: PublishInput["store"]): Promise<void> {
+  const base = { repo: context.repo, pr: context.pr.number };
+  await store.saveFindings(known.map((f) => ({
+    ...base, finding_id: f.id, run_id: f.run, severity: f.severity, category: f.category, path: f.path, line: f.line,
+    title: f.title, body: f.body, reasoning: null, inline: f.inline,
+  })));
+  await store.saveOutcomes(outcomes.map((o) => ({ ...base, finding_id: o.id, run_id: context.runId, outcome: o.outcome, reason: o.reason, merged })));
+  await store.saveFeedback(known.flatMap((f): FeedbackRow[] => [
+    ...f.reactions.map((r) => ({ github_id: r.githubId, ...base, finding_id: f.id, kind: "reaction" as const, value: r.value, body: null, ...author(r.by) })),
+    ...f.replies.filter((r) => !r.isReviewer)
+      .map((r) => ({ github_id: r.githubId, ...base, finding_id: f.id, kind: "reply" as const, value: null, body: r.body, ...author(r.by) })),
+  ]));
+}
+
+/** Saves the text of the feedback command. Returns the reply. */
+async function saveCommand(context: RunContext, store: PublishInput["store"]): Promise<string> {
+  const saved = await store.saveFeedback([{
+    github_id: context.commentId!, repo: context.repo, pr: context.pr.number, finding_id: null, kind: "command", value: null,
+    // A bot cannot start a command.
+    body: context.command!.arg, ...author({ ...context.actor, isBot: false }),
+  }]);
+  return saved ? "Saved. Thank you." : "Not saved: the store did not answer.";
+}
+
 /** Trusted job: checks the result of the untrusted job, then writes. */
 export async function publish(input: PublishInput): Promise<void> {
-  const { gh, store, expected, sendTrace = realSendTrace } = input;
+  const { gh, store, expected, sendTrace = realSendTrace, sendScores = realSendScores } = input;
   const context = readArtifact(input.contextDir, "context");
   if (context.agent !== expected.agent || context.runId !== expected.runId
     || context.pr.number !== expected.pr || context.pr.headSha !== expected.headSha) {
@@ -81,28 +118,41 @@ export async function publish(input: PublishInput): Promise<void> {
   }
 
   let githubError: unknown;
+  let posted: Published["findings"] = [];
   try {
     for (const write of writes) {
       if (write.type === "comment") await gh.comment(context.pr.number, write.body);
       else await gh.checkRun(context.pr.headSha, write);
     }
-    if (review) ({ githubError } = await publishReview(context, review, gh));
+    if (review) ({ findings: posted, githubError } = await publishReview(context, review, gh));
+    if (review?.kind === "feedback") await gh.comment(context.pr.number, await saveCommand(context, store));
   } catch (e) {
     githubError = e;
   }
   if (githubError) {
     status = "failed";
-    if (review) {
+    if (review && review.kind !== "feedback") {
       await gh.checkRun(context.pr.headSha, failedCheck(input.runUrl))
         .catch((e: Error) => console.error(`::error::The check could not be written: ${e.message.slice(0, 500).replaceAll("\n", " ")}`));
     }
   }
+
+  // Not there for a run without a collect step.
+  const reviewInput = reviewInputSchema.safeParse(context.input).data;
+  const final = review?.kind === "final" && reviewInput?.reviewed ? review : null;
+  if (review?.kind === "review") await store.saveFindings(findingRows(context, posted));
+  if (final) await saveClose(context, reviewInput!, final.outcomes, store);
   if (result) await sendTrace(context, result);
+  if (final) {
+    const others = await store.prCost(context.repo, context.pr.number, context.runId);
+    await sendScores(await closeScores(context, final.outcomes, others === null ? null : others + result!.usage.costUsd));
+  }
   await store.finishRun(context.runId, {
     status,
     // Without a result the cost is not known, so the full cap counts.
     cost_usd: result?.usage.costUsd ?? context.config.capsUsd[context.agent],
     cost_estimated: result?.usage.estimated ?? true,
+    ...(reviewInput && context.trigger !== "pr_closed" ? { review_md_hash: reviewInput.reviewMdHash } : {}),
   });
   if (githubError) throw githubError;
 }

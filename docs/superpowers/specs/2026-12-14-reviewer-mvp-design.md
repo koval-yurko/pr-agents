@@ -258,7 +258,7 @@ New Supabase tables. Only trusted jobs write, with the same access rules as `run
 | `pr_findings` | the close run | Findings for each PR |
 | `pr_cost_usd`, the cost of all Reviewer runs on the PR | the close run | Cost for each PR |
 
-The trace ID comes from the run ID, so the marker in the comment is enough to find the trace. Supabase keeps the exact data for later metrics. The dashboard has 1 chart for each score, by week.
+The trace ID comes from the run ID, so the marker in the comment is enough to find the trace. Supabase keeps the exact data for later metrics. The dashboard has 1 chart for each score, by week. The time of a score is the time when the PR was opened, so the week is the week of the opening. Langfuse replaces a score only when its ID, name and day are the same, and this time stays the same when a PR closes again.
 
 **Before the owner trusts the dashboard,** they check the judge by hand on 20 closed PRs, as the system design says. That is after this epic.
 

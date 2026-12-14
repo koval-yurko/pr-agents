@@ -1,5 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
-import type { Trigger } from "./artifacts.ts";
+import type { Permission, Trigger } from "./artifacts.ts";
+import type { Category, Severity } from "./findings.ts";
 import type { AgentName } from "./types.ts";
 
 export interface RunStart {
@@ -22,6 +23,50 @@ export interface RunEnd {
   cost_usd: number;
   /** true: the real cost is not known, so this is the full cap. */
   cost_estimated: boolean;
+  /** Only for a run that used the rules. */
+  review_md_hash?: string | null;
+}
+
+export interface FindingRow {
+  repo: string;
+  pr: number;
+  finding_id: string;
+  /** The run that found it. */
+  run_id: string;
+  severity: Severity;
+  category: Category;
+  path: string;
+  line: number;
+  title: string;
+  body: string;
+  /** null: the row comes from the thread, which does not show it. */
+  reasoning: string | null;
+  inline: boolean;
+}
+
+export interface OutcomeRow {
+  repo: string;
+  pr: number;
+  finding_id: string;
+  /** The close run. */
+  run_id: string;
+  outcome: "fixed" | "not_fixed" | "unclear";
+  reason: string;
+  merged: boolean;
+}
+
+export interface FeedbackRow {
+  github_id: string;
+  repo: string;
+  pr: number;
+  /** null: a command. */
+  finding_id: string | null;
+  kind: "reaction" | "reply" | "command";
+  value: "up" | "down" | null;
+  body: string | null;
+  author: string;
+  permission: Permission;
+  trusted: boolean;
 }
 
 export interface Store {
@@ -29,6 +74,14 @@ export interface Store {
   monthCost(repo: string): Promise<number | null>;
   startRun(run: RunStart): Promise<void>;
   finishRun(id: string, end: RunEnd): Promise<void>;
+  /** Does not change existing rows. false, here and below: not saved. */
+  saveFindings(rows: FindingRow[]): Promise<boolean>;
+  /** Replaces the outcomes of an earlier close. */
+  saveOutcomes(rows: OutcomeRow[]): Promise<boolean>;
+  /** Replaces the rows with the same github_id. */
+  saveFeedback(rows: FeedbackRow[]): Promise<boolean>;
+  /** Cost of all finished Reviewer runs of the PR without `exceptRun`. null: Supabase did not answer. */
+  prCost(repo: string, pr: number, exceptRun: string): Promise<number | null>;
 }
 
 /** No method throws: without Supabase the agents still run, and the caps per run and per key stay. */
@@ -47,6 +100,13 @@ export function openStore(url: string, key: string, timeoutMs = 5_000): Store {
       return null;
     }
   };
+  const save = async (table: string, rows: object[], onConflict: string, ignoreDuplicates = false): Promise<boolean> => {
+    if (!rows.length) return true;
+    return await call(`save of ${table}`, async (db) => {
+      const { error } = await db.from(table).upsert(rows.map(storable), { onConflict, ignoreDuplicates });
+      return { data: true, error };
+    }) ?? false;
+  };
   return {
     async monthCost(repo) {
       const cost = await call<unknown>("budget check", (db) => db.rpc("month_cost", { p_repo: repo }));
@@ -58,5 +118,17 @@ export function openStore(url: string, key: string, timeoutMs = 5_000): Store {
     async finishRun(id, end) {
       await call("run end", (db) => db.from("runs").update({ ...end, finished_at: new Date().toISOString() }).eq("id", id));
     },
+    saveFindings: (rows) => save("findings", rows, "repo,pr,finding_id", true),
+    saveOutcomes: (rows) => save("finding_outcomes", rows.map((r) => ({ ...r, judged_at: new Date().toISOString() })), "repo,pr,finding_id"),
+    saveFeedback: (rows) => save("feedback_events", rows, "github_id"),
+    async prCost(repo, pr, exceptRun) {
+      const rows = await call<{ cost_usd: number }[] | null>("cost of the PR", (db) => db.from("runs").select("cost_usd")
+        .eq("repo", repo).eq("pr", pr).eq("agent", "reviewer").neq("id", exceptRun).not("cost_usd", "is", null));
+      return rows && rows.reduce((sum, r) => sum + r.cost_usd, 0);
+    },
   };
 }
+
+/** Postgres refuses a zero character and half of a character pair, and 1 of them would lose all rows. */
+const storable = (row: object) => Object.fromEntries(
+  Object.entries(row).map(([k, v]) => [k, typeof v === "string" ? v.replaceAll("\0", "").toWellFormed() : v]));

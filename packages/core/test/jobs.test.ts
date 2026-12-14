@@ -5,15 +5,16 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { type AgentResult, readArtifact, type RunContext, writeArtifact } from "../src/artifacts.ts";
 import { ConfigError } from "../src/config.ts";
-import type { GitHub, PrData } from "../src/github.ts";
+import { type GitHub, InvalidReviewComment, type PrData } from "../src/github.ts";
 import type { Handler } from "../src/handlers.ts";
 import { runAgent } from "../src/jobs/agent.ts";
 import { collect } from "../src/jobs/collect.ts";
 import { prepare, type PrepareInput } from "../src/jobs/prepare.ts";
 import { publish, type PublishInput } from "../src/jobs/publish.ts";
 import type { withOpenCode } from "../src/opencode.ts";
-import type { Store } from "../src/store.ts";
-import { reviewContext, sampleContext, sampleFinding, sampleResult, sampleReview } from "./samples.ts";
+import type { Score } from "../src/scores.ts";
+import type { FeedbackRow, FindingRow, OutcomeRow, Store } from "../src/store.ts";
+import { reviewContext, sampleContext, sampleFinding, sampleKnown, sampleResult, sampleReview } from "./samples.ts";
 
 const dir = () => mkdtempSync(join(tmpdir(), "job-"));
 
@@ -25,7 +26,7 @@ function recorder() {
 }
 const prData = (over: Partial<PrData> = {}): PrData => ({
   number: 7, state: "open", isDraft: false, isFork: false, title: "T", body: "", author: { login: "ann", isBot: false },
-  headSha: "h", baseSha: "b", baseRef: "main", merged: false, ...over,
+  headSha: "h", baseSha: "b", baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", ...over,
 });
 
 function setup(over: Partial<PrepareInput> = {}, gh: Partial<GitHub> = {}, store: Partial<Store> = {}) {
@@ -34,20 +35,20 @@ function setup(over: Partial<PrepareInput> = {}, gh: Partial<GitHub> = {}, store
     agent: "reviewer", eventName: "issue_comment", repo: "o/r", ownAppIds: [1, 2, 3], agentVersion: "v", configVariable: null,
     payload: {
       action: "created", sender: { login: "bob" }, issue: { number: 7, pull_request: {} },
-      comment: { id: 5, body: "@pr-agents ping", user: { login: "bob", type: "User" } },
+      comment: { id: 5, node_id: "IC_5", body: "@pr-agents ping", user: { login: "bob", type: "User" } },
     },
     contextDir: dir(),
     gh: {
       pr: async () => prData(), prForSha: async () => 7, permission: async () => "write", defaultBranchFile: async () => null,
       readState: async () => ({ last: "x" }), react: r.add("react"), comment: r.add("comment"), checkRun: r.add("checkRun"), ...gh,
     },
-    store: { monthCost: async () => 0, startRun: r.add("startRun"), finishRun: r.add("finishRun"), ...store },
+    store: { monthCost: async () => 0, startRun: r.add("startRun"), ...store },
     ...over,
   };
   return { r, input };
 }
 const commentEvent = (body: string) => ({
-  action: "created", sender: { login: "bob" }, issue: { number: 7, pull_request: {} }, comment: { id: 5, body, user: { login: "bob", type: "User" } },
+  action: "created", sender: { login: "bob" }, issue: { number: 7, pull_request: {} }, comment: { id: 5, node_id: "IC_5", body, user: { login: "bob", type: "User" } },
 });
 const noop: Handler = { stage: "reviewer.find", run: async () => ({ actions: [] }) };
 const pushEvent = { eventName: "pull_request", payload: { action: "synchronize", sender: { login: "bob" }, pull_request: { number: 7 } } };
@@ -61,6 +62,7 @@ test("prepare accepts a command: reaction, context and run row", async () => {
   assert.equal(context.runId, out.run_id);
   assert.deepEqual(context.command, { name: "ping", agent: "reviewer", arg: "" });
   assert.deepEqual(context.actor, { login: "bob", permission: "write" });
+  assert.deepEqual([context.commentId, context.pr.createdAt], ["IC_5", "2026-12-01T10:00:00Z"]);
   const row = r.log[1]![1] as Record<string, unknown>;
   assert.deepEqual([row.id, row.trace_id, row.cap_usd, row.model, row.agent_version, row.head_sha], [out.run_id, context.traceId, 3, "claude-haiku-5-5", "v", "h"]);
 });
@@ -69,7 +71,8 @@ test("an automatic run gets the state and no reaction", async () => {
   const { r, input } = setup({ ...pushEvent, handlers: { "reviewer:pr_pushed": noop } });
   assert.equal((await prepare(input)).run, "true");
   assert.deepEqual(r.names(), ["startRun"]);
-  assert.deepEqual(readArtifact(input.contextDir, "context").state, { last: "x" });
+  const context = readArtifact(input.contextDir, "context");
+  assert.deepEqual([context.state, context.commentId], [{ last: "x" }, null]);
 });
 
 test("prepare says if the run needs collect, and then does not read the state", async () => {
@@ -218,7 +221,22 @@ const fakeGh = (add: ReturnType<typeof recorder>["add"]): PublishInput["gh"] => 
   createReviewComment: add("createReviewComment"), replyToComment: add("replyToComment"), editReviewComment: add("editReviewComment"), resolveThread: add("resolveThread"),
 });
 
-function publishJob(result: AgentResult | string | null, over: Partial<PublishInput> = {}, context: RunContext = sampleContext()) {
+/** A store that records its rows. A name in `down` is a call that Supabase does not answer. */
+const fakeStore = (r: ReturnType<typeof recorder>, down: (keyof Store)[] = []): PublishInput["store"] => {
+  const save = (name: "saveFindings" | "saveOutcomes" | "saveFeedback") => async (rows: unknown[]) => {
+    r.log.push([name, rows]);
+    return !down.includes(name);
+  };
+  return {
+    finishRun: r.add("finishRun"), saveFindings: save("saveFindings"), saveOutcomes: save("saveOutcomes"), saveFeedback: save("saveFeedback"),
+    prCost: async (...args) => {
+      r.log.push(["prCost", ...args]);
+      return down.includes("prCost") ? null : 1.5;
+    },
+  };
+};
+
+function publishJob(result: AgentResult | string | null, over: Partial<PublishInput> = {}, context: RunContext = sampleContext(), down: (keyof Store)[] = []) {
   const r = recorder();
   const contextDir = dir(), resultDir = dir();
   writeArtifact(contextDir, "context", context);
@@ -228,8 +246,9 @@ function publishJob(result: AgentResult | string | null, over: Partial<PublishIn
     contextDir, resultDir, agentJob: "success", runUrl: "https://run",
     expected: { agent: "reviewer", runId: context.runId, pr: 7, headSha: context.pr.headSha },
     gh: fakeGh(r.add),
-    store: { finishRun: r.add("finishRun") },
+    store: fakeStore(r, down),
     sendTrace: r.add("sendTrace") as PublishInput["sendTrace"],
+    sendScores: r.add("sendScores") as PublishInput["sendScores"],
     ...over,
   };
   return { r, done: publish(input), runId: context.runId };
@@ -303,7 +322,7 @@ const reviewed = (review: AgentResult["review"], over: Partial<AgentResult> = {}
 test("a review writes its comments and its check, then the run is recorded", async () => {
   const { r, done } = publishJob(reviewed(sampleReview({ findings: [sampleFinding()] }), { status: "cap_reached" }), {}, reviewContext());
   await done;
-  assert.deepEqual(r.names(), ["createReview", "checkRun", "sendTrace", "finishRun"]);
+  assert.deepEqual(r.names(), ["createReview", "checkRun", "saveFindings", "sendTrace", "finishRun"]);
   assert.equal((r.log.at(-1)![2] as any).status, "cap_reached");
 });
 
@@ -363,6 +382,134 @@ test("a GitHub error in a review still gives a check without a state, then fails
   assert.deepEqual(r0.names(), ["checkRun"]);
   assert.match((r0.log[0]![2] as any).title, /^Review did not finish/);
   assert.ok(!JSON.stringify(r0.log).includes("pr-agents-state"));
+  assert.equal((r.log.at(-1)![2] as any).status, "failed");
+});
+
+// --- outcomes, feedback and scores ---
+
+const rowsOf = <T>(r: ReturnType<typeof recorder>, name: string) => r.log.find((l) => l[0] === name)?.[1] as T[];
+const person = (login: string, permission: "write" | "read" | "none" = "write", isBot = false) => ({ login, isBot, permission });
+const A = "a".repeat(12), B = "b".repeat(12);
+const closed = (known = [sampleKnown()], reviewed = true) =>
+  reviewContext({ reviewed, merged: true, known, reviewMdHash: "h1" }, { trigger: "pr_closed" });
+const final = (outcomes: { id: string; outcome: "fixed" | "not_fixed" | "unclear"; reason: string }[]) => reviewed({ kind: "final", outcomes });
+
+test("a review saves its findings after the GitHub writes", async () => {
+  const inline = sampleFinding();
+  const table = sampleFinding({ id: B, fix: null, inline: false });
+  const { r, done, runId } = publishJob(reviewed(sampleReview({ findings: [inline, table] })), {}, reviewContext({ reviewMdHash: "h1" }));
+  await done;
+  assert.deepEqual(r.names(), ["createReview", "checkRun", "saveFindings", "sendTrace", "finishRun"]);
+  const row: FindingRow = {
+    repo: "o/r", pr: 7, finding_id: inline.id, run_id: runId, severity: "important", category: "logic", path: "src/cart.js", line: 13,
+    title: inline.title, body: `${inline.explanation}\n\nSuggested fix: ${inline.fix}`, reasoning: inline.reasoning, inline: true,
+  };
+  assert.deepEqual(rowsOf(r, "saveFindings"), [row, { ...row, finding_id: B, body: table.explanation, inline: false }]);
+  assert.equal((r.log.at(-1)![2] as any).review_md_hash, "h1");
+});
+
+test("a comment that GitHub moved to the table is saved as not inline, and a finding that was not posted is not saved", async () => {
+  const refused = { ...fakeGh(() => async () => {}), createReview: async () => { throw new InvalidReviewComment(); }, createReviewComment: async () => { throw new InvalidReviewComment(); } };
+  const moved = publishJob(reviewed(sampleReview({ findings: [sampleFinding()] })), { gh: refused }, reviewContext());
+  await moved.done;
+  assert.deepEqual(rowsOf<FindingRow>(moved.r, "saveFindings").map((f) => f.inline), [false]);
+  const down = { ...refused, createReview: async () => { throw new Error("500"); } };
+  const lost = publishJob(reviewed(sampleReview({ findings: [sampleFinding()] })), { gh: down }, reviewContext());
+  await assert.rejects(lost.done, /500/);
+  assert.deepEqual(rowsOf(lost.r, "saveFindings"), []);
+});
+
+test("the close run saves missing findings, outcomes and feedback, and posts nothing", async () => {
+  const known = sampleKnown({
+    reactions: [{ githubId: "REA_1", by: person("ann"), value: "down" }],
+    replies: [
+      { githubId: "RC_1", by: person("ann"), isReviewer: false, body: "Wrong." },
+      { githubId: "RC_2", by: person("app", "none", true), isReviewer: true, body: "Thank you." },
+    ],
+  });
+  const { r, done, runId } = publishJob(final([{ id: A, outcome: "fixed", reason: "ok" }]), {}, closed([known]));
+  await done;
+  assert.deepEqual(r.names(), ["saveFindings", "saveOutcomes", "saveFeedback", "sendTrace", "prCost", "sendScores", "finishRun"]);
+  assert.deepEqual(rowsOf<FindingRow>(r, "saveFindings"), [{
+    repo: "o/r", pr: 7, finding_id: A, run_id: "r0", severity: "important", category: "logic", path: "src/old.js", line: 5,
+    title: "Old bug", body: "B", reasoning: null, inline: true,
+  }]);
+  assert.deepEqual(rowsOf<OutcomeRow>(r, "saveOutcomes"), [{ repo: "o/r", pr: 7, finding_id: A, run_id: runId, outcome: "fixed", reason: "ok", merged: true }]);
+  const base = { repo: "o/r", pr: 7, finding_id: A, author: "ann", permission: "write", trusted: true };
+  assert.deepEqual(rowsOf<FeedbackRow>(r, "saveFeedback"), [
+    { ...base, github_id: "REA_1", kind: "reaction", value: "down", body: null },
+    { ...base, github_id: "RC_1", kind: "reply", value: null, body: "Wrong." },
+  ]);
+  assert.deepEqual(r.log.find((l) => l[0] === "prCost"), ["prCost", "o/r", 7, runId]);
+  // The recheck does not use the rules.
+  assert.ok(!("review_md_hash" in (r.log.at(-1)![2] as object)));
+});
+
+test("feedback from a reader or a bot is not trusted", async () => {
+  const known = sampleKnown({
+    reactions: [{ githubId: "1", by: person("eve", "read"), value: "down" }, { githubId: "2", by: person("bot", "write", true), value: "down" }],
+    replies: [{ githubId: "3", by: person("eve", "read"), isReviewer: false, body: "x" }, { githubId: "4", by: person("bot", "none", true), isReviewer: false, body: "x" }],
+  });
+  const { r, done } = publishJob(final([]), {}, closed([known]));
+  await done;
+  assert.deepEqual(rowsOf<FeedbackRow>(r, "saveFeedback").map((f) => [f.github_id, f.trusted]), [["1", false], ["2", false], ["3", false], ["4", false]]);
+  assert.equal(rowsOf<Score>(r, "sendScores").find((s) => s.name === "finding_thumbs_down")!.value, 0);
+});
+
+test("pr_cost_usd adds this run, and is left out when Supabase is down", async () => {
+  const result = final([{ id: A, outcome: "fixed", reason: "" }]);
+  const up = publishJob(result, {}, closed());
+  await up.done;
+  assert.equal(rowsOf<Score>(up.r, "sendScores").find((s) => s.name === "pr_cost_usd")!.value, 2);
+  const down = publishJob(result, {}, closed(), ["saveFindings", "saveOutcomes", "saveFeedback", "prCost"]);
+  await down.done;
+  assert.deepEqual(rowsOf<Score>(down.r, "sendScores").map((s) => s.name), ["finding_thumbs_down", "finding_fixed", "pr_findings"]);
+  assert.equal((down.r.log.at(-1)![2] as any).status, "done");
+});
+
+test("a PR that was never reviewed writes no row and no score", async () => {
+  const { r, done } = publishJob(final([]), {}, closed([], false));
+  await done;
+  assert.deepEqual(r.names(), ["sendTrace", "finishRun"]);
+});
+
+test("a reviewed PR without findings still gets its 2 PR scores", async () => {
+  const { r, done } = publishJob(final([]), {}, closed([]));
+  await done;
+  assert.deepEqual(rowsOf<Score>(r, "sendScores").map((s) => [s.name, s.value]), [["pr_findings", 0], ["pr_cost_usd", 2]]);
+});
+
+test("a cancelled close run saves nothing and sends no score", async () => {
+  const { r, done } = publishJob(final([{ id: A, outcome: "fixed", reason: "" }]), { agentJob: "cancelled" }, closed());
+  await done;
+  assert.deepEqual(r.names(), ["sendTrace", "finishRun"]);
+});
+
+const feedbackRun = () => {
+  const context = sampleContext({ command: { name: "feedback", agent: "reviewer", arg: "Too many nits" }, commentText: "feedback", commentId: "IC_9" });
+  return [reviewed({ kind: "feedback" }), {}, context] as const;
+};
+
+test("the feedback command replies Saved, or Not saved when the store fails", async () => {
+  const ok = publishJob(...feedbackRun());
+  await ok.done;
+  assert.deepEqual(ok.r.names(), ["saveFeedback", "comment", "sendTrace", "finishRun"]);
+  assert.deepEqual(rowsOf<FeedbackRow>(ok.r, "saveFeedback"), [{
+    github_id: "IC_9", repo: "o/r", pr: 7, finding_id: null, kind: "command", value: null, body: "Too many nits", author: "ann", permission: "write", trusted: true,
+  }]);
+  assert.deepEqual(ok.r.log[1], ["comment", 7, "Saved. Thank you."]);
+  const down = publishJob(...feedbackRun(), ["saveFeedback"]);
+  await down.done;
+  assert.deepEqual(down.r.log[1], ["comment", 7, "Not saved: the store did not answer."]);
+});
+
+test("a feedback reply that GitHub refuses does not write a check over the review", async () => {
+  const [result, , context] = feedbackRun();
+  const checks = recorder();
+  const gh = { ...fakeGh(checks.add), comment: async () => { throw new Error("403"); } };
+  const { r, done } = publishJob(result, { gh }, context);
+  await assert.rejects(done, /403/);
+  assert.deepEqual(checks.names(), []);
   assert.equal((r.log.at(-1)![2] as any).status, "failed");
 });
 

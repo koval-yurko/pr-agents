@@ -9,8 +9,9 @@ export const sampleContext = (over: Partial<RunContext> = {}): RunContext => ({
   trigger: "command",
   command: { name: "ping", agent: "reviewer", arg: "" },
   commentText: "ping",
+  commentId: "IC_5",
   repo: "o/r",
-  pr: { number: 7, title: "T", body: "B", author: "ann", headSha: "a".repeat(40), baseSha: "b".repeat(40), baseRef: "main", isFork: false, isDraft: false },
+  pr: { number: 7, title: "T", body: "B", author: "ann", headSha: "a".repeat(40), baseSha: "b".repeat(40), baseRef: "main", isFork: false, isDraft: false, createdAt: "2026-12-01T10:00:00Z" },
   actor: { login: "ann", permission: "write" },
   config: loadConfig(null, null).config,
   agentVersion: "c".repeat(40),
@@ -56,6 +57,6 @@ export const sampleState = (over: Partial<ReviewState> = {}): ReviewState => ({
 
 /** The context of a review run, as the collect job makes it. */
 export const reviewContext = (input: Partial<ReviewInput> = {}, over: Partial<RunContext> = {}): RunContext => sampleContext({
-  trigger: "pr_pushed", command: null, commentText: "",
+  trigger: "pr_pushed", command: null, commentText: "", commentId: null,
   input: { reviewed: false, merged: false, state: null, known: [], rules: [], rulesLeftOut: [], reviewMdHash: null, ...input }, ...over,
 });

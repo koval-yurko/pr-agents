@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test, type TestContext } from "node:test";
-import { openStore, type RunStart } from "../src/store.ts";
+import { type FeedbackRow, type FindingRow, openStore, type OutcomeRow, type RunStart } from "../src/store.ts";
 
 async function fakeSupabase(t: TestContext, handler: (req: IncomingMessage, body: string, res: ServerResponse) => void) {
   const server = createServer((req, res) => {
@@ -67,4 +67,60 @@ test("a wrong answer, an empty or a broken URL gives null", async (t) => {
   const url = await fakeSupabase(t, (_req, _body, res) => json(res, 200, "many"));
   assert.equal(await openStore(url, "key").monthCost("o/r"), null);
   for (const bad of ["", "not a url", "http://127.0.0.1:1"]) assert.equal(await openStore(bad, "").monthCost("o/r"), null);
+});
+
+const finding: FindingRow = {
+  repo: "o/r", pr: 7, finding_id: "a".repeat(12), run_id: run.id, severity: "nit", category: "logic", path: "a.js", line: 1,
+  title: "T", body: "B", reasoning: null, inline: true,
+};
+const outcome: OutcomeRow = { repo: "o/r", pr: 7, finding_id: "a".repeat(12), run_id: run.id, outcome: "fixed", reason: "R", merged: true };
+const feedback: FeedbackRow = {
+  github_id: "IC_1", repo: "o/r", pr: 7, finding_id: null, kind: "command", value: null, body: "B", author: "ann", permission: "write", trusted: true,
+};
+
+test("findings keep existing rows, outcomes and feedback replace them", async (t) => {
+  const seen: unknown[][] = [];
+  const url = await fakeSupabase(t, (req, body, res) => {
+    const to = new URL(req.url!, "http://x");
+    const { judged_at, ...row } = JSON.parse(body)[0];
+    seen.push([to.pathname, to.searchParams.get("on_conflict"), /resolution=([a-z-]+)/.exec(String(req.headers.prefer))?.[1], row, typeof judged_at]);
+    res.writeHead(201).end();
+  });
+  const store = openStore(url, "key");
+  assert.deepEqual([await store.saveFindings([finding]), await store.saveOutcomes([outcome]), await store.saveFeedback([feedback])], [true, true, true]);
+  assert.deepEqual(seen, [
+    ["/rest/v1/findings", "repo,pr,finding_id", "ignore-duplicates", finding, "undefined"],
+    ["/rest/v1/finding_outcomes", "repo,pr,finding_id", "merge-duplicates", outcome, "string"],
+    ["/rest/v1/feedback_events", "github_id", "merge-duplicates", feedback, "undefined"],
+  ]);
+});
+
+test("characters that Postgres refuses do not lose the rows", async (t) => {
+  let sent = "";
+  const url = await fakeSupabase(t, (_req, body, res) => { sent = body; res.writeHead(201).end(); });
+  assert.equal(await openStore(url, "key").saveFindings([{ ...finding, title: "a\0b", body: "c\ud83d" }]), true);
+  assert.deepEqual([JSON.parse(sent)[0].title, JSON.parse(sent)[0].body], ["ab", "c\ufffd"]);
+});
+
+test("a save says false when Supabase is down, and makes no call without rows", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  let calls = 0;
+  const url = await fakeSupabase(t, (_req, _body, res) => { calls++; json(res, 500, { message: "down" }); });
+  const store = openStore(url, "key");
+  assert.deepEqual([await store.saveFindings([]), await store.saveOutcomes([]), await store.saveFeedback([])], [true, true, true]);
+  assert.equal(calls, 0);
+  assert.deepEqual([await store.saveFindings([finding]), await store.saveOutcomes([outcome]), await store.saveFeedback([feedback])], [false, false, false]);
+  assert.equal(await store.prCost("o/r", 7, run.id), null);
+});
+
+test("prCost adds the finished Reviewer runs of the PR, without the given run", async (t) => {
+  const url = await fakeSupabase(t, (req, _body, res) => {
+    assert.deepEqual(Object.fromEntries(new URL(req.url!, "http://x").searchParams), {
+      select: "cost_usd", repo: "eq.o/r", pr: "eq.7", agent: "eq.reviewer", id: `neq.${run.id}`, cost_usd: "not.is.null",
+    });
+    json(res, 200, [{ cost_usd: 0.5 }, { cost_usd: 1.25 }]);
+  });
+  assert.equal(await openStore(url, "key").prCost("o/r", 7, run.id), 1.75);
+  const none = await fakeSupabase(t, (_req, _body, res) => json(res, 200, []));
+  assert.equal(await openStore(none, "key").prCost("o/r", 7, run.id), 0);
 });

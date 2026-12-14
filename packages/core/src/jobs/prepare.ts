@@ -19,7 +19,7 @@ export interface PrepareInput {
   configVariable: string | null;
   contextDir: string;
   gh: Pick<GitHub, "pr" | "prForSha" | "permission" | "defaultBranchFile" | "readState" | "react" | "comment" | "checkRun">;
-  store: Store;
+  store: Pick<Store, "monthCost" | "startRun">;
   handlers?: Record<string, Handler>;
 }
 
@@ -76,10 +76,11 @@ export async function prepare(input: PrepareInput): Promise<Record<string, strin
   const traceId = await createTraceId(runId);
   const isInfo = trigger === "suggest" || command?.name === "ping";
   writeArtifact(input.contextDir, "context", {
-    schema: 1, runId, agent, trigger, command, commentText: event.commentText, repo: input.repo,
+    schema: 1, runId, agent, trigger, command, commentText: event.commentText,
+    commentId: byComment ? payload.comment.node_id : null, repo: input.repo,
     pr: {
       number: pr.number, title: pr.title, body: pr.body, author: pr.author.login, headSha: pr.headSha,
-      baseSha: pr.baseSha, baseRef: pr.baseRef, isFork: pr.isFork, isDraft: pr.isDraft,
+      baseSha: pr.baseSha, baseRef: pr.baseRef, isFork: pr.isFork, isDraft: pr.isDraft, createdAt: pr.createdAt,
     },
     actor: { login: actor, permission: actorPermission },
     config, agentVersion: input.agentVersion, traceId,
