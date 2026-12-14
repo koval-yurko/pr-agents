@@ -6,8 +6,8 @@ import { CapReached, type Runner } from "../../core/src/opencode.ts";
 import { isLimit, Stop } from "./ask.ts";
 import { collectReview } from "./collect.ts";
 import { changesSince, lineText, readDiff } from "./diff.ts";
-import { find } from "./find.ts";
-import { group } from "./group.ts";
+import { type Candidate, find } from "./find.ts";
+import { baseId, group } from "./group.ts";
 import { cut, type Shared } from "./prompt.ts";
 import { rank } from "./rank.ts";
 import { recheck, writerWroteLast } from "./recheck.ts";
@@ -89,11 +89,13 @@ export async function runReview(context: RunContext, oc: Runner, dir: string, no
 
   const { files, leftOut } = selectFiles(diff.files);
   const shared: Shared = { context, input, diff, files };
+  const newId = (c: Candidate, taken: Set<string>) =>
+    findingId(c.path, lineText(dir, context.pr.headSha, c.path, c.line) ?? c.title, c.category, taken);
   const findAndGroup = async () => {
     if (!files.length) return { groups: [], stillOpen: [], failed: [] };
     try {
       const { candidates, failed } = await find(early, shared);
-      return { ...(await group(early, shared, candidates)), failed };
+      return { ...(await group(early, shared, candidates, (c) => newId(c, new Set()))), failed };
     } catch (e) {
       // All finders stopped at a limit: the review is not complete, but it did not fail.
       if (!isLimit(e)) {
@@ -114,9 +116,7 @@ export async function runReview(context: RunContext, oc: Runner, dir: string, no
 
   const taken = new Set(known.map((f) => f.id));
   const findings = ranked.posted.map((f): NewFinding => {
-    const id = f.returnOf
-      ? freeId(f.returnOf.replace(/-\d+$/, ""), taken)
-      : findingId(f.path, lineText(dir, context.pr.headSha, f.path, f.line) ?? f.title, f.category, taken);
+    const id = f.returnOf ? freeId(baseId(f.returnOf), taken) : newId(f, taken);
     taken.add(id);
     return {
       id, severity: f.severity, category: f.category, path: f.path, line: f.line,

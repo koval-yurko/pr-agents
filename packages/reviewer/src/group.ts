@@ -11,8 +11,12 @@ export interface Group {
   returnOf: string | null;
 }
 
-const answerSchema = z.object({
-  groups: z.array(z.object({ candidates: z.array(z.int()), known: z.string().nullable().default(null) })),
+/** An ID that is not known is a wrong answer. */
+const answerSchema = (known: KnownFinding[]) => z.object({
+  groups: z.array(z.object({
+    candidates: z.array(z.int()),
+    known: z.string().nullable().default(null).refine((id) => id === null || known.some((k) => k.id === id)),
+  })),
 });
 
 export const jsonLines = (items: object[]) => items.map((i) => JSON.stringify(i)).join("\n") || "none";
@@ -67,23 +71,45 @@ function knownNear(members: Candidate[], known: KnownFinding[]): KnownFinding | 
     .sort((a, b) => Number(a.status === "fixed") - Number(b.status === "fixed") || distance(a) - distance(b))[0];
 }
 
+/** The ID without the suffix of a collision. */
+export const baseId = (id: string): string => id.replace(/-\d+$/, "");
+
 const lead = (members: Candidate[]) => members.reduce((best, c) => (severityRank(c) < severityRank(best) ? c : best));
 
-export async function group(oc: Runner, s: Shared, candidates: Candidate[]): Promise<{ groups: Group[]; stillOpen: string[] }> {
+/** `idOf` gives the ID that a candidate gets as a new finding, without a suffix. */
+export async function group(
+  oc: Runner, s: Shared, candidates: Candidate[], idOf: (c: Candidate) => string,
+): Promise<{ groups: Group[]; stillOpen: string[] }> {
   const inDiff = candidates.filter((c) => s.files.some((f) => f.path === c.path));
   if (!inDiff.length) return { groups: [], stillOpen: [] };
   // A match needs the same file, so the model sees only these.
   const known = s.input.known.filter((k) => inDiff.some((c) => c.path === k.path));
 
   const joined: { members: Candidate[]; match?: KnownFinding }[] = [];
+  const ids = new Map(inDiff.map((c) => [c, idOf(c)]));
+  /** The nearest known finding that is not fixed, with the ID of a candidate or of the fixed match, at most 3 lines away. */
+  const knownById = (members: Candidate[], fixed?: KnownFinding): KnownFinding | undefined => {
+    const distance = (k: KnownFinding, from: Candidate[], first?: string) => Math.min(...from
+      .filter((c) => c.path === k.path && [ids.get(c), first].includes(baseId(k.id))).map((c) => Math.abs(c.line - k.line)));
+    const near = (k: KnownFinding) => distance(k, members, fixed && baseId(fixed.id));
+    // A nearer candidate with this ID is an equal line at another place, so the known finding belongs to that one.
+    return known.filter((k) => k.status !== "fixed" && near(k) <= 3 && near(k) <= distance(k, inDiff)).sort((a, b) => near(a) - near(b))[0];
+  };
+  const add = (members: Candidate[], answered?: KnownFinding): void => {
+    // The session can miss a match, and then a known finding would be posted again.
+    const match = answered && answered.status !== "fixed" ? answered : knownById(members, answered) ?? answered;
+    const others = members.filter((c) => c.path !== match?.path);
+    joined.push({ members: members.filter((c) => c.path === match?.path), match });
+    if (match && others.length) add(others);
+    else joined.push({ members: others });
+  };
   try {
-    const answer = await askJson(oc, { name: "group", model: s.context.config.models["reviewer.rank"], prompt: groupPrompt(s, inDiff, known) }, answerSchema);
+    const answer = await askJson(oc, { name: "group", model: s.context.config.models["reviewer.rank"], prompt: groupPrompt(s, inDiff, known) }, answerSchema(known));
     const left = new Set(inDiff.keys());
     for (const g of [...answer.groups, ...inDiff.map((_, i) => ({ candidates: [i], known: null }))]) {
       // delete is false for an index that does not exist or is already in a group.
       const members = g.candidates.filter((i) => left.delete(i)).map((i) => inDiff[i]!);
-      const match = known.find((k) => k.id === g.known);
-      joined.push({ members: members.filter((c) => c.path !== match?.path) }, { members: members.filter((c) => c.path === match?.path), match });
+      add(members, known.find((k) => k.id === g.known));
     }
   } catch {
     // Also after a limit: verify has its own part of the cost cap and can still check these candidates.

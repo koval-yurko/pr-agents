@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Stop } from "../src/ask.ts";
-import { group } from "../src/group.ts";
+import { group as groupWithIds } from "../src/group.ts";
 import { sharedPrompt } from "../src/prompt.ts";
 import { fakeRunner, sampleCandidate as candidate, sampleKnown as known, sampleShared } from "./samples.ts";
 
 const [open, withdrawn, person, fixed] = ["aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc", "dddddddddddd"];
+/** Without an ID for the candidates, only the answer of the session matches. */
+const group = (oc: Parameters<typeof groupWithIds>[0], s: Parameters<typeof groupWithIds>[1], candidates: Parameters<typeof groupWithIds>[2], id = "000000000000") =>
+  groupWithIds(oc, s, candidates, () => id);
 
 test("the candidate with the highest severity leads, and a forgotten candidate is its own group", async () => {
   const [a, b, c] = [candidate({ severity: "nit", title: "a" }), candidate({ title: "b" }), candidate({ line: 12, title: "c" })];
@@ -43,7 +46,7 @@ test("a match with a fixed finding comes back with returnOf", async () => {
 });
 
 test("a match in another file is refused", async () => {
-  const { oc, asks } = fakeRunner(() => ({ groups: [{ candidates: [0, 1], known: open }, { candidates: [2], known: "nothing" }] }));
+  const { oc, asks } = fakeRunner(() => ({ groups: [{ candidates: [0, 1], known: open }, { candidates: [2], known: null }] }));
   const [a, b, c] = [candidate(), candidate({ path: "src/b.ts" }), candidate({ title: "c" })];
   const s = sampleShared({ input: { known: [known({ id: open }), known({ id: fixed, path: "src/z.ts", title: "far away" })] } });
   // Only the candidate in the file of the known finding is dropped.
@@ -81,4 +84,48 @@ test("when the session fails, a known finding in the same file within 3 lines ma
   assert.deepEqual(await run([c], known({ id: fixed, status: "fixed" }), known({ id: open, line: 13 })), { groups: [], stillOpen: [open] });
   // Each line of the group counts: 13 joins 11 and is 3 lines from 16.
   assert.deepEqual(await run([c, candidate({ line: 13 })], known({ id: open, line: 16 })), { groups: [], stillOpen: [open] });
+});
+
+test("an unknown ID of a known finding is a wrong answer, so the session runs again", async () => {
+  const s = sampleShared({ input: { known: [known({ id: open }), known({ id: fixed, path: "src/z.ts" })] } });
+  for (const wrong of ["nothing", fixed]) {
+    const { oc, asks } = fakeRunner((_, nth) => ({ groups: [{ candidates: [0], known: nth === 1 ? wrong : open }] }));
+    assert.deepEqual(await group(oc, s, [candidate()]), { groups: [], stillOpen: [open] });
+    assert.equal(asks.length, 2);
+  }
+});
+
+test("a candidate without a match gets the near known finding with the same ID that is not fixed", async () => {
+  const run = (answer: object[], list: ReturnType<typeof known>[], found = [candidate({ line: 11 })], id = open) =>
+    group(fakeRunner(() => ({ groups: answer })).oc, sampleShared({ input: { known: list } }), found, id);
+  const none = { groups: [], stillOpen: [] };
+  const posted = (returnOf: string | null = null) => ({ groups: [{ candidate: candidate({ line: 11 }), returnOf }], stillOpen: [] });
+  // The answer says null, or it leaves the candidate out.
+  for (const answer of [[{ candidates: [0], known: null }], []]) {
+    assert.deepEqual(await run(answer, [known({ id: open, line: 14 })]), { groups: [], stillOpen: [open] });
+    assert.deepEqual(await run(answer, [known({ id: `${open}-2`, line: 8 })]), { groups: [], stillOpen: [`${open}-2`] });
+    assert.deepEqual(await run(answer, [known({ id: open, status: "withdrawn" })]), none);
+    assert.deepEqual(await run(answer, [known({ id: open, status: "resolved_by_person" })]), none);
+    // The same line of code at another place is another bug.
+    assert.deepEqual(await run(answer, [known({ id: open, line: 15 })]), posted());
+    assert.deepEqual(await run(answer, [known({ id: withdrawn })]), posted());
+    assert.deepEqual(await run(answer, [known({ id: open, status: "fixed" })]), posted());
+  }
+  // The nearest one wins.
+  assert.deepEqual((await run([], [known({ id: open, line: 13 }), known({ id: `${open}-2`, line: 12 })])).stillOpen, [`${open}-2`]);
+  // In a group of 2 files, only the candidate in the file of the known finding is dropped.
+  const b = candidate({ path: "src/b.ts" });
+  assert.deepEqual(await run([{ candidates: [0, 1], known: null }], [known({ id: open })], [candidate(), b]), { groups: [{ candidate: b, returnOf: null }], stillOpen: [open] });
+});
+
+test("a near known finding that is not fixed wins over a match with its fixed one", async () => {
+  const run = (id: string, ...list: ReturnType<typeof known>[]) => group(
+    fakeRunner(() => ({ groups: [{ candidates: [0], known: fixed }] })).oc, sampleShared({ input: { known: [known({ id: fixed, status: "fixed" }), ...list] } }), [candidate()], id);
+  const back = { groups: [{ candidate: candidate(), returnOf: fixed }], stillOpen: [] };
+  // Also when the candidate has another category and so another ID.
+  for (const id of [fixed, withdrawn]) {
+    assert.deepEqual(await run(id, known({ id: `${fixed}-2`, line: 13 })), { groups: [], stillOpen: [`${fixed}-2`] });
+    assert.deepEqual(await run(id, known({ id: `${fixed}-2`, line: 15 })), back);
+    assert.deepEqual(await run(id, known({ id: `${fixed}-2`, status: "fixed" })), back);
+  }
 });

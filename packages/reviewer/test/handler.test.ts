@@ -582,6 +582,28 @@ test("a force push back to the bug with a new commit on top gets a full review",
   assert.deepEqual(next.kind === "review" && [next.mode, next.findings], ["incremental", []]);
 });
 
+test("an answer without the match does not post a known finding again", async () => {
+  const { dir, push, threads } = wholeRun();
+  await push();
+  commit(dir, { "src/a.ts": code(11, 25) });
+  // The answer of the group session has no group at all.
+  const { review, check } = await push();
+  assert.deepEqual([review.kind === "review" && review.findings, check.title, threads.length], [[], "1 important", 1]);
+});
+
+test("2 equal lines at different places are 2 findings", async () => {
+  const id = findingId("src/a.ts", "same", "logic", new Set());
+  for (const line of [13, 25]) {
+    const { dir, context } = pr({ "src/a.ts": code().replace("line 11\n", "same\n").replace(`line ${line}\n`, "same\n") });
+    const { oc } = runner({ "find:logic": () => ({ candidates: [sampleCandidate({ line }), sampleCandidate()] }) });
+    assert.deepEqual((await review(context(), oc, dir)).findings.map((f) => [f.id, f.line]), [[id, 11], [`${id}-2`, line]]);
+    const second = await review(context({ known: [sampleKnown({ id })] }), oc, dir);
+    assert.deepEqual(second.findings.map((f) => [f.id, f.line]), [[`${id}-2`, line]]);
+    const third = await review(context({ known: [sampleKnown({ id }), sampleKnown({ id: `${id}-2`, line })] }), oc, dir);
+    assert.deepEqual(third.findings, []);
+  }
+});
+
 test("a person who resolved a thread causes 1 full review, and then the result is kept", async () => {
   const { dir, push, threads } = wholeRun();
   const { review } = await push();
