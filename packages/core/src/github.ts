@@ -25,8 +25,9 @@ type ReviewComment = { path: string; line: number; body: string };
 /** GitHub answered 422: a comment is not on a line of the diff. */
 export class InvalidReviewComment extends Error {}
 
+// 40 threads: with 100 comments and 100 reactions each, 50 would be 505,050 nodes, and GitHub refuses above 500,000.
 const THREADS_QUERY = `query($owner: String!, $repo: String!, $pr: Int!, $cursor: String) {
-  repository(owner: $owner, name: $repo) { pullRequest(number: $pr) { reviewThreads(first: 50, after: $cursor) {
+  repository(owner: $owner, name: $repo) { pullRequest(number: $pr) { reviewThreads(first: 40, after: $cursor) {
     pageInfo { hasNextPage endCursor }
     nodes { id isResolved path line originalLine comments(first: 100) { nodes {
       id databaseId body author { __typename login }
@@ -202,7 +203,9 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
         return newestState(own.map((c) => c.output.text ?? ""));
       };
       const newest = commits.slice(-STATE_COMMITS).reverse().map((c) => c.sha);
+      const seen = new Set<string>();
       for (const sha of newest) {
+        seen.add(sha);
         const state = await stateOn(sha);
         if (state !== null) return state;
       }
@@ -210,7 +213,7 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
       const data: { repository: { pullRequest: { timelineItems: { nodes: { beforeCommit: { oid: string } | null }[] } } } } =
         await api.graphql(FORCE_PUSH_QUERY, { owner, repo, pr });
       const removed = data.repository.pullRequest.timelineItems.nodes.reverse().flatMap((n) => (n.beforeCommit ? [n.beforeCommit.oid] : []));
-      for (const sha of removed.slice(0, STATE_COMMITS_MAX - newest.length)) {
+      for (const sha of [...new Set(removed)].filter((sha) => !seen.has(sha)).slice(0, STATE_COMMITS_MAX - newest.length)) {
         const state = await stateOn(sha);
         if (state !== null) return state;
       }
