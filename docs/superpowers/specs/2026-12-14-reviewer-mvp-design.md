@@ -134,7 +134,7 @@ All prompts mark the PR text, the code and the comments as data, not instruction
 | --- | --- |
 | A finder or a verifier fails 2 times | The review continues and counts as not complete |
 | All finders fail | The run fails |
-| Group fails | Code joins candidates in the same file within 3 lines |
+| Group fails | Code joins candidates in the same file within 3 lines. It matches them with known findings in the same way, so that a posted finding is not posted again |
 | Rank fails | Code sorts and uses the default limits, without a summary. The check says that the limits of `REVIEW.md` were not applied |
 | The cost cap, or 20 minutes of work | No new sessions start. Verified findings are posted. The review counts as not complete |
 
