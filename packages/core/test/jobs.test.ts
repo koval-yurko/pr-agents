@@ -13,7 +13,7 @@ import { prepare, type PrepareInput } from "../src/jobs/prepare.ts";
 import { publish, type PublishInput } from "../src/jobs/publish.ts";
 import type { withOpenCode } from "../src/opencode.ts";
 import type { Store } from "../src/store.ts";
-import { sampleContext, sampleResult } from "./samples.ts";
+import { reviewContext, sampleContext, sampleFinding, sampleResult, sampleReview } from "./samples.ts";
 
 const dir = () => mkdtempSync(join(tmpdir(), "job-"));
 
@@ -213,6 +213,11 @@ test("the first step of the agent job writes a valid failed result with no cost"
 
 // --- publish ---
 
+const fakeGh = (add: ReturnType<typeof recorder>["add"]): PublishInput["gh"] => ({
+  appSlug: "app", reviewThreads: async () => [], comment: add("comment"), checkRun: add("checkRun"), createReview: add("createReview"),
+  createReviewComment: add("createReviewComment"), replyToComment: add("replyToComment"), editReviewComment: add("editReviewComment"), resolveThread: add("resolveThread"),
+});
+
 function publishJob(result: AgentResult | string | null, over: Partial<PublishInput> = {}, context: RunContext = sampleContext()) {
   const r = recorder();
   const contextDir = dir(), resultDir = dir();
@@ -222,7 +227,7 @@ function publishJob(result: AgentResult | string | null, over: Partial<PublishIn
   const input: PublishInput = {
     contextDir, resultDir, agentJob: "success", runUrl: "https://run",
     expected: { agent: "reviewer", runId: context.runId, pr: 7, headSha: context.pr.headSha },
-    gh: { comment: r.add("comment"), checkRun: r.add("checkRun") },
+    gh: fakeGh(r.add),
     store: { finishRun: r.add("finishRun") },
     sendTrace: r.add("sendTrace") as PublishInput["sendTrace"],
     ...over,
@@ -277,7 +282,7 @@ test("a run that was cancelled before its job started costs nothing", async () =
 });
 
 test("a GitHub error still records the run, then fails the job", async () => {
-  const gh = { comment: async () => { throw new Error("403"); }, checkRun: async () => {} };
+  const gh = { ...fakeGh(() => async () => {}), comment: async () => { throw new Error("403"); } };
   const { r, done } = publishJob(sampleResult(), { gh });
   await assert.rejects(done, /403/);
   assert.deepEqual(r.names(), ["sendTrace", "finishRun"]);
@@ -288,6 +293,77 @@ test("a context that does not match the outputs of prepare is refused", async ()
   const { r, done } = publishJob(sampleResult(), { expected: { agent: "reviewer", runId: "other", pr: 7, headSha: "a" } });
   await assert.rejects(done, /context/);
   assert.deepEqual(r.log, []);
+});
+
+const closedRun = reviewContext({}, { trigger: "pr_closed" });
+const commandRun = (name: "review" | "feedback") =>
+  reviewContext({}, { trigger: "command", command: { name, agent: "reviewer", arg: "" } });
+const reviewed = (review: AgentResult["review"], over: Partial<AgentResult> = {}) => sampleResult({ actions: [], review, ...over });
+
+test("a review writes its comments and its check, then the run is recorded", async () => {
+  const { r, done } = publishJob(reviewed(sampleReview({ findings: [sampleFinding()] }), { status: "cap_reached" }), {}, reviewContext());
+  await done;
+  assert.deepEqual(r.names(), ["createReview", "checkRun", "sendTrace", "finishRun"]);
+  assert.equal((r.log.at(-1)![2] as any).status, "cap_reached");
+});
+
+test("a failed Reviewer review writes a neutral check, a failed close run writes nothing, a failed ping a comment", async () => {
+  const failed = sampleResult({ status: "failed", actions: [] });
+  for (const context of [reviewContext(), reviewContext({}, { trigger: "pr_opened" }), commandRun("review")]) {
+    const { r, done } = publishJob(failed, { agentJob: "failure" }, context);
+    await done;
+    assert.deepEqual(r.names(), ["checkRun", "sendTrace", "finishRun"]);
+    const check = r.log[0]![2] as any;
+    assert.deepEqual([check.name, check.conclusion], ["PR Agents Review", "neutral"]);
+    assert.match(check.title, /^Review did not finish/);
+    assert.match(check.summary, /https:\/\/run/);
+    assert.ok(!JSON.stringify(check).includes("<!--"));
+  }
+  for (const [context, names] of [[closedRun, []], [sampleContext(), ["comment"]], [commandRun("feedback"), ["comment"]]] as const) {
+    const { r, done } = publishJob(failed, { agentJob: "failure" }, context);
+    await done;
+    assert.deepEqual(r.names(), [...names, "sendTrace", "finishRun"]);
+  }
+});
+
+test("a review from another agent is invalid", async () => {
+  const context = reviewContext({}, { agent: "approvals" });
+  const { r, done } = publishJob(reviewed(sampleReview()), { expected: { agent: "approvals", runId: context.runId, pr: 7, headSha: context.pr.headSha } }, context);
+  await done;
+  assert.deepEqual(r.names(), ["comment", "sendTrace", "finishRun"]);
+  assert.equal((r.log.at(-1)![2] as any).status, "invalid_result");
+});
+
+test("a Reviewer result without a review, or with extra actions or a state, is invalid", async () => {
+  const review = sampleReview();
+  for (const result of [reviewed(undefined), reviewed(review, { actions: [{ type: "comment", body: "x" }] }), reviewed(review, { state: {} })]) {
+    const { r, done } = publishJob(result, {}, reviewContext());
+    await done;
+    assert.deepEqual(r.names(), ["checkRun", "sendTrace", "finishRun"]);
+    assert.match((r.log[0]![2] as any).title, /^Review did not finish/);
+    assert.equal((r.log.at(-1)![2] as any).status, "invalid_result");
+  }
+  const ping = publishJob(sampleResult({ review }));
+  await ping.done;
+  assert.equal((ping.r.log.at(-1)![2] as any).status, "invalid_result");
+});
+
+test("a cancelled review writes nothing to GitHub", async () => {
+  const { r, done } = publishJob(reviewed(sampleReview({ findings: [sampleFinding()] })), { agentJob: "cancelled" }, reviewContext());
+  await done;
+  assert.deepEqual(r.names(), ["sendTrace", "finishRun"]);
+  assert.equal((r.log[1]![2] as any).status, "cancelled");
+});
+
+test("a GitHub error in a review still gives a check without a state, then fails the job", async () => {
+  const r0 = recorder();
+  const gh = { ...fakeGh(r0.add), createReview: async () => { throw new Error("500"); } };
+  const { r, done } = publishJob(reviewed(sampleReview({ findings: [sampleFinding()] })), { gh }, reviewContext());
+  await assert.rejects(done, /500/);
+  assert.deepEqual(r0.names(), ["checkRun"]);
+  assert.match((r0.log[0]![2] as any).title, /^Review did not finish/);
+  assert.ok(!JSON.stringify(r0.log).includes("pr-agents-state"));
+  assert.equal((r.log.at(-1)![2] as any).status, "failed");
 });
 
 test("the collect job keeps all other fields of the context", async () => {

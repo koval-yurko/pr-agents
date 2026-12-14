@@ -1,4 +1,6 @@
-import type { Action, AgentResult } from "./artifacts.ts";
+import type { Action, AgentResult, RunContext } from "./artifacts.ts";
+import { byWriter, reviewInputSchema, type ReviewResult } from "./findings.ts";
+import { handlerKey } from "./handlers.ts";
 import { encodeState, stripMarkers } from "./state.ts";
 import { AGENTS, type AgentName } from "./types.ts";
 
@@ -56,4 +58,56 @@ function addState(writes: Write[], type: Write["type"], state: unknown): void {
   };
   if (target.type === "comment") target.body = join(target.body);
   else target.text = join(target.text);
+}
+
+const REVIEW_KINDS: Record<string, ReviewResult["kind"][]> = {
+  "reviewer:pr_opened": ["review", "kept"],
+  "reviewer:pr_pushed": ["review", "kept"],
+  "command:review": ["review"],
+  "reviewer:pr_closed": ["final"],
+  "command:feedback": ["feedback"],
+};
+
+/** A run that reviews has a review and nothing else. Each other run has none. */
+export function checkReviewResult(context: RunContext, result: AgentResult): void {
+  if (!REVIEW_KINDS[handlerKey(context)]) {
+    if (result.review) throw new InvalidResult("this run must not have a review");
+    return;
+  }
+  if (!result.review) throw new InvalidResult("the review is missing");
+  if (result.actions.length || result.state !== undefined) throw new InvalidResult("a review must not have actions or a state");
+  checkReview(context, result.review);
+}
+
+/** Throws when the review does not fit the run and the findings that the trusted collect job read. */
+export function checkReview(context: RunContext, review: ReviewResult): void {
+  const demand = (ok: unknown, message: string) => {
+    if (!ok) throw new InvalidResult(message);
+  };
+  demand(REVIEW_KINDS[handlerKey(context)]?.includes(review.kind), `this run must not have a review of the kind ${review.kind}`);
+  if (review.kind === "feedback") return;
+  const input = reviewInputSchema.safeParse(context.input);
+  if (!input.success) throw new InvalidResult("the context has no valid input for a review");
+  const { state } = input.data;
+  const known = new Map(input.data.known.map((f) => [f.id, f]));
+  const noDouble = (items: { id: string }[]) => demand(new Set(items.map((i) => i.id)).size === items.length, "a finding ID is there 2 times");
+
+  if (review.kind === "kept") {
+    demand(state?.reviewed?.fingerprint === review.fingerprint, "the kept review is for another diff");
+  } else if (review.kind === "final") {
+    noDouble(review.outcomes);
+    for (const o of review.outcomes) demand(known.has(o.id), `the finding ${o.id} is not known`);
+  } else {
+    noDouble(review.findings);
+    noDouble(review.rechecks);
+    for (const f of review.findings) {
+      demand(!known.has(f.id), `the new finding ${f.id} has a known ID`);
+      demand(f.path && !f.path.includes("\0") && !f.path.split("/").some((part) => part === "" || part === "." || part === ".."), "a path is not in the repo");
+    }
+    for (const r of review.rechecks) {
+      const finding = known.get(r.id);
+      demand(finding?.status === "open", `the finding ${r.id} is not an open one`);
+      demand(r.verdict !== "withdrawn" || finding!.replies.some(byWriter), "nobody with write access said that the finding is wrong");
+    }
+  }
 }

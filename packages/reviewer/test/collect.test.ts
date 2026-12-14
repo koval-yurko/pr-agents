@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { encodeFindingMarker, reviewInputSchema, type CheckFinding, type ReviewState } from "../../core/src/findings.ts";
 import type { GitHub, Thread } from "../../core/src/github.ts";
-import { sampleContext } from "../../core/test/samples.ts";
+import { renderComment } from "../../core/src/review-render.ts";
+import { sampleContext, sampleFinding } from "../../core/test/samples.ts";
 import { collectReview } from "../src/collect.ts";
 
 const SLUG = "pr-agents-reviewer";
@@ -111,4 +112,14 @@ test("a deleted user has no permission, and none is asked", async () => {
   const { gh, asked } = fakeGh({ threads: [t] });
   assert.equal((await run(gh)).known[0]!.replies[0]!.by.permission, "none");
   assert.deepEqual(asked, []);
+});
+
+test("the title of a posted comment comes back from collect", async () => {
+  const back = async (title: string) =>
+    (await run(fakeGh({ threads: [thread({ body: renderComment(sampleFinding({ title }), "r1") })] }).gh)).known[0]!.title;
+  for (const title of ["`lastItems` returns one item too many", "a | b", "C:\\x\\"]) {
+    assert.equal((await back(title)).replaceAll("\u200b", ""), title);
+  }
+  assert.equal(await back("`a ** b` is\n\n**wrong**"), "`a \u2217\u2217 b` is \u2217\u2217wrong\u2217\u2217");
+  assert.equal(await back(" \n "), "Finding without a title");
 });

@@ -33,6 +33,8 @@ export const reviewStateSchema = z.strictObject({
   openImportant: z.array(id),
   /** Only findings without a thread. */
   findings: z.array(checkFindingSchema),
+  /** The reviewed commit moved after incomplete reviews, so a part of the PR was never reviewed. */
+  partial: z.literal(true).optional(),
 });
 export type ReviewState = z.infer<typeof reviewStateSchema>;
 
@@ -40,6 +42,9 @@ export const personSchema = z.strictObject({ login: z.string(), isBot: z.boolean
 export type Person = z.infer<typeof personSchema>;
 export const replySchema = z.strictObject({ githubId: z.string(), by: personSchema, isReviewer: z.boolean(), body: z.string() });
 export type Reply = z.infer<typeof replySchema>;
+/** A person who can write to the repo. Only their word has weight. */
+export const byWriter = ({ by, isReviewer }: Reply): boolean =>
+  !isReviewer && !by.isBot && (by.permission === "admin" || by.permission === "write");
 export const reactionSchema = z.strictObject({ githubId: z.string(), by: personSchema, value: z.enum(["up", "down"]) });
 export type Reaction = z.infer<typeof reactionSchema>;
 

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { RunContext } from "../../core/src/artifacts.ts";
-import { type KnownFinding, type Recheck, type Reply, verdictSchema } from "../../core/src/findings.ts";
+import { byWriter, type KnownFinding, type Recheck, verdictSchema } from "../../core/src/findings.ts";
 import type { Runner } from "../../core/src/opencode.ts";
 import { askEach, askJson } from "./ask.ts";
 import { severityRank } from "./find.ts";
@@ -11,10 +11,6 @@ const MAX_TEXT = 1000;
 const MAX_DIFF_BYTES = 200 * 1024;
 
 const answerSchema = z.object({ verdict: verdictSchema, reason: z.string(), reply: z.string().nullable().default(null) });
-
-/** A person who can write to the repo. Only their word has weight. */
-const byWriter = ({ by, isReviewer }: Reply): boolean =>
-  !isReviewer && !by.isBot && (by.permission === "admin" || by.permission === "write");
 
 /** The thread ends with a comment that gets 1 reply when the thread stays open. */
 export function writerWroteLast(f: KnownFinding): boolean {
