@@ -58,9 +58,9 @@ Your last message is only 1 JSON object, without other text:
 /** Never throws. */
 export async function verify(
   oc: Runner, s: Shared, groups: Group[],
-): Promise<{ verified: Verified[]; skipped: number; failed: number; stop: "cost" | "time" | null }> {
+): Promise<{ verified: Verified[]; skipped: number; failed: number }> {
   const queue = [...groups].sort((a, b) => severityRank(a.candidate) - severityRank(b.candidate)).slice(0, MAX_VERIFICATIONS);
-  const { results, stop } = await askEach(queue, async ({ candidate, returnOf }): Promise<Verified | "refuted"> => {
+  const results = await askEach(queue, async ({ candidate, returnOf }): Promise<Verified | "refuted"> => {
     const answer = await askJson(oc, {
       name: `verify:${candidate.path}:${candidate.line}`, model: s.context.config.models["reviewer.verify"], prompt: verifierPrompt(s, candidate),
     }, answerSchema);
@@ -71,6 +71,5 @@ export async function verify(
     // The rest got no session, or a limit stopped it.
     skipped: groups.length - results.filter((r) => r !== undefined).length,
     failed: results.filter((r) => r === "failed").length,
-    stop,
   };
 }

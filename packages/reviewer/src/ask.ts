@@ -41,21 +41,21 @@ export async function askJson<T>(oc: Runner, input: { name: string; model: Model
  */
 export async function askEach<T, R>(
   items: T[], work: (item: T) => Promise<R>,
-): Promise<{ results: (R | "failed" | undefined)[]; stop: "cost" | "time" | null }> {
+): Promise<(R | "failed" | undefined)[]> {
   const results: (R | "failed" | undefined)[] = items.map(() => undefined);
   let started = 0;
-  let stop: "cost" | "time" | null = null;
+  let stopped = false;
   const worker = async () => {
-    while (!stop && started < items.length) {
+    while (!stopped && started < items.length) {
       const i = started++;
       try {
         results[i] = await work(items[i]!);
       } catch (e) {
-        if (isLimit(e)) stop ??= e instanceof Stop ? e.reason : "cost";
+        if (isLimit(e)) stopped = true;
         else results[i] = "failed";
       }
     }
   };
   await Promise.all(Array.from({ length: AT_THE_SAME_TIME }, worker));
-  return { results, stop };
+  return results;
 }

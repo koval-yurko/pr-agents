@@ -34,7 +34,7 @@ test("verify runs 4 at the same time, at most 20, important first", async () => 
     ...Array.from({ length: 12 }, (_, i) => `verify:src/a.ts:${i + 1}`), ...Array.from({ length: 8 }, (_, i) => `verify:src/nit.ts:${i + 1}`),
   ]);
   assert.equal(result.verified.length, 20);
-  assert.deepEqual([result.skipped, result.failed, result.stop], [3, 0, null]);
+  assert.deepEqual([result.skipped, result.failed], [3, 0]);
 });
 
 test("a refuted candidate is dropped, and the verifier sets the severity", async () => {
@@ -44,7 +44,7 @@ test("a refuted candidate is dropped, and the verifier sets the severity", async
   const kept = groupOf({ line: 2, explanation: "why", fix: "do this" }, "aaaaaaaaaaaa");
   const s = sampleShared();
   assert.deepEqual(await verify(oc, s, [groupOf({ line: 1 }), kept]), {
-    verified: [{ ...kept.candidate, severity: "nit", reasoning: "R", returnOf: "aaaaaaaaaaaa" }], skipped: 0, failed: 0, stop: null,
+    verified: [{ ...kept.candidate, severity: "nit", reasoning: "R", returnOf: "aaaaaaaaaaaa" }], skipped: 0, failed: 0,
   });
   assert.deepEqual(asks[0]!.model, s.context.config.models["reviewer.verify"]);
   assert.ok(asks[0]!.prompt.startsWith(sharedPrompt(s)));
@@ -56,12 +56,12 @@ test("a verifier that fails 2 times is counted, and its candidate is not verifie
   const { oc, asks } = fakeRunner((name, nth) => (name.endsWith(":1") ? { verdict: "confirmed", reasoning: "R" } : nth === 1 ? "no JSON" : confirmed));
   const result = await verify(oc, sampleShared(), lines(2));
   assert.deepEqual(result.verified.map((v) => v.line), [2]);
-  assert.deepEqual([result.skipped, result.failed, result.stop], [0, 1, null]);
+  assert.deepEqual([result.skipped, result.failed], [0, 1]);
   assert.equal(asks.length, 4);
 });
 
-test("at the cap verify returns what it has, with stop cost", async () => {
-  for (const [error, stop] of [[new CapReached(3), "cost"], [new Stop("cost"), "cost"], [new Stop("time"), "time"]] as const) {
+test("at a limit verify returns what it has", async () => {
+  for (const error of [new CapReached(3), new Stop("cost"), new Stop("time")]) {
     const { oc, asks } = fakeRunner(() => confirmed);
     const limited: typeof oc = {
       ...oc,
@@ -75,13 +75,13 @@ test("at the cap verify returns what it has, with stop cost", async () => {
     };
     const result = await verify(limited, sampleShared(), lines(22));
     assert.deepEqual(result.verified.map((v) => v.line), [1, 3, 4]);
-    assert.deepEqual([result.skipped, result.failed, result.stop], [19, 0, stop]);
+    assert.deepEqual([result.skipped, result.failed], [19, 0]);
     assert.equal(asks.length, 4);
   }
 });
 
 test("without groups verify starts no session", async () => {
   const { oc, asks } = fakeRunner(() => confirmed);
-  assert.deepEqual(await verify(oc, sampleShared(), []), { verified: [], skipped: 0, failed: 0, stop: null });
+  assert.deepEqual(await verify(oc, sampleShared(), []), { verified: [], skipped: 0, failed: 0 });
   assert.equal(asks.length, 0);
 });

@@ -95,7 +95,7 @@ export async function recheck(oc: Runner, input: {
   const { context, final } = input;
   const findings = [...input.findings].sort((a, b) => severityRank(a) - severityRank(b)).slice(0, input.limit ?? undefined);
 
-  const { results } = await askEach(findings, async (f): Promise<Recheck> => {
+  const results = await askEach(findings, async (f): Promise<Recheck> => {
     const answerPerson = !final && writerWroteLast(f);
     const answer = await askJson(oc, {
       name: `recheck:${f.id}`, model: context.config.models.judge, prompt: recheckPrompt(f, input.changes(f.path), final, answerPerson),
