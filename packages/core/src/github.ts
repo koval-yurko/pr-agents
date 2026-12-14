@@ -1,5 +1,6 @@
 import { Octokit } from "@octokit/rest";
 import { PERMISSIONS, type Permission, type RunContext } from "./artifacts.ts";
+import type { FilePatch, PrCommit } from "../../steward/src/signals.ts";
 import type { CheckWrite } from "./publish-validate.ts";
 import type { PrFacts } from "./route.ts";
 import { DISPATCH_EVENT } from "./steward.ts";
@@ -46,6 +47,11 @@ function toPrData(data: PullFields, fullName: string, merged: boolean): PrData {
   };
 }
 
+export const contextPr = (pr: PrData): RunContext["pr"] => ({
+  number: pr.number, title: pr.title, body: pr.body, author: pr.author.login, headSha: pr.headSha, headRef: pr.headRef,
+  baseSha: pr.baseSha, baseRef: pr.baseRef, isFork: pr.isFork, isDraft: pr.isDraft, createdAt: pr.createdAt,
+});
+
 export interface Thread {
   threadId: string; commentId: number; path: string; line: number; isResolved: boolean; body: string;
   reactions: { githubId: string; login: string; isBot: boolean; value: "up" | "down" }[];
@@ -89,6 +95,17 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
       return await call;
     } catch (e) {
       if ((e as { status?: number }).status === 404) return null;
+      throw e;
+    }
+  };
+
+  /** shortcut: the first 300 files of a change, and GitHub gives no patch for a very large file; read more pages when a signal needs them. */
+  const filePatches = async (call: Promise<{ data: { files?: { filename: string; patch?: string }[] } }>): Promise<FilePatch[]> => {
+    try {
+      return ((await call).data.files ?? []).flatMap((f) => (f.patch ? [{ path: f.filename, patch: f.patch }] : []));
+    } catch (e) {
+      // GitHub does not know the commit. The 2 calls have different answers for it.
+      if ([404, 422].includes((e as { status?: number }).status ?? 0)) return [];
       throw e;
     }
   };
@@ -174,6 +191,23 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
     async comment(pr: number, body: string): Promise<void> {
       await api.rest.issues.createComment({ owner, repo, issue_number: pr, body });
     },
+
+    /** Edits the comment, or posts a new one when it is gone. Returns its ID. */
+    async upsertComment(pr: number, id: number | null, body: string): Promise<number> {
+      if (id !== null && await orNull(api.rest.issues.updateComment({ owner, repo, comment_id: id, body }))) return id;
+      return (await api.rest.issues.createComment({ owner, repo, issue_number: pr, body })).data.id;
+    },
+
+    /** Oldest first. GitHub gives 250 at most. */
+    async prCommits(pr: number): Promise<PrCommit[]> {
+      const commits = await api.paginate(api.rest.pulls.listCommits, { owner, repo, pull_number: pr, per_page: 100 });
+      return commits.map(({ sha, commit: c }) => ({ sha, message: c.message, authorEmail: c.author?.email ?? "", date: c.committer?.date ?? c.author?.date ?? "" }));
+    },
+
+    /** The changes between 2 commits. [] when GitHub does not know a commit, for example after a force push. */
+    patches: (before: string, after: string) => filePatches(api.rest.repos.compareCommitsWithBasehead({ owner, repo, basehead: `${before}...${after}` })),
+
+    commitPatches: (sha: string) => filePatches(api.rest.repos.getCommit({ owner, repo, ref: sha })),
 
     async checkRun(headSha: string, check: Omit<CheckWrite, "type"> & { annotations?: Annotation[] }): Promise<void> {
       const { name, conclusion, title, summary, text, annotations } = check;

@@ -1,5 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
-import type { Permission, Trigger } from "./artifacts.ts";
+import type { Permission, RunContext, Trigger } from "./artifacts.ts";
+import type { Stage } from "./config.ts";
 import type { Category, Severity } from "./findings.ts";
 import type { AttemptRow, SignalRow, Watch } from "./steward.ts";
 import type { AgentName } from "./types.ts";
@@ -18,6 +19,12 @@ export interface RunStart {
   cap_usd: number;
   trace_id: string;
 }
+
+/** The row of a run that starts now. */
+export const runStart = (c: RunContext, stage: Stage): RunStart => ({
+  id: c.runId, repo: c.repo, pr: c.pr.number, agent: c.agent, trigger: c.trigger, head_sha: c.pr.headSha, agent_version: c.agentVersion,
+  model: c.config.models[stage].model, level: null, review_md_hash: null, cap_usd: c.config.capsUsd[c.agent], trace_id: c.traceId,
+});
 
 export interface RunEnd {
   status: "done" | "cap_reached" | "failed" | "cancelled" | "invalid_result";
@@ -87,12 +94,16 @@ export interface Store {
   watch(repo: string, pr: number): Promise<Watch | "none" | null>;
   /** Creates the row, or changes only the given fields. With `unlessStopped`, a row with the status `stopped` stays as it is. */
   saveWatch(repo: string, pr: number, change: Partial<Watch>, unlessStopped?: true): Promise<boolean>;
+  /** The newest 1000 rows of each table, oldest first. */
   history(repo: string, pr: number): Promise<{ attempts: AttemptRow[]; signals: SignalRow[] } | null>;
   /** Replaces the rows with the same run and key. */
   saveAttempts(rows: AttemptRow[]): Promise<boolean>;
   /** Keeps existing rows, so `at` stays the first time. */
   saveSignals(rows: SignalRow[]): Promise<boolean>;
 }
+
+/** The default limit of PostgREST. Without an order, it could cut the newest rows. */
+const HISTORY_ROWS = 1000;
 
 /** No method throws: without Supabase the agents still run, and the caps per run and per key stay. */
 export function openStore(url: string, key: string, timeoutMs = 5_000): Store {
@@ -152,9 +163,10 @@ export function openStore(url: string, key: string, timeoutMs = 5_000): Store {
       }) === true;
     },
     async history(repo, pr) {
-      const read = <T>(table: string) => call<T[]>(`${table} read`, (db) => db.from(table).select("*").eq("repo", repo).eq("pr", pr) as PromiseLike<{ data: T[]; error: unknown }>);
-      const [attempts, signals] = await Promise.all([read<AttemptRow>("steward_attempts"), read<SignalRow>("steward_signals")]);
-      return attempts && signals && { attempts, signals };
+      const read = <T>(table: string, time: string) => call<T[]>(`${table} read`, (db) => db.from(table).select("*").eq("repo", repo).eq("pr", pr)
+        .order(time, { ascending: false }).limit(HISTORY_ROWS) as PromiseLike<{ data: T[]; error: unknown }>);
+      const [attempts, signals] = await Promise.all([read<AttemptRow>("steward_attempts", "created_at"), read<SignalRow>("steward_signals", "at")]);
+      return attempts && signals && { attempts: attempts.reverse(), signals: signals.reverse() };
     },
     saveAttempts: (rows) => save("steward_attempts", rows, "repo,pr,run_id,key"),
     saveSignals: (rows) => save("steward_signals", rows, "repo,pr,commit_sha,kind", true),

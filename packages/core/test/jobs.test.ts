@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { type AgentResult, readArtifact, type RunContext, writeArtifact } from "../src/artifacts.ts";
 import { ConfigError } from "../src/config.ts";
 import { type GitHub, InvalidReviewComment, type PrData } from "../src/github.ts";
-import type { Handler } from "../src/handlers.ts";
+import type { Collected, CollectTools, Handler } from "../src/handlers.ts";
 import { runAgent } from "../src/jobs/agent.ts";
 import { collect } from "../src/jobs/collect.ts";
 import { prepare, type PrepareInput } from "../src/jobs/prepare.ts";
@@ -76,7 +76,7 @@ test("an automatic run gets the state and no reaction", async () => {
 });
 
 test("prepare says if the run needs collect, and then does not read the state", async () => {
-  const collecting: Handler = { ...noop, collect: async () => ({}) };
+  const collecting: Handler = { ...noop, collect: async () => ({ input: {} }) };
   const { input } = setup({ ...pushEvent, handlers: { "reviewer:pr_pushed": collecting } }, { readState: () => assert.fail("readState") });
   assert.equal((await prepare(input)).collect, "true");
   assert.equal(readArtifact(input.contextDir, "context").state, null);
@@ -550,18 +550,36 @@ test("a feedback reply that GitHub refuses does not write a check over the revie
   assert.equal((r.log.at(-1)![2] as any).status, "failed");
 });
 
+const tools: CollectTools = { store: {} as Store, ownAppIds: [], as: () => assert.fail("as") };
+
 test("the collect job keeps all other fields of the context", async () => {
   const contextDir = dir();
   const before = sampleContext({ command: null, trigger: "pr_opened", state: { keep: 1 } });
   writeArtifact(contextDir, "context", before);
   const gh = { appSlug: "app" } as GitHub;
-  const handlers = { "reviewer:pr_opened": { stage: "reviewer.find", collect: async (c, g) => ({ slug: g.appSlug, repo: c.repo }), run: noop.run } satisfies Handler };
-  await collect({ contextDir, gh, handlers });
+  const handlers = { "reviewer:pr_opened": { stage: "reviewer.find", collect: async (c, g) => ({ input: { slug: g.appSlug, repo: c.repo } }), run: noop.run } satisfies Handler };
+  assert.deepEqual(await collect({ contextDir, gh, tools, handlers }), { run: "true", head_sha: before.pr.headSha });
   assert.deepEqual(readArtifact(contextDir, "context"), { ...before, input: { slug: "app", repo: "o/r" } });
 });
 
-test("the collect job fails without a collect handler", async () => {
+test("collect says run=false for null and gives the head commit of the plan", async () => {
+  const contextDir = dir();
+  const before = sampleContext({ agent: "steward", command: null, trigger: "ci_completed" });
+  writeArtifact(contextDir, "context", before);
+  const pr = { ...before.pr, headSha: "9".repeat(40) };
+  const go = (answer: Collected) => collect({
+    contextDir, gh: {} as GitHub, tools, runId: before.runId,
+    handlers: { "steward:ci_completed": { ...noop, plans: true, collect: async (_c, _gh, t) => (assert.equal(t, tools), answer) } },
+  });
+  assert.deepEqual(await go(null), { run: "false", head_sha: before.pr.headSha });
+  assert.deepEqual(readArtifact(contextDir, "context"), before);
+  assert.deepEqual(await go({ input: { a: 1 }, pr }), { run: "true", head_sha: pr.headSha });
+  assert.deepEqual(readArtifact(contextDir, "context"), { ...before, pr, input: { a: 1 } });
+});
+
+test("the collect job fails without a collect handler, and for the context of another run", async () => {
   const contextDir = dir();
   writeArtifact(contextDir, "context", sampleContext());
-  await assert.rejects(collect({ contextDir, gh: {} as GitHub, handlers: {} }), /no collect/);
+  await assert.rejects(collect({ contextDir, gh: {} as GitHub, tools, handlers: {} }), /no collect/);
+  await assert.rejects(collect({ contextDir, gh: {} as GitHub, tools, handlers: {}, runId: "other" }), /does not match/);
 });

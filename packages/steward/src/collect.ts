@@ -1,0 +1,209 @@
+import type { RunContext } from "../../core/src/artifacts.ts";
+import { type FailingCheck, type HeadChecks, readChecks } from "../../core/src/checks.ts";
+import { byWriter } from "../../core/src/findings.ts";
+import { contextPr, type GitHub } from "../../core/src/github.ts";
+import type { Collected, CollectTools } from "../../core/src/handlers.ts";
+import { optedOut } from "../../core/src/route.ts";
+import { unwatchedWorkflows } from "../../core/src/stale-list.ts";
+import { guard, isAttempt } from "../../core/src/steward-guard.ts";
+import { renderLimit, renderStatus, renderStopped } from "../../core/src/steward-render.ts";
+import { type AttemptRow, LIMITS, type Problem, type SignalRow, type StewardPlan, WATCH_LABEL, WORK_LABEL } from "../../core/src/steward.ts";
+import { runStart } from "../../core/src/store.ts";
+import { collectReview } from "../../reviewer/src/collect.ts";
+import { baseId } from "../../reviewer/src/group.ts";
+import { cut } from "../../reviewer/src/prompt.ts";
+import { readRules } from "../../reviewer/src/rules.ts";
+import { findReverts, findRewritten, findStillFailing, ourCommits } from "./signals.ts";
+
+const REVIEW_ASKS = 12;
+const REVIEW_WAIT_MS = 10_000;
+const REWRITTEN_MS = 24 * 60 * 60 * 1000;
+const MAX_EARLIER = 10;
+const MAX_NAMES = 10;
+// With these limits, 10 problems stay below the size limit of context.json.
+const MAX_LABEL = 200;
+const MAX_TITLE = 500;
+const MAX_TEXT = 10_000;
+const THIN_WORKFLOW = ".github/workflows/pr-agents.yml";
+
+const BLOCKED = { limit: "my attempts did not solve it", explained: "I explained it in a comment", reverted: "a person reverted my fix" };
+const PAUSED = {
+  in_row: `paused: ${LIMITS.inRow} pushes in a row without a push by a person`,
+  in_hour: `paused: ${LIMITS.inHour} pushes in 1 hour`,
+};
+
+/** JSON writes a control character with 6 bytes, and a model cannot use it. */
+const clean = (text: string): string => text.replace(/[\0-\x08\x0b-\x1f]/g, " ");
+const text = (value: string, max = MAX_TEXT): string => cut(clean(value), max);
+const log = (what: string, e: unknown) => console.warn(`::warning::${what} failed: ${(e as Error).message.replaceAll("\n", " ")}`);
+const names = (all: string[]): string => all.slice(0, MAX_NAMES).join(", ") + (all.length > MAX_NAMES ? ` and ${all.length - MAX_NAMES} more` : "");
+
+const checkLabel = (name: string): string => `check \`${text(name, MAX_LABEL).replaceAll("`", "'")}\``;
+
+/** Trusted job, first in the queue of the PR: reads the PR of now and lists the work. null: there is no work. */
+export async function planSteward(
+  context: RunContext, gh: GitHub, tools: CollectTools, o: { now?: () => Date; wait?: (ms: number) => Promise<void> } = {},
+): Promise<Collected> {
+  const { store } = tools;
+  const { repo } = context;
+  const number = context.pr.number;
+  const now = o.now ?? (() => new Date());
+  const wait = o.wait ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms)));
+  const end = (reason: string): null => {
+    console.log(`The Steward has no work: ${reason}`);
+    return null;
+  };
+
+  let pr = await gh.pr(number);
+  if (pr.state === "closed") return end("the PR is closed");
+  const watch = await store.watch(repo, number);
+  if (watch === null) return end("the store does not answer");
+  if (watch === "none" || watch.status !== "watching") return end("the PR is not watched");
+  // `fix` adds the label before it saves the watch, so a label that is missing now is really gone.
+  if (!pr.labels.includes(WATCH_LABEL)) pr = await gh.pr(number);
+  if (!pr.labels.includes(WATCH_LABEL)) {
+    if (await store.saveWatch(repo, number, { status: "stopped" })) await gh.comment(number, renderStopped());
+    return end("the label is missing");
+  }
+  const history = await store.history(repo, number);
+  if (!history) return end("the store does not answer");
+
+  let g = guard({ watch, ...history }, now());
+  let workflows: string[] = [];
+  const status = async (text: string): Promise<void> => {
+    try {
+      const thin = workflows.length ? await gh.defaultBranchFile(THIN_WORKFLOW) : null;
+      const unwatched = thin === null ? [] : unwatchedWorkflows({ onHead: workflows, thinWorkflowYaml: thin });
+      const id = await gh.upsertComment(number, watch.comment_id, renderStatus({ now: text, pushesInRow: g.pushesInRow, unwatched }));
+      if (id !== watch.comment_id) await store.saveWatch(repo, number, { comment_id: id });
+    } catch (e) {
+      log("The status comment", e);
+    }
+  };
+  const endWith = async (text: string): Promise<null> => {
+    await status(text);
+    return end(text);
+  };
+  if (optedOut("steward", pr.body)) return endWith("paused: the PR description turns me off");
+
+  const { headSha } = pr;
+  const readAt = async (sha: string): Promise<HeadChecks> =>
+    readChecks(await gh.rawChecks(sha), { ownAppIds: tools.ownAppIds, reviewerAppId: tools.ownAppIds[0]!, now: now() });
+  let checks = await readAt(headSha);
+  workflows = checks.workflows;
+
+  const signals = await newSignals(context, gh, history, checks.failing, headSha, now());
+  // The store logs an error itself.
+  if (signals.length) await store.saveSignals(signals);
+  g = guard({ watch, attempts: history.attempts, signals: [...history.signals, ...signals] }, now());
+
+  const earlier = (key: string): Problem["earlier"] => history.attempts
+    .filter((a) => a.key === key && ["pushed", "failed", "flaky", "explained"].includes(a.result)).slice(-MAX_EARLIER)
+    .map((a) => ({ result: a.result, commit: a.commit_sha, text: text(a.text, 2000) }));
+  let problems: Problem[];
+  if (await gh.waitMergeable(number, o.wait) === false) {
+    problems = [{ kind: "conflict", key: "conflict", label: "merge conflict", earlier: earlier("conflict") }];
+  } else {
+    for (let ask = 0; ; ask++) {
+      if (checks.running.length) return endWith(`waiting for the checks: ${names(checks.running.map((key) => text(key.replace(/^(check:\d+|status):/, ""), MAX_LABEL)))}`);
+      if (checks.review.state !== "pending") break;
+      if (ask === REVIEW_ASKS) return endWith("waiting for the review");
+      await wait(REVIEW_WAIT_MS);
+      checks = await readAt(headSha);
+    }
+    problems = [
+      ...checks.failing.map((c): Problem => ({
+        kind: "check", key: c.key, label: checkLabel(c.name), earlier: earlier(c.key), title: text(c.title, MAX_TITLE), summary: text(c.summary),
+        url: c.url, workflow: c.workflow, failsOnBase: false, passedBefore: c.passedBefore, jobIds: c.jobIds, log: "",
+      })),
+      ...(await openFindings(context, tools, checks.review, headSha)).map((f): Problem => ({ ...f, earlier: earlier(f.key) })),
+    ];
+  }
+
+  // Saved first: a comment without its row would come again in each run.
+  const postOnce = async (key: string, kind: AttemptRow["kind"], body: string): Promise<void> => {
+    if (g.limitPosted(key)) return;
+    const row: AttemptRow = { repo, pr: number, run_id: context.runId, key, kind, result: "limit", head_sha: headSha, commit_sha: null, text: "", created_at: now().toISOString() };
+    if (await store.saveAttempts([row])) await gh.comment(number, body);
+  };
+  const open: Problem[] = [];
+  const left: string[] = [];
+  for (const p of problems) {
+    const blocked = g.blocked(p.key);
+    if (!blocked) {
+      open.push(p);
+      continue;
+    }
+    left.push(`${p.label} (${BLOCKED[blocked]})`);
+    if (blocked !== "limit") continue;
+    const tries = history.attempts.filter((a) => a.key === p.key && isAttempt(a)).slice(-LIMITS.attempts)
+      .map((a) => `${a.commit_sha ? `\`${a.commit_sha.slice(0, 7)}\` ` : ""}${a.text || "The attempt failed."}`);
+    await postOnce(p.key, p.kind, renderLimit({ kind: "limit", label: p.label, tries }));
+  }
+  if (!open.length) return endWith(left.length ? `waiting for a person: ${names(left)}` : "waiting: I found no merge conflict, no failing check and no open Important finding");
+  if (g.pause) {
+    await postOnce(`pause:${g.pause}`, "pause", renderLimit({ kind: g.pause }));
+    return endWith(PAUSED[g.pause]);
+  }
+  const cap = context.config.monthlyCapUsd;
+  if ((await store.monthCost(repo) ?? 0) >= cap) return endWith(`paused: the monthly budget of $${cap} is used`);
+
+  const chosen = open.slice(0, LIMITS.problems);
+  await addDetails(gh, chosen, async () => (await readAt(pr.baseSha)).failing);
+  const { rules, rulesLeftOut } = await readRules(gh, number, ["CLAUDE.md", "AGENTS.md"]);
+  if (rulesLeftOut.length) console.log(`These rules are too large: ${rulesLeftOut.join(", ")}`);
+
+  const input: StewardPlan = { problems: chosen, rules, pushesInRow: g.pushesInRow };
+  const current = contextPr(pr);
+  await store.startRun(runStart({ ...context, pr: current }, "steward"));
+  await gh.addLabel(number, WORK_LABEL);
+  await status(`working on the ${names(chosen.map((p) => p.label))}`);
+  return { input, pr: current };
+}
+
+/** What people did to our commits. A signal that is saved already is not new: its first time must stay. */
+async function newSignals(
+  context: RunContext, gh: GitHub, h: { attempts: AttemptRow[]; signals: SignalRow[] }, failing: FailingCheck[], headSha: string, now: Date,
+): Promise<SignalRow[]> {
+  const ours = ourCommits(h.attempts);
+  if (!ours.length) return [];
+  const has = (rows: SignalRow[], sha: string, kind: SignalRow["kind"]) => rows.some((s) => s.commit_sha === sha && s.kind === kind);
+  const found = [...findReverts(await gh.prCommits(context.pr.number), ours), ...findStillFailing(failing, ours, headSha, now)];
+
+  const recent = context.push ? ours.filter((r) => now.getTime() - Date.parse(r.created_at) <= REWRITTEN_MS
+    && !has([...h.signals, ...found], r.commit_sha, "reverted") && !has(h.signals, r.commit_sha, "rewritten")) : [];
+  if (recent.length) {
+    const removed = await gh.patches(context.push!.before, context.push!.after);
+    if (removed.length) found.push(...findRewritten(removed, await Promise.all(recent.map(async (row) => ({ row, added: await gh.commitPatches(row.commit_sha) }))), now));
+  }
+  return found.filter((s) => !has(h.signals, s.commit_sha, s.kind));
+}
+
+/** The open Important findings of a complete review of the head commit. */
+async function openFindings(context: RunContext, tools: CollectTools, review: HeadChecks["review"], headSha: string) {
+  if (review.state !== "done" || review.slug === null) return [];
+  const { state, known } = await collectReview({ ...context, agent: "reviewer" }, tools.as(tools.ownAppIds[0]!, review.slug), review.slug);
+  if (state?.reviewed?.sha !== headSha) return [];
+  const seen = new Set<string>();
+  return known.flatMap((f) => {
+    const key = `finding:${baseId(f.id)}`;
+    // 2 findings can have the same ID before the suffix. The next run takes the other one.
+    if (f.severity !== "important" || f.status !== "open" || f.replies.some(byWriter) || seen.has(key)) return [];
+    seen.add(key);
+    return [{ kind: "finding" as const, key, label: text(`review finding in ${f.path}:${f.line}`, MAX_LABEL), path: f.path, line: f.line, title: text(f.title, MAX_TITLE), body: text(f.body) }];
+  });
+}
+
+/** Only for the chosen problems: adds the logs, and if the same check fails on the base commit. */
+async function addDetails(gh: GitHub, chosen: Problem[], failingOnBase: () => Promise<FailingCheck[]>): Promise<void> {
+  const checks = chosen.filter((p) => p.kind === "check");
+  if (!checks.length) return;
+  const base = await failingOnBase().catch((e) => (log("The read of the checks on the base commit", e), []));
+  await Promise.all(checks.map(async (p) => {
+    p.failsOnBase = base.some((c) => c.key === p.key);
+    // 2 bytes for the empty line between 2 logs.
+    const max = Math.floor(LIMITS.logBytes / p.jobIds.length) - (p.jobIds.length > 1 ? 2 : 0);
+    const logs = await Promise.all(p.jobIds.map((id) => gh.jobLog(id, max).catch((e) => (log(`The read of the log of job ${id}`, e), ""))));
+    p.log = clean(logs.filter(Boolean).join("\n\n"));
+  }));
+}

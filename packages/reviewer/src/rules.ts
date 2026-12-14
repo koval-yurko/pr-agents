@@ -7,7 +7,7 @@ const RULE_FILES = ["CLAUDE.md", "AGENTS.md", "REVIEW.md"];
 const SKIPPED_FOLDERS = new Set(["test", "tests", "__tests__", "example", "examples", "generated", "vendor", "node_modules"]);
 
 /** Root files first, then by depth. Only the root and the parent folders of changed files count. */
-export function rulePaths(changed: string[], existing: string[]): string[] {
+export function rulePaths(changed: string[], existing: string[], files = RULE_FILES): string[] {
   const folders = new Set([""]);
   for (const file of changed) {
     const parts = file.split("/").slice(0, -1);
@@ -18,16 +18,16 @@ export function rulePaths(changed: string[], existing: string[]): string[] {
     .filter((p) => {
       const parts = p.split("/");
       const name = parts.pop()!;
-      return RULE_FILES.includes(name) && folders.has(parts.join("/"))
+      return files.includes(name) && folders.has(parts.join("/"))
         && !(name === "REVIEW.md" && parts.some((f) => SKIPPED_FOLDERS.has(f)));
     })
     .sort((a, b) => depth(a) - depth(b));
 }
 
 export async function readRules(
-  gh: Pick<GitHub, "changedPaths" | "defaultBranchPaths" | "defaultBranchFile">, pr: number,
+  gh: Pick<GitHub, "changedPaths" | "defaultBranchPaths" | "defaultBranchFile">, pr: number, files = RULE_FILES,
 ): Promise<Pick<ReviewInput, "rules" | "rulesLeftOut" | "reviewMdHash">> {
-  const paths = rulePaths(await gh.changedPaths(pr), await gh.defaultBranchPaths());
+  const paths = rulePaths(await gh.changedPaths(pr), await gh.defaultBranchPaths(), files);
   const rules: ReviewInput["rules"] = [];
   const rulesLeftOut: string[] = [];
   let bytes = 0;

@@ -168,7 +168,7 @@ export async function runFinal(context: RunContext, oc: Runner, dir: string): Pr
   };
 }
 
-const collect: Handler["collect"] = (context, gh) => collectReview(context, gh, gh.appSlug);
+const collect: Handler["collect"] = async (context, gh) => ({ input: await collectReview(context, gh, gh.appSlug) });
 const review: Handler = {
   stage: "reviewer.find", collect,
   run: async (context, oc, dir) => ({ actions: [], review: await runReview(context, oc, dir) }),

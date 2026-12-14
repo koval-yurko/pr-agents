@@ -87,6 +87,25 @@ test("a limit comment is posted 1 time for each start of the counts", () => {
   assert.equal(guard({ ...h, watch: sampleWatch({ fix_at: at(6) }) }, NOW).limitPosted("check:test"), false);
 });
 
+test("a push by a person gives no second comment for the pause of the hour", () => {
+  const posted = { result: "limit", kind: "pause" } as const;
+  const h = hist([...rows(5), ...rows(1, { ...posted, key: "pause:in_hour" }, 6), ...rows(1, { ...posted, key: "pause:in_row" }, 6)], { person_at: at(7) });
+  assert.equal(guard(h, NOW).limitPosted("pause:in_hour"), true);
+  assert.equal(guard(h, NOW).limitPosted("pause:in_row"), false);
+  assert.equal(guard(h, new Date(T0 + 67 * 60_000)).limitPosted("pause:in_hour"), false);
+  assert.equal(guard({ ...h, watch: sampleWatch({ fix_at: at(7) }) }, NOW).limitPosted("pause:in_hour"), false);
+});
+
+test("a time that does not parse blocks and does not open the guard", () => {
+  for (const g of [guard(hist(rows(5, { created_at: "bad" })), NOW), guard(hist(rows(5), { fix_at: "bad" }), NOW), guard(hist(rows(5), { person_at: "bad" }), NOW)]) {
+    assert.equal(g.blocked("check:test"), "limit");
+    assert.equal(g.pause, "in_row");
+  }
+  const attempts = rows(1);
+  const signals = [{ repo: "o/r", pr: 7, commit_sha: attempts[0]!.commit_sha!, kind: "reverted" as const, at: "bad" }];
+  assert.equal(guard(hist(attempts, {}, signals), NOW).blocked("check:test"), "reverted");
+});
+
 test("times are compared as times, not as text", () => {
   const h = hist(rows(3), { person_at: "2026-12-15T10:02:30+00:00" });
   assert.equal(guard(h, NOW).blocked("check:test"), null);

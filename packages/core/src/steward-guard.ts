@@ -10,17 +10,22 @@ export interface Guard {
 
 // Compare as times: PostgREST writes "+00:00", GitHub and JS write "Z".
 const time = (s: string) => Date.parse(s);
+/** A time that does not parse counts as later, so a broken row blocks and does not open the guard. */
+const after = (s: string, from: number) => !(time(s) <= from);
+/** A merge that solves a conflict is a push in a row, but not an attempt. */
+export const isAttempt = (a: AttemptRow): boolean => a.result === "failed" || (a.result === "pushed" && a.kind !== "conflict");
 
 export function guard(h: History, now: Date): Guard {
   const fixAt = time(h.watch.fix_at);
   const start = Math.max(time(h.watch.person_at), fixAt);
-  const since = (rows: AttemptRow[], from: number) => rows.filter((a) => time(a.created_at) > from);
+  const since = (rows: AttemptRow[], from: number) => rows.filter((a) => after(a.created_at, from));
   const counted = since(h.attempts, start);
   const pushRuns = (rows: AttemptRow[]) => new Set(rows.filter((a) => a.result === "pushed").map((a) => a.run_id)).size;
 
   const pushesInRow = pushRuns(counted);
   const hourAgo = now.getTime() - 60 * 60 * 1000;
-  const inHour = pushRuns(since(h.attempts, fixAt).filter((a) => time(a.created_at) > hourAgo));
+  const lastHour = since(since(h.attempts, fixAt), hourAgo);
+  const inHour = pushRuns(lastHour);
   const pause = pushesInRow >= LIMITS.inRow ? "in_row" : inHour >= LIMITS.inHour ? "in_hour" : null;
 
   return {
@@ -29,13 +34,12 @@ export function guard(h: History, now: Date): Guard {
     blocked(key) {
       const mine = h.attempts.filter((a) => a.key === key);
       const commits = new Set(mine.map((a) => a.commit_sha).filter(Boolean));
-      if (h.signals.some((s) => s.kind === "reverted" && time(s.at) > fixAt && commits.has(s.commit_sha))) return "reverted";
+      if (h.signals.some((s) => s.kind === "reverted" && after(s.at, fixAt) && commits.has(s.commit_sha))) return "reverted";
       const rows = since(mine, start);
-      // A merge that solves a conflict is a push in a row, but not an attempt.
-      const attempts = rows.filter((a) => a.result === "failed" || (a.result === "pushed" && a.kind !== "conflict"));
-      if (attempts.length >= LIMITS.attempts) return "limit";
+      if (rows.filter(isAttempt).length >= LIMITS.attempts) return "limit";
       return rows.some((a) => a.result === "explained") ? "explained" : null;
     },
-    limitPosted: (key) => since(h.attempts, start).some((a) => a.key === key && a.result === "limit"),
+    // A push by a person does not end the pause of the hour, so it must not bring its comment again.
+    limitPosted: (key) => (key === "pause:in_hour" ? lastHour : counted).some((a) => a.key === key && a.result === "limit"),
   };
 }

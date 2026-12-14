@@ -1,5 +1,6 @@
 import type { Config } from "./config.ts";
 import { type GitHub, MERGEABLE_ASKS, MERGEABLE_WAIT_MS, type PrData } from "./github.ts";
+import { renderStopped } from "./steward-render.ts";
 import { type StewardDecision, decideSteward } from "./steward-route.ts";
 import { LIMITS, WATCH_LABEL, WORK_LABEL, type Watch } from "./steward.ts";
 import type { Store } from "./store.ts";
@@ -7,7 +8,6 @@ import type { Store } from "./store.ts";
 export type StewardPrepareGitHub = Pick<GitHub, "permission" | "comment" | "openPrs" | "mergeable" | "addLabel" | "removeLabel" | "dispatch">;
 type WatchStore = Pick<Store, "watch" | "saveWatch">;
 
-const STOPPED = "Stopped. I push nothing more to this PR. To start me again, comment `@pr-agents fix`.";
 const STOP_NOT_SAVED = "Not saved: the store did not answer. The Steward does not push until it answers. Send `@pr-agents stop` again later.";
 const FIX_NOT_SAVED = "The store did not answer, so the Steward did not start. Try again later.";
 const MERGE_STATE_DEADLINE_MS = 60_000;
@@ -27,7 +27,7 @@ export async function applySteward(d: StewardDecision, i: {
     case "stop": {
       const saved = await store.saveWatch(repo, pr.number, { status: "stopped" });
       await removeLabels();
-      await gh.comment(pr.number, saved ? STOPPED : STOP_NOT_SAVED);
+      await gh.comment(pr.number, saved ? renderStopped() : STOP_NOT_SAVED);
       return false;
     }
     case "close":

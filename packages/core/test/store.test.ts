@@ -177,9 +177,16 @@ test("a failed conditional save gives false and never throws", async (t) => {
   assert.equal(await openStore(url, "key").saveWatch("o/r", 7, { status: "closed" }, true), false);
 });
 
-test("history reads both tables", async (t) => {
-  const url = await fakeSupabase(t, (req, _body, res) => json(res, 200, req.url!.includes("steward_attempts") ? [attempt] : [signal]));
-  assert.deepEqual(await openStore(url, "key").history("o/r", 7), { attempts: [attempt], signals: [signal] });
+test("history reads the newest 1000 rows of both tables, and returns them oldest first", async (t) => {
+  const old = { ...attempt, run_id: "old" };
+  const urls: string[] = [];
+  const url = await fakeSupabase(t, (req, _body, res) => {
+    urls.push(req.url!);
+    json(res, 200, req.url!.includes("steward_attempts") ? [attempt, old] : [signal]);
+  });
+  assert.deepEqual(await openStore(url, "key").history("o/r", 7), { attempts: [old, attempt], signals: [signal] });
+  for (const [table, column] of [["steward_attempts", "created_at"], ["steward_signals", "at"]])
+    assert.ok(urls.some((u) => u.includes(`/${table}?`) && u.includes(`order=${column}.desc`) && u.includes("limit=1000")), table);
 });
 
 test("each Steward store call gives null or false when Supabase fails", async (t) => {

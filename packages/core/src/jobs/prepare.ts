@@ -1,14 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
 import { createTraceId } from "@langfuse/tracing";
-import { writeArtifact } from "../artifacts.ts";
+import { type RunContext, writeArtifact } from "../artifacts.ts";
 import { loadConfig } from "../config.ts";
-import { type GitHub, openGitHub } from "../github.ts";
+import { contextPr, type GitHub, openGitHub } from "../github.ts";
 import { agentTitle, handlers as allHandlers, handlerKey, type Handler } from "../handlers.ts";
 import { classify, decide } from "../route.ts";
 import { applySteward, checkConflicts, type StewardPrepareGitHub } from "../steward-prepare.ts";
 import { decideSteward } from "../steward-route.ts";
-import { openStore, type Store } from "../store.ts";
+import { openStore, runStart, type Store } from "../store.ts";
 import { AGENTS, type AgentName } from "../types.ts";
 
 export interface PrepareInput {
@@ -119,24 +119,19 @@ export async function prepare(input: PrepareInput): Promise<Record<string, strin
   const runId = randomUUID();
   const traceId = await createTraceId(runId);
   const isInfo = trigger === "suggest" || command?.name === "ping";
-  writeArtifact(input.contextDir, "context", {
+  const context: RunContext = {
     schema: 1, runId, agent, trigger, command, commentText: event.commentText,
     commentId: byComment ? payload.comment.node_id : null, repo: input.repo,
-    pr: {
-      number: pr.number, title: pr.title, body: pr.body, author: pr.author.login, headSha: pr.headSha, headRef: pr.headRef,
-      baseSha: pr.baseSha, baseRef: pr.baseRef, isFork: pr.isFork, isDraft: pr.isDraft, createdAt: pr.createdAt,
-    },
+    pr: contextPr(pr),
     actor: { login: actor, permission: actorPermission },
     config: config!, agentVersion: input.agentVersion, traceId,
     state: isInfo || run.collect ? null : await gh.readState(agent, pr.number),
     ...(push ? { push } : {}),
-  });
+  };
+  writeArtifact(input.contextDir, "context", context);
   if (byComment) await gh.react(payload.comment.id);
   // A handler that plans gets its row from collect, after the budget check.
-  if (!run.plans) await store.startRun({
-    id: runId, repo: input.repo, pr: pr.number, agent, trigger, head_sha: pr.headSha, agent_version: input.agentVersion,
-    model: config!.models[run.stage].model, level: null, review_md_hash: null, cap_usd: config!.capsUsd[agent], trace_id: traceId,
-  });
+  if (!run.plans) await store.startRun(runStart(context, run.stage));
   return {
     run: "true", collect: String(run.collect !== undefined), run_id: runId, concurrency_group: decision.group, cancel: String(decision.cancel),
     pr: String(pr.number), head_sha: pr.headSha,

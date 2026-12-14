@@ -355,3 +355,34 @@ test("jobLog drops the part of a line that the cut leaves, and gives a clear err
   const none = fake({ [logPath]: { status: 302, body: null } }).gh;
   await assert.rejects(none.jobLog(5, 100), /no location/);
 });
+
+test("prCommits gives the message, the author and the date of each commit", async () => {
+  const commit = { message: "m", author: { email: "ann@x", date: "d1" }, committer: { email: "gh@x", date: "d2" } };
+  const { gh } = fake({ "GET /repos/o/r/pulls/7/commits?per_page=100": { body: [{ sha: "s", commit }] } });
+  assert.deepEqual(await gh.prCommits(7), [{ sha: "s", message: "m", authorEmail: "ann@x", date: "d2" }]);
+});
+
+test("patches and commitPatches give the files, and nothing for a commit that GitHub does not know", async () => {
+  const files = [{ filename: "a.js", patch: "+a" }, { filename: "a.png" }];
+  const { gh } = fake({
+    "GET /repos/o/r/compare/x...y": { body: { files } }, "GET /repos/o/r/commits/y": { body: { files } },
+    "GET /repos/o/r/commits/gone": { status: 422, body: { message: "No commit found for SHA: gone" } },
+    "GET /repos/o/r/commits/broken": { status: 403, body: { message: "no" } },
+  });
+  assert.deepEqual(await gh.patches("x", "y"), [{ path: "a.js", patch: "+a" }]);
+  assert.deepEqual(await gh.commitPatches("y"), [{ path: "a.js", patch: "+a" }]);
+  assert.deepEqual([await gh.patches("gone", "y"), await gh.commitPatches("gone")], [[], []]);
+  await assert.rejects(gh.commitPatches("broken"));
+});
+
+test("upsertComment edits the comment, and posts a new one when it is gone", async () => {
+  const post = { "POST /repos/o/r/issues/7/comments": { status: 201, body: { id: 6 } } };
+  const edit = fake({ ...post, "PATCH /repos/o/r/issues/comments/5": { body: { id: 5 } } });
+  assert.equal(await edit.gh.upsertComment(7, 5, "b"), 5);
+  assert.equal(edit.calls.length, 1);
+  assert.equal(await fake(post).gh.upsertComment(7, 5, "b"), 6);
+  const first = fake(post);
+  assert.equal(await first.gh.upsertComment(7, null, "b"), 6);
+  assert.deepEqual(first.calls.map((c) => c.body), [{ body: "b" }]);
+  await assert.rejects(fake({ ...post, "PATCH /repos/o/r/issues/comments/5": { status: 403, body: {} } }).gh.upsertComment(7, 5, "b"));
+});
