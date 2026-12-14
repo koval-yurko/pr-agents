@@ -15,7 +15,7 @@ const answerSchema = z.object({
   groups: z.array(z.object({ candidates: z.array(z.int()), known: z.string().nullable().default(null) })),
 });
 
-const jsonLines = (items: object[]) => items.map((i) => JSON.stringify(i)).join("\n") || "none";
+export const jsonLines = (items: object[]) => items.map((i) => JSON.stringify(i)).join("\n") || "none";
 
 function groupPrompt(s: Shared, candidates: Candidate[], known: KnownFinding[]): string {
   return `${sharedPrompt(s)}
