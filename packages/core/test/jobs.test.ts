@@ -12,7 +12,7 @@ import { collect } from "../src/jobs/collect.ts";
 import { prepare, type PrepareInput } from "../src/jobs/prepare.ts";
 import { publish, type PublishInput } from "../src/jobs/publish.ts";
 import type { withOpenCode } from "../src/opencode.ts";
-import type { Score } from "../src/scores.ts";
+import type { CloseScores } from "../src/scores.ts";
 import type { FeedbackRow, FindingRow, OutcomeRow, Store } from "../src/store.ts";
 import { reviewContext, sampleContext, sampleFinding, sampleKnown, sampleResult, sampleReview } from "./samples.ts";
 
@@ -387,6 +387,7 @@ test("a GitHub error in a review still gives a check without a state, then fails
 
 // --- outcomes, feedback and scores ---
 
+const scoresOf = (r: ReturnType<typeof recorder>) => (r.log.find((l) => l[0] === "sendScores")![1] as CloseScores);
 const rowsOf = <T>(r: ReturnType<typeof recorder>, name: string) => r.log.find((l) => l[0] === name)?.[1] as T[];
 const person = (login: string, permission: "write" | "read" | "none" = "write", isBot = false) => ({ login, isBot, permission });
 const A = "a".repeat(12), B = "b".repeat(12);
@@ -453,17 +454,17 @@ test("feedback from a reader or a bot is not trusted", async () => {
   const { r, done } = publishJob(final([]), {}, closed([known]));
   await done;
   assert.deepEqual(rowsOf<FeedbackRow>(r, "saveFeedback").map((f) => [f.github_id, f.trusted]), [["1", false], ["2", false], ["3", false], ["4", false]]);
-  assert.equal(rowsOf<Score>(r, "sendScores").find((s) => s.name === "finding_thumbs_down")!.value, 0);
+  assert.equal(scoresOf(r).scores.find((s) => s.name === "finding_thumbs_down")!.value, 0);
 });
 
 test("pr_cost_usd adds this run, and is left out when Supabase is down", async () => {
   const result = final([{ id: A, outcome: "fixed", reason: "" }]);
   const up = publishJob(result, {}, closed());
   await up.done;
-  assert.equal(rowsOf<Score>(up.r, "sendScores").find((s) => s.name === "pr_cost_usd")!.value, 2);
+  assert.equal(scoresOf(up.r).scores.find((s) => s.name === "pr_cost_usd")!.value, 2);
   const down = publishJob(result, {}, closed(), ["saveFindings", "saveOutcomes", "saveFeedback", "prCost"]);
   await down.done;
-  assert.deepEqual(rowsOf<Score>(down.r, "sendScores").map((s) => s.name), ["finding_thumbs_down", "finding_fixed", "pr_findings"]);
+  assert.deepEqual(scoresOf(down.r).scores.map((s) => s.name), ["finding_thumbs_down", "finding_fixed", "pr_findings"]);
   assert.equal((down.r.log.at(-1)![2] as any).status, "done");
 });
 
@@ -476,13 +477,36 @@ test("a PR that was never reviewed writes no row and no score", async () => {
 test("a reviewed PR without findings still gets its 2 PR scores", async () => {
   const { r, done } = publishJob(final([]), {}, closed([]));
   await done;
-  assert.deepEqual(rowsOf<Score>(r, "sendScores").map((s) => [s.name, s.value]), [["pr_findings", 0], ["pr_cost_usd", 2]]);
+  assert.deepEqual(scoresOf(r).scores.map((s) => [s.name, s.value]), [["pr_findings", 0], ["pr_cost_usd", 2]]);
 });
 
 test("a cancelled close run saves nothing and sends no score", async () => {
   const { r, done } = publishJob(final([{ id: A, outcome: "fixed", reason: "" }]), { agentJob: "cancelled" }, closed());
   await done;
   assert.deepEqual(r.names(), ["sendTrace", "finishRun"]);
+});
+
+test("a known finding without an outcome in the result is unclear", async () => {
+  const known = [sampleKnown({ id: A }), sampleKnown({ id: B })];
+  const { r, done } = publishJob(final([{ id: A, outcome: "fixed", reason: "ok" }]), {}, closed(known));
+  await done;
+  assert.deepEqual(rowsOf<OutcomeRow>(r, "saveOutcomes").map((o) => [o.finding_id, o.outcome, o.reason]), [
+    [A, "fixed", "ok"], [B, "unclear", "The result has no judgement of this finding."],
+  ]);
+  assert.deepEqual(scoresOf(r).remove, [`r0-${B}-finding_fixed`]);
+});
+
+test("a close run that failed or is invalid still saves the findings and the feedback, without outcomes and scores", async () => {
+  const known = sampleKnown({ reactions: [{ githubId: "REA_1", by: person("ann"), value: "down" }] });
+  const unknown = final([{ id: B, outcome: "fixed", reason: "" }]);
+  for (const [result, agentJob] of [[sampleResult({ status: "failed", actions: [] }), "failure"], [null, "failure"], [unknown, "success"]] as const) {
+    const { r, done } = publishJob(result, { agentJob }, closed([known]));
+    await done;
+    assert.deepEqual(rowsOf<FindingRow>(r, "saveFindings")?.map((f) => f.finding_id), [A]);
+    assert.deepEqual(rowsOf<FeedbackRow>(r, "saveFeedback").map((f) => f.github_id), ["REA_1"]);
+    assert.deepEqual(rowsOf(r, "saveOutcomes"), []);
+    assert.ok(!r.names().includes("sendScores"));
+  }
 });
 
 const feedbackRun = () => {

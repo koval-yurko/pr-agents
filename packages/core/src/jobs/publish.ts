@@ -139,13 +139,18 @@ export async function publish(input: PublishInput): Promise<void> {
 
   // Not there for a run without a collect step.
   const reviewInput = reviewInputSchema.safeParse(context.input).data;
-  const final = review?.kind === "final" && reviewInput?.reviewed ? review : null;
+  // Also after a failed agent job: the findings and the feedback come from the trusted context.
+  const close = context.agent === "reviewer" && context.trigger === "pr_closed" && status !== "cancelled" && reviewInput?.reviewed ? reviewInput : null;
+  const judged = review?.kind === "final" ? review.outcomes : null;
+  // The result is untrusted and can leave out a finding.
+  const outcomes = judged && close?.known.map(({ id }) =>
+    judged.find((o) => o.id === id) ?? { id, outcome: "unclear" as const, reason: "The result has no judgement of this finding." });
   if (review?.kind === "review") await store.saveFindings(findingRows(context, posted));
-  if (final) await saveClose(context, reviewInput!, final.outcomes, store);
+  if (close) await saveClose(context, close, outcomes ?? [], store);
   if (result) await sendTrace(context, result);
-  if (final) {
+  if (outcomes) {
     const others = await store.prCost(context.repo, context.pr.number, context.runId);
-    await sendScores(await closeScores(context, final.outcomes, others === null ? null : others + result!.usage.costUsd));
+    await sendScores(await closeScores(context, outcomes, others === null ? null : others + result!.usage.costUsd));
   }
   await store.finishRun(context.runId, {
     status,

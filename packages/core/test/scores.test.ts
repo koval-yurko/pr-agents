@@ -16,7 +16,7 @@ test("finding_fixed: 1, 0, and no score for unclear; finding_thumbs_down is 0 wi
     sampleKnown({ id: B, reactions: [down("read"), { ...down("write"), value: "up" }] }),
     sampleKnown({ id: C }),
   ];
-  const scores = await closeScores(close(known), [
+  const { scores } = await closeScores(close(known), [
     { id: A, outcome: "fixed", reason: "" }, { id: B, outcome: "not_fixed", reason: "" }, { id: C, outcome: "unclear", reason: "" },
   ], 1.5);
   const values = (name: Score["name"]) => scores.filter((s) => s.name === name).map((s) => [s.value, s.dataType]);
@@ -29,7 +29,7 @@ test("finding_fixed: 1, 0, and no score for unclear; finding_thumbs_down is 0 wi
 
 test("finding scores use the trace of the run that found them, PR scores the close run", async () => {
   const context = close([sampleKnown({ run: "r1" })]);
-  const scores = await closeScores(context, [{ id: A, outcome: "fixed", reason: "" }], 0);
+  const { scores } = await closeScores(context, [{ id: A, outcome: "fixed", reason: "" }], 0);
   const found = await createTraceId("r1");
   assert.deepEqual(scores.map((s) => [s.name, s.traceId]), [
     ["finding_thumbs_down", found], ["finding_fixed", found], ["pr_findings", context.traceId], ["pr_cost_usd", context.traceId],
@@ -39,11 +39,20 @@ test("finding scores use the trace of the run that found them, PR scores the clo
 test("a second close, also on a later day, replaces the scores of the first one", async () => {
   // Langfuse replaces a score only when the ID, the name and the day are the same.
   const keys = async (runId?: string) =>
-    (await closeScores(close([sampleKnown({ id: A }), sampleKnown({ id: B })], runId), [{ id: A, outcome: "fixed", reason: "" }], 1)).map((s) => [s.id, s.name, s.timestamp]);
+    (await closeScores(close([sampleKnown({ id: A }), sampleKnown({ id: B })], runId), [{ id: A, outcome: "fixed", reason: "" }], 1)).scores.map((s) => [s.id, s.name, s.timestamp]);
   const first = await keys();
   assert.deepEqual(first, await keys("1b6f3c9e-5f0e-4b51-9a55-6d1f5c0a1b2c"));
   assert.equal(new Set(first.map(([id]) => id)).size, 5);
   assert.deepEqual(new Set(first.map((k) => k[2])), new Set(["2026-12-01T10:00:00Z"]));
+});
+
+test("a close names the scores that it leaves out: fixed, then unclear, and a cost that is not known", async () => {
+  const context = close([sampleKnown()]);
+  const first = await closeScores(context, [{ id: A, outcome: "fixed", reason: "" }], 1);
+  assert.deepEqual(first.remove, []);
+  const second = await closeScores(context, [{ id: A, outcome: "unclear", reason: "" }], null);
+  assert.deepEqual(second.scores.map((s) => s.name), ["finding_thumbs_down", "pr_findings"]);
+  assert.deepEqual(second.remove, first.scores.filter((s) => ["finding_fixed", "pr_cost_usd"].includes(s.name)).map((s) => s.id));
 });
 
 const score: Score = {
@@ -59,7 +68,7 @@ function langfuse(t: TestContext) {
 test("sendScores sends lists of at most 100 scores with basic auth", async (t) => {
   const warn = langfuse(t);
   const sizes: number[] = [];
-  await sendScores(Array.from({ length: 150 }, () => score), async (url, init) => {
+  await sendScores({ scores: Array.from({ length: 150 }, () => score), remove: [] }, async (url, init) => {
     assert.equal(String(url), "https://lf.test/api/public/scores");
     assert.equal(init!.method, "POST");
     const headers = new Headers(init!.headers);
@@ -81,9 +90,32 @@ test("sendScores does not throw on an error or a time-out", async (t) => {
     // Langfuse refused a part of the list.
     async () => Response.json({ accepted: 0, rejected: 1, errors: [{ message: "bad" }] }, { status: 207 }),
   ];
-  for (const answer of answers) await sendScores([score], answer);
+  for (const answer of answers) await sendScores({ scores: [score], remove: [] }, answer);
   process.env.LANGFUSE_BASE_URL = "";
-  await sendScores([score], async () => assert.fail("no URL"));
+  await sendScores({ scores: [score], remove: [] }, async () => assert.fail("no URL"));
   assert.equal(warn.mock.callCount(), 4);
   assert.ok(!JSON.stringify(warn.mock.calls.map((c) => c.arguments)).includes("sk"));
+});
+
+test("sendScores removes scores: a 404 is silent, another error only warns", async (t) => {
+  const warn = langfuse(t);
+  const calls: string[] = [];
+  const signals = new Set<unknown>();
+  const answer = (status: number): typeof globalThis.fetch => async (url, init) => {
+    calls.push(`${init!.method} ${url}`);
+    signals.add(init!.signal);
+    assert.equal(new Headers(init!.headers).get("authorization"), `Basic ${btoa("pk:sk")}`);
+    return new Response(null, { status: init!.method === "POST" ? 202 : status });
+  };
+  const remove = ["o/r#7-pr_cost_usd", "r1-a-finding_fixed"];
+  for (const status of [200, 404]) await sendScores({ scores: [score], remove }, answer(status));
+  assert.deepEqual(calls.slice(0, 3), [
+    "POST https://lf.test/api/public/scores",
+    "DELETE https://lf.test/api/public/scores/o%2Fr%237-pr_cost_usd", "DELETE https://lf.test/api/public/scores/r1-a-finding_fixed",
+  ]);
+  // 1 time limit for each run, not for each call.
+  assert.equal(signals.size, 2);
+  assert.equal(warn.mock.callCount(), 0);
+  await sendScores({ scores: [], remove: ["x"] }, answer(500));
+  assert.equal(warn.mock.callCount(), 1);
 });
