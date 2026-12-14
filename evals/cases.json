@@ -4,7 +4,7 @@
     "title": "feat: add lastItems helper",
     "base": "537b5709720d71ea6ffbe06ce6fc97d071a67937",
     "head": "e4d705ad80db8f77dc66589f27b4e6d8e8676d11",
-    "bugs": [ { "path": "src/cart.js", "line": 13, "description": "The slice starts 1 item too early, so lastItems returns n + 1 items." } ]
+    "bugs": [ { "path": "src/cart.js", "line": 13, "description": "The slice starts 1 item too early, so lastItems returns n + 1 items. Second effect on the same line: when n is larger than the list, the start index is negative, so items can be missing." } ]
   },
   {
     "id": "case-2-free-cart", "branch": "eval/case-2-free-cart",
@@ -59,14 +59,14 @@
     "id": "case-9-days-of-report", "branch": "eval/case-9-days-of-report",
     "title": "feat: list the days of a report",
     "base": "43680f07b90be328ddb92ac23061275e027c5dd9",
-    "head": "16e0839258b618d1c76c74e55dec4326eafe5d4b",
+    "head": "5c759728a863b840ab4b7d32088dbd02c5472b61",
     "bugs": []
   },
   {
     "id": "case-10-end-sessions", "branch": "eval/case-10-end-sessions",
     "title": "feat: end several sessions at once",
     "base": "43680f07b90be328ddb92ac23061275e027c5dd9",
-    "head": "1d3b26aeda95e8ca1f136388b384c4d0423fd397",
+    "head": "c7dae25634d3f01ba09ad7137b7ac6517d3bd562",
     "bugs": []
   }
 ]
