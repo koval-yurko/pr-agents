@@ -138,7 +138,7 @@ All prompts mark the PR text, the code and the comments as data, not instruction
 | Rank fails | Code sorts and uses the default limits, without a summary. The check says that the limits of `REVIEW.md` were not applied |
 | The cost cap, or 20 minutes of work | No new sessions start. Verified findings are posted. The review counts as not complete |
 
-A review that is not complete says so in the title of the check. It does not move the last reviewed commit or its fingerprint, so the next push covers the same changes again. After 2 incomplete reviews in a row because of the cost cap or the time, the last reviewed commit moves. Then the next push covers only its own changes, and the check says that a part of the PR was not reviewed. So 1 large PR cannot use the monthly budget with each push.
+A review that is not complete says so in the title of the check. It does not move the last reviewed commit or its fingerprint, so the next push covers the same changes again. After 2 incomplete reviews in a row because of the cost cap or the time, the last reviewed commit moves. Then the next push covers only its own changes, and the check says that a part of the PR was not reviewed. So 1 large PR cannot use the monthly budget with each push. Until a full review is complete, each check repeats that a part was not reviewed, and it has no severity line. When all files are too large, nothing was reviewed, so the review counts as not complete.
 
 **The cost cap is shared.** Find, group and recheck start no new session after 60% of the cap. The rest is for verify and rank, so candidates that were found can also be checked.
 
@@ -148,7 +148,7 @@ A review that is not complete says so in the title of the check. It does not mov
 - "Review skipped: no new changes" when no Important finding is open
 - "Review not repeated: earlier findings are still open" when one is open
 
-This rule comes first. It also applies after a clean rebase, where the rule for a force push would ask for a full review.
+The last reviewed commit then moves to the head commit, because the content is the same. This rule comes first. It also applies after a clean rebase, where the rule for a force push would ask for a full review.
 
 **Full review instead.** The Reviewer reviews the whole PR when there is no state, when the last reviewed commit is not an ancestor of the head commit (force push), or when the base branch of the PR changed.
 
