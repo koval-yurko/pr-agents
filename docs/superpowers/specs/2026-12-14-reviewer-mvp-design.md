@@ -233,7 +233,7 @@ All rules come from the default branch, never from the PR.
 
 A reviewed PR without findings also gets this run, without model sessions, so the numbers include clean PRs. A PR that closes again replaces its earlier outcomes.
 
-**Which closed PRs are judged.** Closed drafts are judged; the Platform skips them now. PRs from forks and bots are not judged, because GitHub gives no secrets to those close events. A PR over the monthly budget is not judged either. These findings stay in the store without an outcome. A nightly run can judge them later, in epic Reviewer complete.
+**Which closed PRs are judged.** Closed drafts are judged; the Platform skips them now. PRs from forks and bots are not judged, because GitHub gives no secrets to those close events. A PR over the monthly budget is not judged either. GitHub also starts no workflow when a PR with a merge conflict, or without a known merge state, is closed (proven on PR 18, run 49307744571). These findings stay in the store without an outcome. A nightly run can judge them later, in epic Reviewer complete.
 
 ## Data
 

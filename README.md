@@ -2,7 +2,7 @@
 
 Shared code and reusable workflows for 3 GitHub pull request agents that run on OpenCode: Reviewer, Steward and Approvals.
 
-**Status:** the platform only. The agents have no review, fix or approval logic yet. `@pr-agents ping` tests the set-up, and an unknown command gets a suggestion. Each other command gets the reply "not available yet".
+**Status:** the Reviewer works. The Steward and Approvals have no fix or approval logic yet, so their commands get the reply "not available yet". `@pr-agents ping` tests the set-up, and an unknown command gets a suggestion.
 
 ## How a run works
 
@@ -32,6 +32,20 @@ The artifacts of a public repo are public. Never write a secret to `context.json
 | Steward | contents write, pull requests write, issues write, checks read, commit statuses read, actions write |
 | Approvals | contents read, pull requests write, issues write, checks write |
 
+## The Reviewer
+
+It looks for bugs, not for style. Each finding is a comment on the line. The check `PR Agents Review` has the list and is always neutral, so it never blocks a merge.
+
+- **Push:** it checks the open findings again, resolves the fixed ones and posts only new Important findings. When the PR has the same changes as before, it repeats nothing and uses no model.
+- **Reply in a thread:** on the next push or review, it resolves the finding or answers 1 time.
+- **`@pr-agents review`:** a new full review.
+- **`@pr-agents feedback <text>`:** saves a note about the Reviewer. A 👎 on a finding counts too.
+- **Closed PR:** it judges if each finding was fixed, and sends the scores to the Langfuse dashboard "Reviewer".
+
+**Rule files.** It reads `CLAUDE.md`, `AGENTS.md` and `REVIEW.md` from the default branch, in the root and in the folders of the changed files. A PR cannot change the rules of its own review. Each list item under a heading "Always check" in `REVIEW.md` gets its own check. `REVIEW.md` can also limit the nits and name paths or categories to skip.
+
+**Known limit.** GitHub starts no workflow for a push or a close when the PR has a merge conflict, or when it did not calculate the merge state yet. Such a PR gets no review until the conflict is solved. If it closes without a merge, its findings have no outcome.
+
 ## Supabase
 
 Create 1 project for all repos and run the files in `supabase/migrations/` in order, with `supabase db push --remote="<connection string>"` or in the SQL editor. Use the secret key of the project as `SUPABASE_SERVICE_KEY`.
@@ -48,6 +62,7 @@ models:
   steward: { model: claude-sonnet-5-5 }
 capsUsd: { reviewer: 3, steward: 6, approvals: 1 } # for each run; you can only lower them
 monthlyCapUsd: 40 # for each repo and UTC month; you can only lower it
+reviewer: { mode: every_push } # once: no review after a push. manual: only `@pr-agents review`
 ```
 
 The model stages are `reviewer.find`, `reviewer.verify`, `reviewer.rank`, `steward`, `approvals.classify`, `judge` and `suggest`. The models and their prices are in `opencode/opencode.json`.
@@ -56,7 +71,7 @@ To keep an agent off a PR, put `<!-- pr-agents-disable: reviewer|steward|approva
 
 ## Proven mechanics
 
-These facts were tested on 13 Dec 2026 in [pr-agents-sandbox](https://github.com/koval-yurko/pr-agents-sandbox), on PR 6.
+The first 4 facts were tested on 13 Dec 2026 in [pr-agents-sandbox](https://github.com/koval-yurko/pr-agents-sandbox), on PR 6. The others were tested on 14 Dec 2026 with the Reviewer.
 
 | Fact | Run |
 | --- | --- |
@@ -64,6 +79,17 @@ These facts were tested on 13 Dec 2026 in [pr-agents-sandbox](https://github.com
 | `queue: max` keeps each waiting run. The order is the order of arrival in the group, not of the comments | [49154538936](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49154538936) |
 | After a cancel, `publish` still runs and gets the artifact | [49154542472](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49154542472) |
 | A check run from an App starts the thin workflow through `check_run` | [49154791501](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49154791501) |
+| The Reviewer finds the 7 planted bugs and posts nothing on the 3 clean PRs (`evals/cases.json`, PRs 12 to 21). The 10 reviews cost $0.82. This link is the first of the 10 runs | [49292399078](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49292399078) |
+| A fix resolves its thread, and the other finding is not posted again | [49294551862](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49294551862) |
+| A bug that comes back gets a new comment | [49294936969](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49294936969) |
+| An empty commit uses no model | [49295473298](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49295473298) |
+| A clean rebase with a force push uses no model | [49296530029](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49296530029) |
+| A reply of a person with write access gets exactly 1 answer | [49296917797](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49296917797) |
+| A new push cancels the review that runs, and there is no double comment | [49297436443](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49297436443) |
+| A review that reaches its cost limit says "Review did not finish" | [49298246038](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49298246038) |
+| A closed PR gets an outcome for each finding, the feedback rows and 4 kinds of scores | [49298784923](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49298784923) |
+| When a PR merges during its review, the Reviewer still reads the real changes | [49306108421](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49306108421) |
+| A close without a known merge state starts no run. After GitHub calculated the state, the close of the same PR started this run | [49307744571](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49307744571) |
 
 ## Develop
 

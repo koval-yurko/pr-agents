@@ -16,7 +16,7 @@ Sources: the requirement names come from the [PRD](PRD-opencode-pr-agents.md). T
 | Name | Depends on | Status |
 | --- | --- | --- |
 | Platform | none | done on 13 Dec 2026; the live fork test was dropped by decision |
-| Reviewer MVP | Platform | not started |
+| Reviewer MVP | Platform | done |
 | Reviewer complete | Reviewer MVP | not started |
 | Steward MVP | Reviewer MVP | not started |
 | Steward complete | Steward MVP | not started |
