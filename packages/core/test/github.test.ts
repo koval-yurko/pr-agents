@@ -1,20 +1,23 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { openGitHub } from "../src/github.ts";
+import { InvalidReviewComment, openGitHub } from "../src/github.ts";
 import { encodeState } from "../src/state.ts";
 
 type Reply = { status?: number; body: unknown };
-/** Answers "METHOD /path?query" from a table, and records each call. */
-function fake(routes: Record<string, Reply>) {
-  const calls: { key: string; body: unknown }[] = [];
+type Route = Reply | ((body: any) => Reply);
+/** Answers "METHOD /path?query" from a table, and records each call. A route may be a function of the request body. */
+function fake(routes: Record<string, Route>, resolveToken?: string) {
+  const calls: { key: string; body: any; auth: string | null }[] = [];
   const fetch = async (url: string | URL | Request, init?: RequestInit) => {
     const u = new URL(String(url));
     const key = `${init?.method ?? "GET"} ${decodeURIComponent(u.pathname + u.search)}`;
-    calls.push({ key, body: init?.body ? JSON.parse(String(init.body)) : undefined });
-    const reply = routes[key] ?? { status: 404, body: { message: `no route ${key}` } };
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    calls.push({ key, body, auth: new Headers(init?.headers).get("authorization") });
+    const route = routes[key];
+    const reply = (typeof route === "function" ? route(body) : route) ?? { status: 404, body: { message: `no route ${key}` } };
     return new Response(JSON.stringify(reply.body), { status: reply.status ?? 200, headers: { "content-type": "application/json" } });
   };
-  return { gh: openGitHub("token", "o/r", 1, fetch as typeof globalThis.fetch), calls };
+  return { gh: openGitHub("token", "o/r", 1, fetch as typeof globalThis.fetch, resolveToken), calls };
 }
 
 const pull = (over: object = {}) => ({
@@ -107,10 +110,113 @@ test("Steward state comes from its own comment", async () => {
   assert.equal(await gh.readState("steward", 7), "mine");
 });
 
+const events = (...oids: (string | null)[]) => ({ body: { data: { repository: { pullRequest: { timelineItems: {
+  nodes: oids.map((oid) => ({ beforeCommit: oid && { oid } })) } } } } } });
+
 test("no state gives null", async () => {
   const { gh } = fake({
     "GET /repos/o/r/pulls/7/commits?per_page=100": { body: [{ sha: "h" }] },
     [checks("h")]: { body: { total_count: 0, check_runs: [] } },
+    "POST /graphql": events(),
   });
   assert.equal(await gh.readState("reviewer", 7), null);
+});
+
+test("readState finds the state on a commit that a force push removed", async () => {
+  const { gh } = fake({
+    "GET /repos/o/r/pulls/7/commits?per_page=100": { body: [{ sha: "h" }] },
+    [checks("h")]: { body: { total_count: 0, check_runs: [] } },
+    "POST /graphql": events("gone2", null, "gone1"),
+    [checks("gone2")]: { body: { total_count: 0, check_runs: [] } },
+    [checks("gone1")]: { body: { total_count: 1, check_runs: [run(1, 1, "before the push")] } },
+  });
+  assert.equal(await gh.readState("reviewer", 7), "before the push");
+});
+
+const bot = { __typename: "Bot", login: "pr-agents-reviewer" };
+const node = (over: object = {}, author: object | null = bot) => ({
+  id: "T1", isResolved: false, path: "a.ts", line: 3, originalLine: 9,
+  comments: { nodes: [
+    { id: "C1", databaseId: 11, body: "first", author, reactions: { nodes: [
+      { id: "R1", content: "THUMBS_UP", user: { login: "ann", __typename: "User" } },
+      { id: "R2", content: "HEART", user: { login: "ann", __typename: "User" } },
+      { id: "R3", content: "THUMBS_DOWN", user: { login: "bob", __typename: "Bot" } },
+    ] } },
+    { id: "C2", databaseId: 12, body: "reply", author: bot, reactions: { nodes: [] } },
+  ] },
+  ...over,
+});
+const threadPage = (nodes: object[], next: string | null = null) => ({ body: { data: { repository: { pullRequest: { reviewThreads: {
+  pageInfo: { hasNextPage: next !== null, endCursor: next }, nodes } } } } } });
+
+test("reviewThreads keeps only threads that our App started", async () => {
+  const { gh } = fake({ "POST /graphql": threadPage([
+    node({ id: "ours" }),
+    node({ id: "forged" }, { __typename: "User", login: "mallory" }),
+    node({ id: "other app" }, { __typename: "Bot", login: "other-app" }),
+    node({ id: "user with our login" }, { __typename: "User", login: "pr-agents-reviewer" }),
+    node({ id: "ghost" }, null),
+  ]) });
+  const threads = await gh.reviewThreads(7, "pr-agents-reviewer");
+  assert.deepEqual(threads, [{
+    threadId: "ours", commentId: 11, path: "a.ts", line: 3, isResolved: false, body: "first",
+    reactions: [
+      { githubId: "R1", login: "ann", isBot: false, value: "up" },
+      { githubId: "R3", login: "bob", isBot: true, value: "down" },
+    ],
+    replies: [{ githubId: "C2", login: "pr-agents-reviewer", isBot: true, body: "reply" }],
+  }]);
+});
+
+test("reviewThreads reads all pages", async () => {
+  const { gh } = fake({ "POST /graphql": (b) => b.variables.cursor ? threadPage([node({ id: "T2" })]) : threadPage([node({ id: "T1" })], "next") });
+  assert.deepEqual((await gh.reviewThreads(7, "pr-agents-reviewer")).map((t) => t.threadId), ["T1", "T2"]);
+});
+
+test("a thread without a line uses its original line", async () => {
+  const { gh } = fake({ "POST /graphql": threadPage([node({ line: null, originalLine: 12 })]) });
+  assert.equal((await gh.reviewThreads(7, "pr-agents-reviewer"))[0]!.line, 12);
+});
+
+test("createReview sends COMMENT with RIGHT side lines, and 422 becomes InvalidReviewComment", async () => {
+  const ok = fake({ "POST /repos/o/r/pulls/7/reviews": { status: 200, body: {} } });
+  await ok.gh.createReview(7, "h", "body", [{ path: "a.ts", line: 3, body: "c" }]);
+  assert.deepEqual(ok.calls[0]!.body, { commit_id: "h", event: "COMMENT", body: "body", comments: [{ path: "a.ts", line: 3, side: "RIGHT", body: "c" }] });
+  const bad = fake({
+    "POST /repos/o/r/pulls/7/reviews": { status: 422, body: { message: "Unprocessable" } },
+    "POST /repos/o/r/pulls/7/comments": { status: 422, body: { message: "Unprocessable" } },
+  });
+  await assert.rejects(bad.gh.createReview(7, "h", "b", []), InvalidReviewComment);
+  await assert.rejects(bad.gh.createReviewComment(7, "h", { path: "a.ts", line: 3, body: "c" }), InvalidReviewComment);
+  const down = fake({ "POST /repos/o/r/pulls/7/reviews": { status: 500, body: { message: "x" } } });
+  await assert.rejects(down.gh.createReview(7, "h", "b", []), (e) => !(e instanceof InvalidReviewComment));
+});
+
+test("resolveThread uses the second token, and fails without it", async () => {
+  const withToken = fake({ "POST /graphql": { body: { data: { resolveReviewThread: { thread: { id: "T1" } } } } } }, "second");
+  await withToken.gh.resolveThread("T1");
+  assert.equal(withToken.calls[0]!.auth, "token second");
+  await assert.rejects(fake({}).gh.resolveThread("T1"), /resolve/);
+});
+
+test("checkRun sends annotations only when there are some, at most 50", async () => {
+  const { gh, calls } = fake({ "POST /repos/o/r/check-runs": { status: 201, body: {} } });
+  const base = { name: "n", title: "t", summary: "s", text: "", conclusion: "neutral" } as const;
+  const one = { path: "a.ts", line: 4, level: "notice", title: "T", message: "M" } as const;
+  await gh.checkRun("h", { ...base, annotations: [] });
+  await gh.checkRun("h", { ...base, annotations: [one] });
+  await gh.checkRun("h", { ...base, annotations: Array(60).fill(one) });
+  assert.equal("annotations" in calls[0]!.body.output, false);
+  assert.deepEqual(calls[1]!.body.output.annotations, [{ path: "a.ts", start_line: 4, end_line: 4, annotation_level: "notice", title: "T", message: "M" }]);
+  assert.equal(calls[2]!.body.output.annotations.length, 50);
+});
+
+test("changedPaths and defaultBranchPaths list files", async () => {
+  const { gh } = fake({
+    "GET /repos/o/r/pulls/7/files?per_page=100": { body: [{ filename: "a.ts" }, { filename: "b/c.ts" }] },
+    "GET /repos/o/r": { body: { default_branch: "main" } },
+    "GET /repos/o/r/git/trees/main?recursive=1": { body: { tree: [{ type: "blob", path: "a.ts" }, { type: "tree", path: "b" }, { type: "blob", path: "b/c.ts" }] } },
+  });
+  assert.deepEqual(await gh.changedPaths(7), ["a.ts", "b/c.ts"]);
+  assert.deepEqual(await gh.defaultBranchPaths(), ["a.ts", "b/c.ts"]);
 });

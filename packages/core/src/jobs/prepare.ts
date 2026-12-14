@@ -18,7 +18,7 @@ export interface PrepareInput {
   agentVersion: string;
   configVariable: string | null;
   contextDir: string;
-  gh: GitHub;
+  gh: Pick<GitHub, "pr" | "prForSha" | "permission" | "defaultBranchFile" | "readState" | "react" | "comment" | "checkRun">;
   store: Store;
   handlers?: Record<string, Handler>;
 }
