@@ -16,7 +16,7 @@ Sources: the requirement names come from the [PRD](PRD-opencode-pr-agents.md). T
 | Name | Depends on | Status |
 | --- | --- | --- |
 | Platform | none | done on 13 Dec 2026; the live fork test was dropped by decision |
-| Reviewer MVP | Platform | not started |
+| Reviewer MVP | Platform | done |
 | Reviewer complete | Reviewer MVP | not started |
 | Steward MVP | Reviewer MVP | not started |
 | Steward complete | Steward MVP | not started |
@@ -57,20 +57,23 @@ Epics Reviewer complete, Steward MVP and Approvals MVP can run in parallel after
 - The find, verify, rank and post pipeline, severity and finding body (design: Reviewer).
 - The check run, its conclusion and the machine-readable JSON line.
 - The repo mode with `every_push`, and `@pr-agents review`.
+- Incremental scope, auto-resolve, replies, keep earlier result.
 - Repo instructions from `CLAUDE.md`/`AGENTS.md` and `REVIEW.md`.
 - The resolution judge, explicit feedback, feedback trust and the dashboard (design: feedback and evals).
 - About 10 planted-bug cases in the sandbox for the eval dataset.
 
 **Done when:**
 - The Reviewer finds the planted bugs on sandbox PRs and posts no findings on clean PRs.
-- Each closed PR gets a judged outcome for each finding.
+- Each closed PR gets a judged outcome for each finding. PRs from forks and bots, and PRs over the monthly budget, are the exception.
 
 ## Reviewer complete
 
 **Goal:** the full Reviewer, and the loop that improves it from failed cases.
 
 **Scope:**
-- Retry and re-run, tip comments, incremental scope, auto-resolve, replies, keep earlier result.
+- Retry and re-run, tip comments.
+- The subscriptions `review always`, `review once`, `review stop`.
+- A nightly judge for closed PRs without an outcome.
 - Includes, protected rules, review levels, local mode `/review`.
 - Missed bugs.
 - The failed-case dataset and the review queue in Langfuse.

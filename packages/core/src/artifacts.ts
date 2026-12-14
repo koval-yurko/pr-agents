@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { commandSchema } from "./commands.ts";
 import { configSchema } from "./config.ts";
+import { reviewResultSchema } from "./findings.ts";
 
 const MAX_BYTES = 5_000_000;
 
@@ -25,6 +26,8 @@ export const contextSchema = z.strictObject({
   command: commandSchema.nullable(),
   /** The first line of the comment after the prefix. Untrusted text. */
   commentText: z.string(),
+  /** The GitHub node ID of the comment. null: no comment started this run. */
+  commentId: z.string().nullable(),
   repo: z.string(),
   pr: z.strictObject({
     number: z.int().positive(),
@@ -36,12 +39,15 @@ export const contextSchema = z.strictObject({
     baseRef: z.string(),
     isFork: z.boolean(),
     isDraft: z.boolean(),
+    createdAt: z.string(),
   }),
   actor: z.strictObject({ login: z.string(), permission: z.enum(PERMISSIONS) }),
   config: configSchema,
   agentVersion: z.string(),
   traceId: z.string(),
   state: z.unknown(),
+  /** The output of the handler `collect`. Untrusted text may be in it. */
+  input: z.unknown().optional(),
 });
 export type RunContext = z.infer<typeof contextSchema>;
 
@@ -77,6 +83,7 @@ const resultSchema = z.strictObject({
   status: z.enum(["done", "cap_reached", "failed"]),
   actions: z.array(actionSchema).max(20),
   state: z.unknown().optional(),
+  review: reviewResultSchema.optional(),
   usage: z.strictObject({ costUsd: count, estimated: z.boolean(), sessions: z.array(sessionSchema) }),
 });
 export type AgentResult = z.infer<typeof resultSchema>;

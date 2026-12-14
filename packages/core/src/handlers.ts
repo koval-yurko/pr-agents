@@ -1,14 +1,19 @@
 import type { Action, RunContext } from "./artifacts.ts";
+import type { GitHub } from "./github.ts";
+import type { ReviewResult } from "./findings.ts";
 import { COMMAND_LIST } from "./commands.ts";
 import type { Stage } from "./config.ts";
 import { CapReached, type Runner } from "./opencode.ts";
+import { reviewerHandlers } from "../../reviewer/src/handler.ts";
 import type { AgentName } from "./types.ts";
 
 export interface Handler {
   /** The stage whose model the run records in the outcome store. */
   stage: Stage;
-  /** Runs in the untrusted job. The publish job checks the actions. */
-  run(context: RunContext, oc: Runner): Promise<{ actions: Action[]; state?: unknown }>;
+  /** Runs in the trusted job, before the agent. Its output goes to `context.input`. */
+  collect?(context: RunContext, gh: GitHub): Promise<unknown>;
+  /** Runs in the untrusted job. `dir` is the PR checkout. The publish job checks the actions. */
+  run(context: RunContext, oc: Runner, dir: string): Promise<{ actions: Action[]; state?: unknown; review?: ReviewResult }>;
 }
 
 export const agentTitle = (agent: AgentName) => agent[0]!.toUpperCase() + agent.slice(1);
@@ -59,4 +64,5 @@ export const handlers: Record<string, Handler> = {
       return { actions: [{ type: "comment", body }] };
     },
   },
+  ...reviewerHandlers,
 };

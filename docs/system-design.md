@@ -41,7 +41,7 @@ flowchart LR
 pr-agents/
   .github/workflows/
     run-agent.yml         # reusable (on: workflow_call), 1 for all agents: prepare, then execute.yml
-    execute.yml           # nested reusable: agent, publish
+    execute.yml           # nested reusable: collect (Reviewer only), agent, publish
   packages/
     core/                 # router, command parser, state marker, GitHub client, budget, artifact schema, publish validator
     reviewer/             # find/verify/rank orchestrator, prompts
@@ -61,20 +61,20 @@ pr-agents/
 
 | Identity | Permissions (see GitHub App identities in the PRD) | Holds secrets for |
 | --- | --- | --- |
-| `pr-agents-reviewer[bot]` | contents R, pull requests R/W, issues R/W, checks R/W | Reviewer posts, Reviewer check run |
+| `pr-agents-reviewer[bot]` | contents R/W (only to resolve review threads), pull requests R/W, issues R/W, checks R/W | Reviewer posts, Reviewer check run |
 | `pr-agents-steward[bot]` | contents R/W, pull requests R/W, issues R/W, checks R, statuses R, actions R/W | Pushes, labels, re-runs, learned-rule PRs (Proposal) |
 | `pr-agents-approvals[bot]` | contents R, pull requests R/W, issues R/W, checks R/W | Approvals check, comment, review |
 
 | Secret | Job that may read it |
 | --- | --- |
-| `<AGENT>_APP_KEY` | `prepare`, `publish` only |
+| `<AGENT>_APP_KEY` | `prepare`, `collect`, `publish` only |
 | `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` | `route`, `prepare`, `publish` only |
 | `LANGFUSE_*` | `publish` only |
 | `MODEL_API_KEY` (capped) | `agent` only |
 
-## 4. The run model: 4 jobs per agent run
+## 4. The run model: 4 jobs per agent run, 5 for the Reviewer
 
-**Built in epic Platform:** `route` is part of `prepare`, so each run has 3 jobs. The concurrency group starts after `prepare` and covers `agent` and `publish` together, so an ignored event cannot cancel a running review.
+**Built in epic Platform:** `route` is part of `prepare`, so each run has 3 jobs. The concurrency group starts after `prepare` and covers `agent` and `publish` together (for the Reviewer also `collect`, as its first job), so an ignored event cannot cancel a running review.
 
 The trust-split spike proved a 2-job split. Real agents also need inputs that require a token: CI logs, PR comments, earlier findings, `REVIEW.md` from the base branch. So each run has a trusted job before and after the untrusted one.
 
@@ -84,7 +84,9 @@ flowchart LR
   T --> R["route<br/>(trusted, read token)"]
   R -- "skip: draft, fork, bot PR (not Approvals),<br/>opt-out, no permission, budget" --> X["tip comment or<br/>'skipped' check"]
   R --> P["prepare<br/>(trusted, read token)"]
-  P -- "artifact: context/" --> A["agent<br/>(untrusted, NO GitHub token,<br/>capped model key)"]
+  P -- "Reviewer only" --> CO["collect<br/>(trusted, read token,<br/>inside the concurrency group)"]
+  CO -- "artifact: context/" --> A
+  P -- "other agents: artifact: context/" --> A["agent<br/>(untrusted, NO GitHub token,<br/>capped model key)"]
   A -- "artifact: result/" --> PB["publish<br/>(trusted, write token)"]
   PB --> GH["GitHub: comments, checks,<br/>push, labels"]
   PB --> SB["Supabase"]
@@ -95,8 +97,11 @@ flowchart LR
 | --- | --- | --- | --- | --- |
 | `route` | trusted | event payload, commenter permission (live API), config from default branch, budget totals | nothing except a 👀 reaction or a skip notice | no |
 | `prepare` | trusted | PR metadata, diff, comments, reviews, CI logs, earlier state, `REVIEW.md`/`AGENTS.md`/policy from base branch | artifact `context/` | no |
+| `collect` | trusted | Reviewer only: review state, rules, known findings with threads, replies and reactions, the permission of each person who replied | artifact `context/` | no |
 | `agent` | **untrusted** | `context/`, PR checkout | artifact `result/` | **yes** (Steward tests, lockfile tools) |
 | `publish` | trusted | `result/`, live PR state | GitHub, Supabase, Langfuse | no |
+
+**`collect` (Reviewer only).** It is the first job inside the concurrency group, so it starts after the earlier run has ended and sees all findings that run posted. `prepare` runs before the group and cannot promise this. Other agents have no `collect`. Design: Reviewer MVP.
 
 **Rules that make the split safe:**
 1. `agent` has `permissions: {}` and no App key. It checks out with `persist-credentials: false` (trust-split spike: a write attempt returned 403).
@@ -131,7 +136,9 @@ The router is the `on:` block of the thin workflow plus `route` logic in `packag
 
 ## 6. Agent designs
 
-### 6.1 Reviewer (read-only)
+### 6.1 Reviewer (writes no code)
+
+It never builds, runs or pushes code. Its `contents: write` is used only in `publish`, to resolve review threads.
 
 ```mermaid
 sequenceDiagram
@@ -226,6 +233,8 @@ flowchart LR
 | Steward | Its "PR Steward" status comment | Comment is already there (Steward first comment). Users with write access can edit it; they already have write access, so the risk is low. |
 | Approvals | Output of its check run `PR Agents Approvals` | Same reason as Reviewer. |
 
+For the Reviewer, the findings live in review threads. The marker holds only the findings that have no thread.
+
 Check run output has a size limit (65,535 characters per text field), so the marker holds IDs, SHAs and counts, not finding bodies.
 
 ### 7.2 Outcome store (Supabase)
@@ -274,13 +283,14 @@ erDiagram
 | Runaway Steward | Fix, fail, fix loop | Attempt and push limits in trusted code (Steward loop guard) |
 | Fork PR with secrets | `issue_comment` command on a fork | `agent` gets only the capped key; nothing is pushed to forks (drafts and forks) |
 | A person hides a change in a bot PR | Push to the bot branch, or a false bot name in a commit, under a rule with `seats: 0` | The rule tests `ALL pr/authors`, and an unverified commit with a bot name also adds an unknown author (Approvals: bot PRs) |
+| Stolen Reviewer App key | The key can push code | Only 1 separate token in `publish` asks for `contents: write`; rotate the key on suspicion |
 | Approval without a human | Bot code plus bot approval | `bot:steward` in `pr/authors`; a policy can require a human (Approvals: author seat) |
 
 **Remaining risk:** the capped model key and the code of a public repo can leave the runner, because hosted runners do not filter outbound traffic. Accepted for v1; rotate the key on suspicion.
 
 ## 9. Runtime cost and limits
 
-- **Jobs per event.** Up to 4 jobs per agent run, and up to 3 agents per event. Each job has about 20 to 40 seconds of start-up. Public repos have free Actions minutes; private repos pay for them. Merging `route` and `prepare` into one job, and skipping agents early in `route`, keeps the count down.
+- **Jobs per event.** Up to 4 jobs per agent run (5 for the Reviewer), and up to 3 agents per event. Each job has about 20 to 40 seconds of start-up. Public repos have free Actions minutes; private repos pay for them. Merging `route` and `prepare` into one job, and skipping agents early in `route`, keeps the count down.
 - **Artifacts.** Upload and download add seconds per job. Keep `context/` small: send the diff and the files the diff touches, and let `agent` read the rest from its own checkout.
 - **GitHub API.** Each App installation has its own rate limit, so 3 Apps also spread the load.
 - **Model cost.** Per-run cap in the orchestrator, monthly cap per repo in `route`, provider key cap as the hard stop.

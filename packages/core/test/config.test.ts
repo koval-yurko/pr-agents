@@ -17,6 +17,7 @@ test("the defaults are the model table and the caps of the PRD", () => {
     },
     capsUsd: { reviewer: 3, steward: 6, approvals: 1 },
     monthlyCapUsd: 40,
+    reviewer: { mode: "every_push" },
   });
 });
 
@@ -41,6 +42,13 @@ test("a repo can lower a cap but not raise it", () => {
 test("an empty file or variable means the defaults", () => {
   assert.deepEqual(loadConfig("", "").config, loadConfig(null, null).config);
   assert.deepEqual(loadConfig("# only a comment", null).config, loadConfig(null, null).config);
+});
+
+test("reviewer.mode has a default and an override, and refuses other values", () => {
+  assert.equal(loadConfig(null, null).config.reviewer.mode, "every_push");
+  assert.equal(loadConfig("reviewer: { mode: once }", null).config.reviewer.mode, "once");
+  assert.equal(loadConfig("reviewer: { mode: once }", "reviewer: { mode: manual }").config.reviewer.mode, "manual");
+  assert.throws(() => loadConfig("reviewer: { mode: never }", null), (e) => e instanceof ConfigError && /reviewer\.mode/.test(e.message));
 });
 
 for (const [name, yaml, key] of [

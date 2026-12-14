@@ -2,7 +2,7 @@ import { type AgentResult, readArtifact, writeArtifact } from "../artifacts.ts";
 import { handlers as allHandlers, handlerKey, type Handler } from "../handlers.ts";
 import { redact, withOpenCode as realWithOpenCode, type Usage } from "../opencode.ts";
 
-/** Below the 30 minutes of the job, so the last cost can still leave as an artifact. */
+/** Below the 40 minutes of the job, with time for its other steps, so the last cost can still leave as an artifact. */
 const TIME_LIMIT_MS = 25 * 60_000;
 const MAX_TRACE_TEXT = 20_000;
 
@@ -35,12 +35,13 @@ export async function runAgent(input: AgentInput): Promise<void> {
   const capUsd = context.config.capsUsd[context.agent];
   const { value, status, usage } = await withOpenCode(
     { directory: input.prDir, capUsd, modelApiKey: input.modelApiKey, onUsage: saveFailed },
-    (oc) => handler.run(context, oc),
+    (oc) => handler.run(context, oc, input.prDir),
   );
   save({
     status,
     actions: value?.actions ?? [{ type: "comment", body: `The run stopped at its cost cap of $${capUsd} and has no result.` }],
     ...(value?.state === undefined ? {} : { state: value.state }),
+    ...(value?.review === undefined ? {} : { review: value.review }),
     usage,
   });
 }

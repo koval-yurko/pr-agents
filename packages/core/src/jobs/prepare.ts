@@ -18,8 +18,8 @@ export interface PrepareInput {
   agentVersion: string;
   configVariable: string | null;
   contextDir: string;
-  gh: GitHub;
-  store: Store;
+  gh: Pick<GitHub, "pr" | "prForSha" | "permission" | "defaultBranchFile" | "readState" | "react" | "comment" | "checkRun">;
+  store: Pick<Store, "monthCost" | "startRun">;
   handlers?: Record<string, Handler>;
 }
 
@@ -51,6 +51,7 @@ export async function prepare(input: PrepareInput): Promise<Record<string, strin
     authorPermission: byComment ? "none" : await gh.permission(pr.author.login),
     monthCost: await store.monthCost(input.repo),
     monthlyCapUsd: config.monthlyCapUsd,
+    reviewerMode: config.reviewer.mode,
   });
   if (!decision.run) {
     const text = `${agentTitle(agent)} did not run: ${decision.reason}.`;
@@ -75,14 +76,15 @@ export async function prepare(input: PrepareInput): Promise<Record<string, strin
   const traceId = await createTraceId(runId);
   const isInfo = trigger === "suggest" || command?.name === "ping";
   writeArtifact(input.contextDir, "context", {
-    schema: 1, runId, agent, trigger, command, commentText: event.commentText, repo: input.repo,
+    schema: 1, runId, agent, trigger, command, commentText: event.commentText,
+    commentId: byComment ? payload.comment.node_id : null, repo: input.repo,
     pr: {
       number: pr.number, title: pr.title, body: pr.body, author: pr.author.login, headSha: pr.headSha,
-      baseSha: pr.baseSha, baseRef: pr.baseRef, isFork: pr.isFork, isDraft: pr.isDraft,
+      baseSha: pr.baseSha, baseRef: pr.baseRef, isFork: pr.isFork, isDraft: pr.isDraft, createdAt: pr.createdAt,
     },
     actor: { login: actor, permission: actorPermission },
     config, agentVersion: input.agentVersion, traceId,
-    state: isInfo ? null : await gh.readState(agent, pr.number),
+    state: isInfo || handler.collect ? null : await gh.readState(agent, pr.number),
   });
   if (byComment) await gh.react(payload.comment.id);
   await store.startRun({
@@ -90,7 +92,7 @@ export async function prepare(input: PrepareInput): Promise<Record<string, strin
     model: config.models[handler.stage].model, level: null, review_md_hash: null, cap_usd: config.capsUsd[agent], trace_id: traceId,
   });
   return {
-    run: "true", run_id: runId, concurrency_group: decision.group, cancel: String(decision.cancel),
+    run: "true", collect: String(handler.collect !== undefined), run_id: runId, concurrency_group: decision.group, cancel: String(decision.cancel),
     pr: String(pr.number), head_sha: pr.headSha,
   };
 }

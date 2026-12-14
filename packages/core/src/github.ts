@@ -5,13 +5,51 @@ import type { PrFacts } from "./route.ts";
 import { decodeState } from "./state.ts";
 import { AGENTS, type AgentName } from "./types.ts";
 
-export type PrData = PrFacts & Pick<RunContext["pr"], "title" | "baseSha" | "baseRef">;
+export type PrData = PrFacts & Pick<RunContext["pr"], "title" | "baseSha" | "baseRef" | "createdAt"> & { merged: boolean };
 export type GitHub = ReturnType<typeof openGitHub>;
 
 /** shortcut: looks for a state on the newest 20 commits; raise it if a PR gets more pushes than that without a run. */
 const STATE_COMMITS = 20;
+/** Newest commits plus the commits that force pushes removed. */
+const STATE_COMMITS_MAX = 50;
+const ANNOTATIONS_MAX = 50;
 
-export function openGitHub(token: string, fullName: string, appId: number, fetch = globalThis.fetch) {
+export interface Thread {
+  threadId: string; commentId: number; path: string; line: number; isResolved: boolean; body: string;
+  reactions: { githubId: string; login: string; isBot: boolean; value: "up" | "down" }[];
+  replies: { githubId: string; login: string; isBot: boolean; body: string }[];
+}
+export type Annotation = { path: string; line: number; level: "notice" | "warning"; title: string; message: string };
+type ReviewComment = { path: string; line: number; body: string };
+
+/** GitHub answered 422: a comment is not on a line of the diff. */
+export class InvalidReviewComment extends Error {}
+
+// 40 threads: with 100 comments and 100 reactions each, 50 would be 505,050 nodes, and GitHub refuses above 500,000.
+const THREADS_QUERY = `query($owner: String!, $repo: String!, $pr: Int!, $cursor: String) {
+  repository(owner: $owner, name: $repo) { pullRequest(number: $pr) { reviewThreads(first: 40, after: $cursor) {
+    pageInfo { hasNextPage endCursor }
+    nodes { id isResolved path line originalLine comments(first: 100) { nodes {
+      id databaseId body author { __typename login }
+      reactions(first: 100) { nodes { id content user { __typename login } } }
+    } } }
+  } } }
+}`;
+
+const FORCE_PUSH_QUERY = `query($owner: String!, $repo: String!, $pr: Int!) {
+  repository(owner: $owner, name: $repo) { pullRequest(number: $pr) {
+    timelineItems(last: 30, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT]) { nodes { ... on HeadRefForcePushedEvent { beforeCommit { oid } } } }
+  } }
+}`;
+
+interface GqlActor { __typename: string; login: string }
+interface GqlThread {
+  id: string; isResolved: boolean; path: string; line: number | null; originalLine: number | null;
+  comments: { nodes: { id: string; databaseId: number; body: string; author: GqlActor | null;
+    reactions: { nodes: { id: string; content: string; user: GqlActor | null }[] } }[] };
+}
+
+export function openGitHub(token: string, fullName: string, appId: number, fetch = globalThis.fetch, resolveToken?: string, appSlug = "") {
   const api = new Octokit({ auth: token, request: { fetch } });
   const [owner, repo] = fullName.split("/") as [string, string];
   const orNull = async <T>(call: Promise<T>): Promise<T | null> => {
@@ -23,7 +61,19 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
     }
   };
 
+  const asInvalid = async (call: Promise<unknown>): Promise<void> => {
+    try {
+      await call;
+    } catch (e) {
+      if ((e as { status?: number }).status === 422) throw new InvalidReviewComment("GitHub rejected a review comment (HTTP 422)");
+      throw e;
+    }
+  };
+  const rightSide = (c: ReviewComment) => ({ path: c.path, line: c.line, side: "RIGHT" as const, body: c.body });
+
   return {
+    appSlug,
+
     async pr(number: number): Promise<PrData> {
       const { data } = await api.rest.pulls.get({ owner, repo, pull_number: number });
       return {
@@ -38,6 +88,8 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
         headSha: data.head.sha,
         baseSha: data.base.sha,
         baseRef: data.base.ref,
+        merged: data.merged,
+        createdAt: data.created_at,
       };
     },
 
@@ -66,12 +118,78 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
       await api.rest.issues.createComment({ owner, repo, issue_number: pr, body });
     },
 
-    async checkRun(headSha: string, check: Omit<CheckWrite, "type">): Promise<void> {
-      const { name, conclusion, title, summary, text } = check;
+    async checkRun(headSha: string, check: Omit<CheckWrite, "type"> & { annotations?: Annotation[] }): Promise<void> {
+      const { name, conclusion, title, summary, text, annotations } = check;
+      const notes = (annotations ?? []).slice(0, ANNOTATIONS_MAX).map((a) => (
+        { path: a.path, start_line: a.line, end_line: a.line, annotation_level: a.level, title: a.title, message: a.message }));
       await api.rest.checks.create({
         owner, repo, name, head_sha: headSha, status: "completed", conclusion,
-        output: { title, summary, ...(text ? { text } : {}) },
+        output: { title, summary, ...(text ? { text } : {}), ...(notes.length ? { annotations: notes } : {}) },
       });
+    },
+
+    /** Only threads whose first comment comes from our App. A text marker proves nothing, so the author decides. */
+    async reviewThreads(pr: number, appSlug: string): Promise<Thread[]> {
+      const threads: Thread[] = [];
+      let cursor: string | null = null;
+      do {
+        const data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: GqlThread[] } } } } =
+          await api.graphql(THREADS_QUERY, { owner, repo, pr, cursor });
+        const page = data.repository.pullRequest.reviewThreads;
+        for (const t of page.nodes) {
+          // shortcut: reads the first 100 comments and reactions of a thread, upgrade when a thread gets more.
+          const [first, ...rest] = t.comments.nodes;
+          if (first?.author?.__typename !== "Bot" || first.author.login !== appSlug) continue;
+          threads.push({
+            threadId: t.id, commentId: first.databaseId, path: t.path, line: t.line ?? t.originalLine ?? 0,
+            isResolved: t.isResolved, body: first.body,
+            reactions: first.reactions.nodes.flatMap((r) => {
+              const value = r.content === "THUMBS_UP" ? "up" : r.content === "THUMBS_DOWN" ? "down" : null;
+              return value && r.user ? [{ githubId: r.id, login: r.user.login, isBot: r.user.__typename === "Bot", value }] : [];
+            }),
+            replies: rest.map((c) => ({ githubId: c.id, login: c.author?.login ?? "", isBot: c.author?.__typename === "Bot", body: c.body })),
+          });
+        }
+        cursor = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
+      } while (cursor);
+      return threads;
+    },
+
+    async changedPaths(pr: number): Promise<string[]> {
+      const files = await api.paginate(api.rest.pulls.listFiles, { owner, repo, pull_number: pr, per_page: 100 });
+      return files.map((f) => f.filename);
+    },
+
+    /** shortcut: GitHub cuts a recursive tree at about 100,000 entries and we do not check it; upgrade for a larger repo. */
+    async defaultBranchPaths(): Promise<string[]> {
+      const { data: info } = await api.rest.repos.get({ owner, repo });
+      const { data } = await api.rest.git.getTree({ owner, repo, tree_sha: info.default_branch, recursive: "1" });
+      return data.tree.filter((t) => t.type === "blob").map((t) => t.path!);
+    },
+
+    async createReview(pr: number, headSha: string, body: string, comments: ReviewComment[]): Promise<void> {
+      await asInvalid(api.rest.pulls.createReview({
+        owner, repo, pull_number: pr, commit_id: headSha, event: "COMMENT", body, comments: comments.map(rightSide),
+      }));
+    },
+
+    async createReviewComment(pr: number, headSha: string, c: ReviewComment): Promise<void> {
+      await asInvalid(api.rest.pulls.createReviewComment({ owner, repo, pull_number: pr, commit_id: headSha, ...rightSide(c) }));
+    },
+
+    async replyToComment(pr: number, commentId: number, body: string): Promise<void> {
+      await api.rest.pulls.createReplyForReviewComment({ owner, repo, pull_number: pr, comment_id: commentId, body });
+    },
+
+    async editReviewComment(commentId: number, body: string): Promise<void> {
+      await api.rest.pulls.updateReviewComment({ owner, repo, comment_id: commentId, body });
+    },
+
+    /** Uses the second token: the App token may not resolve threads. */
+    async resolveThread(threadId: string): Promise<void> {
+      if (!resolveToken) throw new Error("resolveThread needs the second token, and none was given");
+      await new Octokit({ auth: resolveToken, request: { fetch } }).graphql(
+        "mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { id } } }", { id: threadId });
     },
 
     /** The last state that our own App wrote on the PR. Text from other Apps and users does not count. */
@@ -82,10 +200,24 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
         return newestState(comments.filter((c) => c.performed_via_github_app?.id === appId).map((c) => c.body ?? ""));
       }
       const commits = await api.paginate(api.rest.pulls.listCommits, { owner, repo, pull_number: pr, per_page: 100 });
-      for (const { sha } of commits.slice(-STATE_COMMITS).reverse()) {
+      const stateOn = async (sha: string) => {
         const { data } = await api.rest.checks.listForRef({ owner, repo, ref: sha, check_name: checkName, filter: "all", per_page: 100 });
         const own = data.check_runs.filter((c) => c.app?.id === appId).sort((a, b) => a.id - b.id);
-        const state = newestState(own.map((c) => c.output.text ?? ""));
+        return newestState(own.map((c) => c.output.text ?? ""));
+      };
+      const newest = commits.slice(-STATE_COMMITS).reverse().map((c) => c.sha);
+      const seen = new Set<string>();
+      for (const sha of newest) {
+        seen.add(sha);
+        const state = await stateOn(sha);
+        if (state !== null) return state;
+      }
+      // A force push removes commits from the PR, so the state may sit on a commit that the list no longer shows.
+      const data: { repository: { pullRequest: { timelineItems: { nodes: { beforeCommit: { oid: string } | null }[] } } } } =
+        await api.graphql(FORCE_PUSH_QUERY, { owner, repo, pr });
+      const removed = data.repository.pullRequest.timelineItems.nodes.reverse().flatMap((n) => (n.beforeCommit ? [n.beforeCommit.oid] : []));
+      for (const sha of [...new Set(removed)].filter((sha) => !seen.has(sha)).slice(0, STATE_COMMITS_MAX - newest.length)) {
+        const state = await stateOn(sha);
         if (state !== null) return state;
       }
       return null;
