@@ -8,8 +8,9 @@ Shared code and reusable workflows for 3 GitHub pull request agents that run on 
 
 1. The thin workflow in the target repo calls `run-agent.yml` for each agent.
 2. `prepare` (trusted) reads the event, checks the run rules and the budget, and writes `context.json`.
-3. `agent` (untrusted) runs OpenCode on the PR code. It has no GitHub permissions. Its only secret is the capped model key.
-4. `publish` (trusted) checks `result.json`, posts as the GitHub App, sends the trace to Langfuse and records the cost in Supabase.
+3. For the Reviewer, `collect` (trusted) then reads the review state, the known findings with their threads and the replies. It starts after an earlier run has ended.
+4. `agent` (untrusted) runs OpenCode on the PR code. It has no GitHub permissions. Its only secret is the capped model key.
+5. `publish` (trusted) checks `result.json`, posts as the GitHub App, sends the trace to Langfuse and records the cost in Supabase.
 
 The artifacts of a public repo are public. Never write a secret to `context.json` or `result.json`.
 

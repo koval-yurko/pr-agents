@@ -72,7 +72,7 @@ pr-agents/
 | `LANGFUSE_*` | `publish` only |
 | `MODEL_API_KEY` (capped) | `agent` only |
 
-## 4. The run model: 4 jobs per agent run
+## 4. The run model: 4 jobs per agent run, 5 for the Reviewer
 
 **Built in epic Platform:** `route` is part of `prepare`, so each run has 3 jobs. The concurrency group starts after `prepare` and covers `agent` and `publish` together, so an ignored event cannot cancel a running review.
 
@@ -84,7 +84,9 @@ flowchart LR
   T --> R["route<br/>(trusted, read token)"]
   R -- "skip: draft, fork, bot PR (not Approvals),<br/>opt-out, no permission, budget" --> X["tip comment or<br/>'skipped' check"]
   R --> P["prepare<br/>(trusted, read token)"]
-  P -- "artifact: context/" --> A["agent<br/>(untrusted, NO GitHub token,<br/>capped model key)"]
+  P -- "Reviewer only" --> CO["collect<br/>(trusted, read token,<br/>inside the concurrency group)"]
+  CO -- "artifact: context/" --> A
+  P -- "other agents: artifact: context/" --> A["agent<br/>(untrusted, NO GitHub token,<br/>capped model key)"]
   A -- "artifact: result/" --> PB["publish<br/>(trusted, write token)"]
   PB --> GH["GitHub: comments, checks,<br/>push, labels"]
   PB --> SB["Supabase"]
@@ -134,7 +136,9 @@ The router is the `on:` block of the thin workflow plus `route` logic in `packag
 
 ## 6. Agent designs
 
-### 6.1 Reviewer (read-only)
+### 6.1 Reviewer (writes no code)
+
+It never builds, runs or pushes code. Its `contents: write` is used only in `publish`, to resolve review threads.
 
 ```mermaid
 sequenceDiagram
