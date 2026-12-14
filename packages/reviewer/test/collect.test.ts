@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { readArtifact, writeArtifact } from "../../core/src/artifacts.ts";
 import { encodeFindingMarker, reviewInputSchema, type CheckFinding, type ReviewState } from "../../core/src/findings.ts";
 import type { GitHub, Thread } from "../../core/src/github.ts";
 import { renderComment } from "../../core/src/review-render.ts";
@@ -145,4 +149,45 @@ test("a thread that a person resolves after our own resolve failed counts as res
   live.body = `**T**\n\n${marker(ID1, "fixed")}`;
   await publish("not_fixed");
   assert.equal(await afterPerson(), "resolved_by_person");
+});
+
+test("a long reply is cut, but not in the middle of a character", async () => {
+  const t = thread({ replies: [{ githubId: "r", login: "ann", isBot: false, body: `x${"😀".repeat(3000)}` }] });
+  for (const permission of ["write", "read"]) {
+    const { body } = (await run(fakeGh({ threads: [t], perms: { ann: permission } }).gh)).known[0]!.replies[0]!;
+    assert.equal(body, `x${"😀".repeat(1999)}`);
+  }
+});
+
+test("replies without write access share 1 limit for the PR, and each entry keeps its ID", async () => {
+  const replies = (login: string, from: number, count: number, isBot = false) =>
+    Array.from({ length: count }, (_, i) => ({ githubId: `r${from + i}`, login, isBot, body: "x".repeat(4000) }));
+  const threads = [
+    thread({ replies: [...replies("eve", 0, 9), ...replies("ann", 9, 20)] }),
+    thread({ body: `**T**\n\n${marker(ID2)}`, replies: [...replies("dep[bot]", 29, 5, true), ...replies("ann", 34, 1), ...replies(SLUG, 35, 1, true)] }),
+  ];
+  const [a, b] = (await run(fakeGh({ threads, perms: { ann: "write", eve: "read" } }).gh)).known;
+  assert.deepEqual([...a!.replies, ...b!.replies].map((r) => r.githubId), Array.from({ length: 36 }, (_, i) => `r${i}`));
+  assert.ok(a!.replies.every((r) => r.body.length === 4000));
+  // 50,000 characters: 12 full texts and a half. A writer and the Reviewer do not count.
+  assert.deepEqual(b!.replies.map((r) => r.body.length), [4000, 4000, 4000, 2000, 0, 4000, 4000]);
+});
+
+test("the comments that strangers can write keep context.json under its limit", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "collect-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // The longest text of GitHub, with the character that needs the most bytes in JSON, and 100 comments and 100 reactions in each thread.
+  const login = "l".repeat(39);
+  const full = (n: number) => thread({
+    threadId: `T${n}`, path: "p".repeat(200), body: renderComment(sampleFinding({ id: n.toString(16).padStart(12, "0"), title: "t".repeat(120), explanation: "ж".repeat(2000), fix: "ж".repeat(2000), reasoning: "ж".repeat(2000) }), "r".repeat(36)),
+    replies: Array.from({ length: 99 }, (_, i) => ({ githubId: `PRRC_kwDOQ${String(n * 100 + i).padStart(22, "0")}`, login, isBot: false, body: "\u0001".repeat(65_536) })),
+    reactions: Array.from({ length: 100 }, (_, i) => ({ githubId: `REA_lATOQ${String(n * 100 + i).padStart(35, "0")}`, login, isBot: false, value: "down" as const })),
+  });
+  // 2 full pages of threads.
+  const { gh } = fakeGh({ threads: Array.from({ length: 80 }, (_, n) => full(n)) });
+  const context = reviewContext();
+  context.pr.body = "ж".repeat(65_536);
+  writeArtifact(dir, "context", { ...context, input: await collectReview(context, { ...gh, defaultBranchFile: async () => "r".repeat(100 * 1024) } as GitHub, SLUG) });
+  t.diagnostic(`${statSync(join(dir, "context.json")).size} bytes`);
+  assert.equal(reviewInputSchema.parse(readArtifact(dir, "context").input).known.length, 80);
 });

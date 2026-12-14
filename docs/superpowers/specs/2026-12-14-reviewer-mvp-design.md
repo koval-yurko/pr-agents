@@ -86,6 +86,8 @@ evals/cases.json    the planted cases
 
 **The diff comes from `git` in the `agent` job.** The checkout in `agent` gets the full history (`fetch-depth: 0`). The GitHub API refuses diffs of large PRs, and `git` also gives the changes since the last review. The PR diff is from the merge base of the base branch to the head commit.
 
+**Replies have a limit.** On a public repo anybody can reply. `collect` cuts each reply to 4,000 characters. All replies from bots and from people without write access share 50,000 characters for each PR. After that, only their IDs and authors are kept. So a stranger cannot make `context.json` too large or use the budget with long texts. The saved feedback has the same cut texts.
+
 **Only Reviewer threads count.** A thread is ours only when its first comment is from the Reviewer App. GitHub gives the author of the comment; the text of a comment never proves it.
 
 ## Where the known findings live
