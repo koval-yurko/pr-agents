@@ -62,3 +62,23 @@ test("when the session fails, candidates in the same file within 3 lines join", 
     assert.deepEqual(stillOpen, []);
   }
 });
+
+test("when the session fails, a known finding in the same file within 3 lines matches", async () => {
+  const run = (found: ReturnType<typeof candidate>[], ...list: ReturnType<typeof known>[]) =>
+    group(fakeRunner(() => new Error("broken")).oc, sampleShared({ input: { known: list } }), found);
+  const c = candidate({ line: 11 });
+  const none = { groups: [], stillOpen: [] };
+  const posted = { groups: [{ candidate: c, returnOf: null }], stillOpen: [] };
+
+  assert.deepEqual(await run([c], known({ id: open, line: 14 })), { groups: [], stillOpen: [open] });
+  assert.deepEqual(await run([c], known({ id: open, line: 8 })), { groups: [], stillOpen: [open] });
+  assert.deepEqual(await run([c], known({ id: withdrawn, status: "withdrawn" })), none);
+  assert.deepEqual(await run([c], known({ id: person, status: "resolved_by_person" })), none);
+  assert.deepEqual(await run([c], known({ id: open, line: 15 })), posted);
+  assert.deepEqual(await run([c], known({ id: open, path: "src/b.ts" })), posted);
+  assert.deepEqual(await run([c], known({ id: fixed, status: "fixed" })), { groups: [{ candidate: c, returnOf: fixed }], stillOpen: [] });
+  // A finding that is not fixed wins, also when the fixed one is nearer.
+  assert.deepEqual(await run([c], known({ id: fixed, status: "fixed" }), known({ id: open, line: 13 })), { groups: [], stillOpen: [open] });
+  // Each line of the group counts: 13 joins 11 and is 3 lines from 16.
+  assert.deepEqual(await run([c, candidate({ line: 13 })], known({ id: open, line: 16 })), { groups: [], stillOpen: [open] });
+});

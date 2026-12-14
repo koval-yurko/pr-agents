@@ -9,6 +9,9 @@ export interface Candidate {
   path: string; line: number; severity: Severity; category: Category;
   title: string; explanation: string; evidence: string; fix: string | null;
 }
+/** 0 is the most severe. */
+export const severityRank = (c: Candidate): number => severitySchema.options.indexOf(c.severity);
+
 export interface Lens { name: string; category: Category; focus: string }
 
 const MAX_CANDIDATES = 10;
@@ -105,7 +108,7 @@ Your last message is only 1 JSON object, without other text:
 
 {"candidates": [{"path": "...", "line": 1, "severity": "important", "category": "${lens.category}", "title": "...", "explanation": "...", "evidence": "...", "fix": "..."}]}
 
-- path: exactly as after "=== File:" in the diff. Only files in the diff.
+- path: exactly the path inside the quotes after "=== File:" in the diff. Only files in the diff.
 - line: the number of 1 line in the new file, as the diff shows it. Use the line that causes the bug, if possible an added line. For removed code, use the nearest line that still exists.
 - severity: ${severitySchema.options.join(", ")}.
 - category: ${categorySchema.options.join(", ")}.
@@ -117,23 +120,35 @@ Your last message is only 1 JSON object, without other text:
 1 candidate for each bug, the most severe first, at most ${MAX_CANDIDATES}. With no bug, answer {"candidates": []}.`;
 }
 
+/** The answer of a finder. A broken candidate is dropped alone; a list with only broken ones is a wrong answer. */
+function answerSchema(category: Category) {
+  // The lengths are not checked here: a later step cuts the texts.
+  const candidate = z.object({
+    path: z.string(),
+    // "13" and "13-15" are line 13.
+    line: z.preprocess((v) => (typeof v === "string" ? Number(/\d+/.exec(v)?.[0]) : v), z.int().positive()),
+    severity: severitySchema, category: categorySchema.catch(category),
+    title: z.string(), explanation: z.string(), evidence: z.string(), fix: z.string().nullable().default(null),
+  });
+  return z.object({
+    candidates: z.array(z.unknown()).transform((items, ctx): Candidate[] => {
+      const valid = items.flatMap((item) => candidate.safeParse(item).data ?? []);
+      if (items.length && !valid.length) ctx.addIssue({ code: "custom", message: "no candidate is valid" });
+      return valid;
+    }),
+  });
+}
+
 /** `failed` has the names of the lenses without an answer. Throws when no lens has one. */
 export async function find(oc: Runner, s: Shared): Promise<{ candidates: Candidate[]; failed: string[] }> {
   const all = lenses(s.input.rules);
-  const results = await Promise.allSettled(all.map((lens) => {
-    // The lengths are not checked here: a later step cuts the texts.
-    const schema = z.object({
-      candidates: z.array(z.object({
-        path: z.string(), line: z.int().positive(), severity: severitySchema, category: categorySchema.catch(lens.category),
-        title: z.string(), explanation: z.string(), evidence: z.string(), fix: z.string().nullable().default(null),
-      })),
-    });
-    return askJson(oc, { name: `find:${lens.name}`, model: s.context.config.models["reviewer.find"], prompt: finderPrompt(s, lens) }, schema);
-  }));
+  const results = await Promise.allSettled(all.map((lens) =>
+    askJson(oc, { name: `find:${lens.name}`, model: s.context.config.models["reviewer.find"], prompt: finderPrompt(s, lens) }, answerSchema(lens.category))));
   const errors = results.flatMap((r) => (r.status === "rejected" ? [r.reason] : []));
   if (errors.length === all.length) throw errors.find(isLimit) ?? errors[0];
   return {
-    candidates: results.flatMap((r) => (r.status === "fulfilled" ? r.value.candidates.slice(0, MAX_CANDIDATES) : [])),
+    candidates: results.flatMap((r) => (r.status === "fulfilled"
+      ? r.value.candidates.sort((a, b) => severityRank(a) - severityRank(b)).slice(0, MAX_CANDIDATES) : [])),
     failed: all.filter((_, i) => results[i]!.status === "rejected").map((lens) => lens.name),
   };
 }

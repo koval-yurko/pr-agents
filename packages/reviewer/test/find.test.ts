@@ -115,3 +115,34 @@ test("find throws when all finders fail, and the limit is the reason when there 
   const cap = new CapReached(3);
   await assert.rejects(find(fakeRunner((name) => (name === "find:api" ? cap : new Error("broken"))).oc, sampleShared()), (e) => e === cap);
 });
+
+const onlyLogic = (candidates: (nth: number) => unknown[]) =>
+  fakeRunner((name, nth) => ({ candidates: name === "find:logic" ? candidates(nth) : [] }));
+
+test("find drops only the broken candidates, and a line can be a string", async () => {
+  const good = sampleCandidate();
+  const { oc, asks } = onlyLogic(() => [
+    { ...good, line: 0 }, { ...good, severity: "critical" }, { ...good, fix: 5 }, { ...good, line: "unknown" }, { ...good, line: null }, null, "text",
+    { ...good, line: 7 }, { ...good, line: "13" }, { ...good, line: "14-15" },
+  ]);
+  const { candidates, failed } = await find(oc, sampleShared());
+  assert.deepEqual(candidates, [7, 13, 14].map((line) => ({ ...good, line })));
+  assert.deepEqual(failed, []);
+  assert.equal(asks.filter((a) => a.name === "find:logic").length, 1);
+});
+
+test("a list without a valid candidate is a wrong answer, so the session runs again", async () => {
+  const bad = { ...sampleCandidate(), line: 0 };
+  const second = onlyLogic((nth) => (nth === 1 ? [bad] : [sampleCandidate()]));
+  assert.deepEqual(await find(second.oc, sampleShared()), { candidates: [sampleCandidate()], failed: [] });
+  assert.deepEqual(await find(onlyLogic(() => [bad]).oc, sampleShared()), { candidates: [], failed: ["logic"] });
+});
+
+test("the limit of 10 candidates keeps the most severe ones", async () => {
+  const { oc } = onlyLogic(() => [
+    sampleCandidate({ severity: "pre_existing", line: 1 }),
+    ...Array.from({ length: 10 }, (_, i) => sampleCandidate({ severity: "nit", line: i + 2 })),
+    sampleCandidate({ line: 12 }),
+  ]);
+  assert.deepEqual((await find(oc, sampleShared())).candidates.map((c) => c.line), [12, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+});

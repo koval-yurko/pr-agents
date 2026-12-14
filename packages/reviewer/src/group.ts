@@ -1,8 +1,8 @@
 import { z } from "zod";
-import { type KnownFinding, severitySchema } from "../../core/src/findings.ts";
+import type { KnownFinding } from "../../core/src/findings.ts";
 import type { Runner } from "../../core/src/opencode.ts";
 import { askJson } from "./ask.ts";
-import type { Candidate } from "./find.ts";
+import { type Candidate, severityRank } from "./find.ts";
 import { data, type Shared, sharedPrompt } from "./prompt.ts";
 
 export interface Group {
@@ -29,6 +29,8 @@ ${data("candidates", jsonLines(candidates.map(({ path, line, severity, title, ex
 Each line here is 1 known finding from an earlier review of this PR:
 
 ${data("known_findings", jsonLines(known.map(({ id, path, line, status, title, body }) => ({ id, path, line, status, title, body }))))}
+
+Status: open = posted and not solved; fixed = it was corrected, so a match means that the bug is back; withdrawn = a person showed that it is not a bug; resolved_by_person = a person closed it. A match is correct with each status.
 
 1. Join candidates that name the same bug. Test: 1 correction at 1 place removes the problem in all of them. The words, the severity and the line can be different, and one can name the cause and another the effect. 2 bugs on the same line, or the same mistake at 2 places, are different bugs: do not join them.
 2. Match each group with the known finding that names the same bug, if there is one. The file must be the same. The line can be different, because the code moved. When more than 1 known finding fits, take one that does not have the status "fixed".
@@ -58,8 +60,14 @@ function joinNear(candidates: Candidate[]): Candidate[][] {
   return groups;
 }
 
-const rankOf = (c: Candidate) => severitySchema.options.indexOf(c.severity);
-const lead = (members: Candidate[]) => members.reduce((best, c) => (rankOf(c) < rankOf(best) ? c : best));
+/** Without a model: the nearest known finding in the same file, at most 3 lines away. One that is not fixed wins. */
+function knownNear(members: Candidate[], known: KnownFinding[]): KnownFinding | undefined {
+  const distance = (k: KnownFinding) => Math.min(...members.map((c) => Math.abs(c.line - k.line)));
+  return known.filter((k) => k.path === members[0]!.path && distance(k) <= 3)
+    .sort((a, b) => Number(a.status === "fixed") - Number(b.status === "fixed") || distance(a) - distance(b))[0];
+}
+
+const lead = (members: Candidate[]) => members.reduce((best, c) => (severityRank(c) < severityRank(best) ? c : best));
 
 export async function group(oc: Runner, s: Shared, candidates: Candidate[]): Promise<{ groups: Group[]; stillOpen: string[] }> {
   const inDiff = candidates.filter((c) => s.files.some((f) => f.path === c.path));
@@ -67,26 +75,26 @@ export async function group(oc: Runner, s: Shared, candidates: Candidate[]): Pro
   // A match needs the same file, so the model sees only these.
   const known = s.input.known.filter((k) => inDiff.some((c) => c.path === k.path));
 
-  let answer: z.infer<typeof answerSchema>;
+  const joined: { members: Candidate[]; match?: KnownFinding }[] = [];
   try {
-    answer = await askJson(oc, { name: "group", model: s.context.config.models["reviewer.rank"], prompt: groupPrompt(s, inDiff, known) }, answerSchema);
+    const answer = await askJson(oc, { name: "group", model: s.context.config.models["reviewer.rank"], prompt: groupPrompt(s, inDiff, known) }, answerSchema);
+    const left = new Set(inDiff.keys());
+    for (const g of [...answer.groups, ...inDiff.map((_, i) => ({ candidates: [i], known: null }))]) {
+      // delete is false for an index that does not exist or is already in a group.
+      const members = g.candidates.filter((i) => left.delete(i)).map((i) => inDiff[i]!);
+      const match = known.find((k) => k.id === g.known);
+      joined.push({ members: members.filter((c) => c.path !== match?.path) }, { members: members.filter((c) => c.path === match?.path), match });
+    }
   } catch {
     // Also after a limit: verify has its own part of the cost cap and can still check these candidates.
-    return { groups: joinNear(inDiff).map((members) => ({ candidate: lead(members), returnOf: null })), stillOpen: [] };
+    joined.push(...joinNear(inDiff).map((members) => ({ members, match: knownNear(members, known) })));
   }
 
   const groups: Group[] = [];
   const stillOpen = new Set<string>();
-  const left = new Set(inDiff.keys());
-  for (const g of [...answer.groups, ...inDiff.map((_, i) => ({ candidates: [i], known: null }))]) {
-    // delete is false for an index that does not exist or is already in a group.
-    const members = g.candidates.filter((i) => left.delete(i)).map((i) => inDiff[i]!);
-    const match = known.find((k) => k.id === g.known);
-    const matched = members.filter((c) => c.path === match?.path);
-    const others = members.filter((c) => c.path !== match?.path);
-    if (others.length) groups.push({ candidate: lead(others), returnOf: null });
-    if (!match || !matched.length) continue;
-    if (match.status === "fixed") groups.push({ candidate: lead(matched), returnOf: match.id });
+  for (const { members, match } of joined) {
+    if (!members.length) continue;
+    if (!match || match.status === "fixed") groups.push({ candidate: lead(members), returnOf: match?.id ?? null });
     else if (match.status === "open") stillOpen.add(match.id);
   }
   return { groups, stillOpen: [...stillOpen] };
