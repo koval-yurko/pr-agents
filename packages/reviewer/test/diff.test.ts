@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
@@ -96,7 +96,7 @@ test("names with spaces, non-English letters and renames are correct", () => {
 });
 
 test("text lines that look like diff headers are not read as headers", () => {
-  const { dir, root } = repo();
+  const { dir } = repo();
   git(dir, "checkout", "-q", "-b", "feat");
   write(dir, "t.txt", "keep\n-- a/x\nlast\n");
   commit(dir);
@@ -108,7 +108,6 @@ test("text lines that look like diff headers are not read as headers", () => {
   assert.deepEqual(files.map((f) => f.path), ["n.txt", "t.txt"]);
   assert.deepEqual([...files[0].lines], [1, 2, 3, 4]);
   assert.deepEqual([...files[1].lines].sort(), [1, 2, 3, 4, 5]);
-  void root;
 });
 
 test("a deleted file stays in the diff with no lines", () => {
@@ -162,7 +161,7 @@ test("a change of only whitespace changes the fingerprint", () => {
 });
 
 test("changed has only lines of the PR that are new since the review", () => {
-  const { dir, root, setBase } = repo();
+  const { dir, setBase } = repo();
   git(dir, "checkout", "-q", "-b", "feat");
   const rows = lines(20);
   rows[1] = "feat1";
@@ -184,7 +183,6 @@ test("changed has only lines of the PR that are new since the review", () => {
   const file = diff.files.find((f) => f.path === "a.ts")!;
   assert.deepEqual([...file.changed!], [10]);
   assert.ok(file.lines.has(2) && file.lines.has(10));
-  void root;
 });
 
 test("a hunk that only deletes marks the line before and after it", () => {
@@ -236,4 +234,129 @@ test("changesSince gives an empty text when the commit is not in the repo", () =
   write(dir, "a.ts", "new\n");
   const next = commit(dir);
   assert.match(changesSince(dir, root, next, "a.ts"), /\+new/);
+});
+
+// Fix round 1.
+test("a .gitattributes of the PR cannot hide a text file or freeze the fingerprint", () => {
+  const { dir, root } = repo();
+  git(dir, "checkout", "-q", "-b", "feat");
+  write(dir, ".gitattributes", "*.ts -diff\n");
+  write(dir, "a.ts", text([...lines(19), "changed"]));
+  commit(dir);
+  const first = readDiff(dir, pr(dir, root), null);
+  const a = first.files.find((f) => f.path === "a.ts")!;
+  assert.equal(a.binary, false);
+  assert.ok(a.lines.has(20));
+  write(dir, "a.ts", text([...lines(19), "changed again"]));
+  commit(dir);
+  assert.notEqual(readDiff(dir, pr(dir, root), null).fingerprint, first.fingerprint);
+});
+
+test("a change of a real binary file changes the fingerprint", () => {
+  const { dir, root } = repo();
+  git(dir, "checkout", "-q", "-b", "feat");
+  writeFileSync(join(dir, "b.bin"), Buffer.from([0, 1, 2, 3]));
+  commit(dir);
+  const first = readDiff(dir, pr(dir, root), null).fingerprint;
+  writeFileSync(join(dir, "b.bin"), Buffer.from([0, 1, 2, 4]));
+  commit(dir);
+  assert.notEqual(readDiff(dir, pr(dir, root), null).fingerprint, first);
+});
+
+test("file names are literal: brackets, a star and a pathspec magic name", () => {
+  const { dir, root, setBase } = repo();
+  git(dir, "checkout", "-q", "-b", "feat");
+  const names = ["app/[id].ts", "app/i.ts", "*", ":(bad)x"];
+  for (const n of names) write(dir, n, text(lines(5)));
+  const reviewed = commit(dir);
+  setBase();
+  const rows = lines(5);
+  rows[2] = "edit";
+  write(dir, "app/i.ts", text(rows));
+  commit(dir);
+  const files = readDiff(dir, pr(dir, root), state(reviewed)).files;
+  assert.deepEqual(files.map((f) => f.path).sort(), [...names].sort());
+  const changed = Object.fromEntries(files.map((f) => [f.path, [...f.changed!]]));
+  assert.deepEqual(changed, { "app/[id].ts": [], "app/i.ts": [3], "*": [], ":(bad)x": [] });
+  const head = git(dir, "rev-parse", "HEAD");
+  assert.equal(changesSince(dir, reviewed, head, "app/[id].ts"), "");
+  assert.equal(changesSince(dir, reviewed, head, "*"), "");
+  assert.equal(changesSince(dir, reviewed, head, ":(bad)x"), "");
+});
+
+test("a file and a folder with the same name stay apart", () => {
+  const { dir, setBase } = repo();
+  write(dir, "foo", "old\n");
+  commit(dir);
+  const baseSha = setBase();
+  git(dir, "checkout", "-q", "-b", "feat");
+  git(dir, "rm", "-q", "foo");
+  write(dir, "foo/b.ts", "x\n");
+  const reviewed = commit(dir);
+  write(dir, "foo/b.ts", "x\ny\n");
+  commit(dir);
+  const files = readDiff(dir, pr(dir, baseSha), state(reviewed)).files;
+  assert.deepEqual(files.map((f) => f.path), ["foo", "foo/b.ts"]);
+  assert.equal(files[0].lines.size, 0);
+  assert.deepEqual([...files[1].lines], [1, 2]);
+  assert.deepEqual([...files[1].changed!], [2]);
+  assert.doesNotMatch(files[0].patch, /b\.ts/);
+  assert.equal(changesSince(dir, reviewed, git(dir, "rev-parse", "HEAD"), "foo"), "");
+});
+
+test("a type change gives 1 file and keeps the next file correct", () => {
+  const { dir, setBase } = repo();
+  write(dir, "t", "target\n");
+  commit(dir);
+  const baseSha = setBase();
+  git(dir, "checkout", "-q", "-b", "feat");
+  rmSync(join(dir, "t"));
+  symlinkSync("a.ts", join(dir, "t"));
+  write(dir, "z.ts", "z\n");
+  commit(dir);
+  const files = readDiff(dir, pr(dir, baseSha), null).files;
+  assert.deepEqual(files.map((f) => f.path), ["t", "z.ts"]);
+  assert.deepEqual([...files[1].lines], [1]);
+  assert.match(files[1].patch, /z\.ts/);
+});
+
+test("a push that only deletes base code marks the lines around the deletion", () => {
+  const { dir, setBase } = repo();
+  git(dir, "checkout", "-q", "-b", "feat");
+  const rows = lines(20);
+  rows[1] = "feat1";
+  write(dir, "a.ts", text(rows));
+  const reviewed = commit(dir);
+  rows.splice(9, 1); // deletes l10
+  write(dir, "a.ts", text(rows));
+  commit(dir);
+  const file = readDiff(dir, pr(dir, setBase()), state(reviewed)).files[0];
+  assert.deepEqual([...file.changed!].sort((a, b) => a - b), [9, 10]);
+});
+
+test("a merge of main that deletes near a PR line does not count", () => {
+  const { dir, setBase } = repo();
+  git(dir, "checkout", "-q", "-b", "feat");
+  const rows = lines(20);
+  rows[7] = "feat1"; // line 8: lines 5 to 11 are in the hunk
+  write(dir, "a.ts", text(rows));
+  const reviewed = commit(dir);
+  rows[17] = "feat2";
+  write(dir, "a.ts", text(rows));
+  commit(dir);
+  git(dir, "checkout", "-q", "main");
+  write(dir, "a.ts", text(lines(20).filter((r) => r !== "l10")));
+  commit(dir);
+  const baseSha = setBase();
+  git(dir, "checkout", "-q", "feat");
+  git(dir, "merge", "-q", "--no-edit", "main");
+  const file = readDiff(dir, pr(dir, baseSha), state(reviewed)).files[0];
+  assert.deepEqual([...file.changed!], [17]);
+});
+
+test("lineText gives null for a folder", () => {
+  const { dir } = repo();
+  write(dir, "app/x.ts", "x\n");
+  const head = commit(dir);
+  assert.equal(lineText(dir, head, "app", 1), null);
 });
