@@ -14,7 +14,8 @@ import { type AgentName, AGENTS } from "../types.ts";
 export interface PublishInput {
   contextDir: string;
   resultDir: string;
-  /** The result of the agent job in GitHub Actions. */
+  /** The results of the 2 jobs in GitHub Actions. */
+  collectJob: string;
   agentJob: string;
   runUrl: string;
   /** The outputs of prepare. The agent job cannot change them. */
@@ -84,8 +85,10 @@ export async function publish(input: PublishInput): Promise<void> {
     throw new Error("the context does not match the outputs of prepare");
   }
 
-  if (input.agentJob === "cancelled" && !existsSync(join(input.resultDir, "result.json"))) {
-    // The first step of the agent job writes a result, so this job never started.
+  // The first step of the agent job writes a result, so a cancelled job without one never started.
+  const neverStarted = input.agentJob === "skipped" || (input.agentJob === "cancelled" && !existsSync(join(input.resultDir, "result.json")));
+  // Only a failed collect or a cancel skips the agent job.
+  if (neverStarted && input.collectJob !== "failure") {
     await store.finishRun(context.runId, { status: "cancelled", cost_usd: 0, cost_estimated: true });
     return;
   }
@@ -95,7 +98,9 @@ export async function publish(input: PublishInput): Promise<void> {
   let writes: Write[] = [];
   let review: ReviewResult | undefined;
   try {
-    result = readArtifact(input.resultDir, "result");
+    result = neverStarted
+      ? { schema: 1, status: "failed", actions: [], usage: { costUsd: 0, estimated: false, sessions: [] } }
+      : readArtifact(input.resultDir, "result");
     status = result.status;
     if (status !== "failed") {
       writes = planWrites(context.agent, result);
@@ -167,6 +172,7 @@ if (import.meta.main) {
   await publish({
     contextDir: env.CONTEXT_DIR!,
     resultDir: env.RESULT_DIR!,
+    collectJob: env.COLLECT_JOB!,
     agentJob: env.AGENT_JOB!,
     runUrl: `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`,
     expected: { agent: env.AGENT as AgentName, runId: env.RUN_ID!, pr: Number(env.PR), headSha: env.HEAD_SHA! },

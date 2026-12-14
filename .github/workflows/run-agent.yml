@@ -1,4 +1,4 @@
-# 1 run of 1 agent: prepare (trusted), then agent (untrusted) and publish (trusted) in execute.yml.
+# 1 run of 1 agent: prepare (trusted), then collect (trusted), agent (untrusted) and publish (trusted) in execute.yml.
 name: Run agent
 on:
   workflow_call:
@@ -22,6 +22,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       run: ${{ steps.prepare.outputs.run }}
+      collect: ${{ steps.prepare.outputs.collect }}
       run_id: ${{ steps.prepare.outputs.run_id }}
       concurrency_group: ${{ steps.prepare.outputs.concurrency_group }}
       cancel: ${{ steps.prepare.outputs.cancel }}
@@ -67,7 +68,7 @@ jobs:
   execute:
     needs: prepare
     if: needs.prepare.outputs.run == 'true'
-    # After prepare, so an ignored event cannot cancel a run. It covers agent and publish together.
+    # After prepare, so an ignored event cannot cancel a run. It covers collect, agent and publish together.
     concurrency:
       group: ${{ needs.prepare.outputs.concurrency_group }}
       cancel-in-progress: ${{ needs.prepare.outputs.cancel == 'true' }}
@@ -76,6 +77,7 @@ jobs:
     with:
       agent: ${{ inputs.agent }}
       app_id: ${{ inputs.app_id }}
+      collect: ${{ needs.prepare.outputs.collect }}
       run_id: ${{ needs.prepare.outputs.run_id }}
       pr: ${{ needs.prepare.outputs.pr }}
       head_sha: ${{ needs.prepare.outputs.head_sha }}

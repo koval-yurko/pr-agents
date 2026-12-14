@@ -205,7 +205,8 @@ test("a key at the cut point of a long trace text does not stay in part", async 
 });
 
 test("the first step of the agent job writes a valid failed result with no cost", () => {
-  const yaml = readFileSync(new URL("../../../.github/workflows/execute.yml", import.meta.url), "utf8");
+  const file = readFileSync(new URL("../../../.github/workflows/execute.yml", import.meta.url), "utf8");
+  const yaml = file.slice(file.indexOf("\n  agent:\n"));
   const json = /echo '(\{"schema".*\})' > result\/result\.json/.exec(yaml)?.[1];
   assert.ok(json, "no initial result in execute.yml");
   const d = dir();
@@ -243,7 +244,7 @@ function publishJob(result: AgentResult | string | null, over: Partial<PublishIn
   if (typeof result === "string") writeFileSync(join(resultDir, "result.json"), result);
   else if (result) writeArtifact(resultDir, "result", result);
   const input: PublishInput = {
-    contextDir, resultDir, agentJob: "success", runUrl: "https://run",
+    contextDir, resultDir, collectJob: "success", agentJob: "success", runUrl: "https://run",
     expected: { agent: "reviewer", runId: context.runId, pr: 7, headSha: context.pr.headSha },
     gh: fakeGh(r.add),
     store: fakeStore(r, down),
@@ -298,6 +299,27 @@ test("a run that was cancelled before its job started costs nothing", async () =
   await done;
   assert.deepEqual(r.names(), ["finishRun"]);
   assert.deepEqual(r.log[0]![2], { status: "cancelled", cost_usd: 0, cost_estimated: true });
+});
+
+test("publish counts no cost when collect failed or was cancelled", async () => {
+  // GitHub skips the agent job in all these cases. In the last 2, the cancel came between the 2 jobs.
+  for (const collectJob of ["failure", "cancelled", "success", "skipped"]) {
+    const { r, done } = publishJob(null, { collectJob, agentJob: "skipped" }, reviewContext({}, { input: undefined }));
+    await done;
+    const failed = collectJob === "failure";
+    assert.deepEqual(r.names(), failed ? ["checkRun", "sendTrace", "finishRun"] : ["finishRun"], collectJob);
+    if (failed) assert.match((r.log[0]![2] as any).title, /^Review did not finish/);
+    const end = r.log.at(-1)![2] as any;
+    assert.equal(end.status, failed ? "failed" : "cancelled", collectJob);
+    assert.equal(end.cost_usd, 0, collectJob);
+  }
+});
+
+test("a close run with a failed collect posts nothing and saves no outcomes or scores", async () => {
+  const context = reviewContext({}, { trigger: "pr_closed", input: undefined });
+  const { r, done } = publishJob(null, { collectJob: "failure", agentJob: "skipped" }, context);
+  await done;
+  assert.deepEqual(r.names(), ["sendTrace", "finishRun"]);
 });
 
 test("a GitHub error still records the run, then fails the job", async () => {
