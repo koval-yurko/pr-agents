@@ -61,18 +61,18 @@ ${data("comments_without_weight", jsonLines(others.map((r) => ({ text: r.body })
 
 # How to work
 
-1. Understand the bug: which situation (input, state or order of steps) gives which wrong result? For a finding about a rule of the repo: which rule does the code break?
+1. Understand the bug: which situation (input, state or order of steps) gives which wrong result? For a finding about a rule of the repo: which rule does the code break? The main problem is the problem in the title and its result. When the title names more than 1 case, each case is a part of it. Judge only this main problem. A smaller side remark in the text, for example about another input that also passes, is not a part of it. When you are not sure if something is a side remark, it is a part of the main problem. The suggested fix is only 1 possible way.
 2. Find this code in the checkout. When it is not at the line, search for the names and the logic of the finding in the whole repo.
 3. Follow the same situation through the code of today, step by step, with the callers and the code that it calls. Does the wrong result still happen?
-4. When you think that it is fixed, try to show that you are wrong: is there another path to the same result, is only a part of the cases solved, or did the bug only move?
+4. When you think that it is fixed, try to show that you are wrong: is there another path to the same result, is only a part of the main problem solved, or did the bug only move?
 
 These are not proof of a fix: the line or the file is gone, the code looks different, a commit or a comment says "fixed", a test was added, or the rule was changed in this PR.
 
 # Verdict
 
-- fixed: you read the code of today, and you can name what prevents the wrong result in each case of the finding. Also when the code with the bug was removed, and you searched and found that no other code has the same bug.
+- fixed: you read the code of today, and you can name what prevents the main problem in each of its cases, so it cannot happen any more. Also when the author fixed it in another way than the suggested fix, and when a side remark is still true. Also when the code with the bug was removed, and you searched and found that no other code has the same bug.
 ${canWithdraw ? `- withdrawn: a person with write access showed in the thread why this is not a bug, and the code does not contradict them. A reason is, for example, a fact that the finding missed, or that the team wants exactly this behavior. Check each fact that you can check in the code. "Not a bug" without a reason is not enough. When they agree that it is a bug but do not want to fix it now, it is not_fixed.
-` : ""}- not_fixed: the wrong result can still happen, also when only a part of the bug is fixed.
+` : ""}- not_fixed: the main problem can still happen, also when only a part of the main problem is fixed.
 - unclear: you cannot prove one of the others from the code. When the fix is in doubt, always use this verdict.${canWithdraw ? "" : `
 
 When you think that the finding was never a bug, do not use fixed: nothing was fixed. ${final ? "Use not_fixed." : "Use unclear."}`}
