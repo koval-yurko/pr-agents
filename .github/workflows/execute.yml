@@ -126,13 +126,6 @@ jobs:
           RESULT_DIR: ${{ github.workspace }}/result
           PR_DIR: ${{ github.workspace }}/pr
           MODEL_API_KEY: ${{ secrets.model_api_key }}
-      - name: Live test of the job token (temporary)
-        if: always()
-        env: { JOB_TOKEN: "${{ github.token }}" }
-        run: |
-          echo "Token names in the environment: $(env | cut -d= -f1 | grep -i token | tr '\n' ' ')"
-          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $JOB_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${{ github.repository }}/issues/74/comments" -d '{"body":"token test"}')
-          echo "Comment with the job token: HTTP $code"
       - id: result
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
