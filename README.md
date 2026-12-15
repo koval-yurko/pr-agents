@@ -2,13 +2,13 @@
 
 Shared code and reusable workflows for 3 GitHub pull request agents that run on OpenCode: Reviewer, Steward and Approvals.
 
-**Status:** the Reviewer works. The Steward and Approvals have no fix or approval logic yet, so their commands get the reply "not available yet". `@pr-agents ping` tests the set-up, and an unknown command gets a suggestion.
+**Status:** the Reviewer works. The Steward fixes failing checks, merge conflicts and Important review findings; its live tests on the sandbox are not complete yet. Approvals has no approval logic yet, so its commands get the reply "not available yet". `@pr-agents ping` tests the set-up, and an unknown command gets a suggestion.
 
 ## How a run works
 
 1. The thin workflow in the target repo calls `run-agent.yml` for each agent.
 2. `prepare` (trusted) reads the event, checks the run rules and the budget, and writes `context.json`.
-3. For the Reviewer, `collect` (trusted) then reads the review state, the known findings with their threads and the replies. It starts after an earlier run has ended.
+3. For the Reviewer and the Steward, `collect` (trusted) then reads the current PR. The Reviewer gets the review state, the known findings with their threads and the replies. The Steward gets its plan and the logs. It starts after an earlier run has ended. When the Steward finds no work, the run ends here.
 4. `agent` (untrusted) runs OpenCode on the PR code. It has no GitHub permissions. Its only secret is the capped model key.
 5. `publish` (trusted) checks `result.json`, posts as the GitHub App, sends the trace to Langfuse and records the cost in Supabase. For the Reviewer it also saves the findings, and when a PR closes the outcomes, the feedback and the Langfuse scores.
 
@@ -19,7 +19,7 @@ The artifacts of a public repo are public. Never write a secret to `context.json
 1. Install the 3 GitHub Apps on the repo.
 2. Add the variables `REVIEWER_APP_ID`, `STEWARD_APP_ID` and `APPROVALS_APP_ID`.
 3. Add the secrets `REVIEWER_APP_KEY`, `STEWARD_APP_KEY`, `APPROVALS_APP_KEY`, `MODEL_API_KEY`, `LANGFUSE_BASE_URL`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `SUPABASE_URL` and `SUPABASE_SERVICE_KEY`.
-4. Copy `templates/pr-agents.yml` to `.github/workflows/pr-agents.yml`.
+4. Copy `templates/pr-agents.yml` to `.github/workflows/pr-agents.yml`. The file in the target repo is a copy, so copy the new template again after each change of it. The Steward needs the new triggers `push`, `repository_dispatch`, `labeled` and `unlabeled`.
 5. List each CI workflow of the repo by name under `workflow_run.workflows`.
 6. Merge the workflow file to the default branch, then comment `@pr-agents ping` on a PR.
 
@@ -49,11 +49,28 @@ It looks for bugs, not for style. Each finding is a comment on its line. GitHub 
 
 GitHub starts no workflow for a push or a close when the PR has a merge conflict, or when it did not calculate the merge state yet. Such a PR gets no review until the conflict is solved. If it closes without a merge, its findings have no outcome.
 
+## The Steward
+
+It keeps an open PR green. It fixes failing checks, merge conflicts and the open Important findings of the Reviewer. It pushes ordinary commits to the PR branch and tells you how to undo each one. It never approves, merges, force-pushes, pushes to another branch, pushes tags, deletes branches or writes a check run. It ignores nits.
+
+- **What wakes it:** a PR that opens, reopens or becomes ready for review, a push, a completed CI run or check, the completed check `PR Agents Review`, and a push to any branch. An event only wakes it: code reads the current PR and plans the work. A conflict comes first and is the only problem of its run. Failing checks come next, but only when no check runs. Open Important findings come last.
+- **Conflicts:** after each push to a branch, it looks for open PRs with this branch as base or head that have a merge conflict. For each one it sends a `repository_dispatch` event, at most 3 for each push. It merges the base branch and never rebases.
+- **Start:** `@pr-agents fix` (also `steward` or `watch`), or a person with write access adds the label `pr-agents-steward-watching`. Both start the counts again. In the mode `auto` it also starts on its own, except on drafts, forks, PRs of bots, PRs of authors without write access and PRs with the opt-out marker. A person with write access can start it on a draft or on a PR of a bot.
+- **Stop:** `@pr-agents stop`, or remove the label `pr-agents-steward-watching`. It stays stopped: only `fix` or the label starts it again. A stop is saved before the queue of the PR, and `publish` reads it again directly before each push. The model work that runs is not cancelled, so it can still cost up to the cap.
+- **Limits:** 3 attempts for each problem, 5 pushes in a row without a person, 5 pushes in 1 hour on 1 PR, $6 and 20 minutes of work for each run. A push by a person starts the first 2 counts again. At a limit it posts 1 comment, and `@pr-agents fix` starts it again.
+- **Labels:** `pr-agents-steward-watching` while it watches, and `pr-agents-steward-working` from the plan until the end of the run.
+- **Comments:** 1 status comment for each PR that it edits, 1 new comment for each push with the command to undo it, and 1 comment for each explanation, limit, stop or failed run.
+- **Undo:** `git revert <sha>`, or `git revert -m 1 <sha>` for a merge commit, then push. It does not make a fix again that you reverted, until `fix` or the label.
+- **Checks before a push:** `publish` reads the commits of the untrusted `agent` job with Git and never runs them. It refuses all of them when one commit has another author, changes a workflow file, skips CI, does not belong to a problem of the plan, or when there are more than 20 commits or more than 10 MB. It pushes without force, so a push of a person at the same moment wins.
+- **Without Supabase it does not push,** because it does not know its counts or a stop.
+
+**Known limits.** A fix that needs a change of a workflow file is never committed: the comment describes the change. The Steward cannot push to a fork. A PR that already has a conflict when it opens starts no workflow: the next push to its base or head branch finds it, or `@pr-agents fix`. GitHub sends no label event for a PR with a conflict, so each run and each push checks that the watching label is still there. On PRs of bots, only the commands, CI results, reviews and conflicts work, and the labels stay after the close. `@pr-agents fix <instruction>` gets the reply that instructions are not available yet. The Steward cannot see the end of a CI workflow that the thin workflow does not list under `workflow_run`, and its status comment names such workflows. An undo by hand, without `git revert`, does not block the problem.
+
 ## Supabase
 
 Create 1 project for all repos and run the files in `supabase/migrations/` in order, with `supabase db push --remote="<connection string>"` or in the SQL editor. Use the secret key of the project as `SUPABASE_SERVICE_KEY`.
 
-When Supabase does not answer, the agents still run. Then only the cap of each run and the cap of the model key apply.
+When Supabase does not answer, the Reviewer and Approvals still run. Then only the cap of each run and the cap of the model key apply. The Steward does not push without Supabase.
 
 ## Configuration
 
@@ -66,15 +83,16 @@ models:
 capsUsd: { reviewer: 3, steward: 6, approvals: 1 } # for each run; you can only lower them
 monthlyCapUsd: 40 # for each repo and UTC month; you can only lower it
 reviewer: { mode: every_push } # once: no review after a push. manual: only `@pr-agents review`
+steward: { mode: auto } # manual: only after `@pr-agents fix` or the label. off: never
 ```
 
 The model stages are `reviewer.find`, `reviewer.verify`, `reviewer.rank`, `steward`, `approvals.classify`, `judge` and `suggest`. The models and their prices are in `opencode/opencode.json`.
 
-To keep an agent off a PR, put `<!-- pr-agents-disable: reviewer|steward|approvals -->` in the PR description, with the agents that you want to stop.
+To keep an agent off a PR, put `<!-- pr-agents-disable: reviewer|steward|approvals -->` in the PR description, with the agents that you want to stop. For example, `<!-- pr-agents-disable: steward -->` stops the Steward. The marker also stops a watch that runs, because each run and each push of the Steward checks it.
 
 ## Proven mechanics
 
-The first 4 facts were tested on 13 Dec 2026 in [pr-agents-sandbox](https://github.com/koval-yurko/pr-agents-sandbox), on PR 6. The others were tested on 14 Dec 2026 with the Reviewer.
+The first 4 facts were tested on 13 Dec 2026 in [pr-agents-sandbox](https://github.com/koval-yurko/pr-agents-sandbox), on PR 6. The Reviewer facts were tested on 14 Dec 2026. The last 6 facts were tested on 14 and 15 Dec 2026 for the Steward.
 
 | Fact | Run |
 | --- | --- |
@@ -95,6 +113,12 @@ The first 4 facts were tested on 13 Dec 2026 in [pr-agents-sandbox](https://gith
 | A closed PR gets an outcome for each finding, the feedback rows and 4 kinds of scores | [49298784923](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49298784923) |
 | When a PR merges during its review, the Reviewer still reads the real changes | [49306108421](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49306108421) |
 | A close without a known merge state starts no run. After GitHub calculated the state, the close of the same PR started this run | [49307744571](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49307744571) |
+| The Steward App and its installation have contents write, pull requests write, issues write, actions write, checks read, statuses read and metadata read. No new permission is necessary | [49337790304](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49337790304) |
+| GitHub accepts a Steward push with a merge commit that brings a new workflow file from the base branch | [49337790304](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49337790304) |
+| GitHub refuses a Steward push in which the Steward itself changed a workflow file, because the App has no `workflows` permission | [49337790304](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49337790304) |
+| GitHub starts no `pull_request` workflow for a push or a close when the PR has a conflict or no known merge state | [49307744571](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49307744571) |
+| After a push by the Steward App, CI runs and its end wakes a `workflow_run` workflow again. 7 rounds followed each other (runs 49405061621 to 49405536949), so the GitHub limit of 3 levels does not apply to such pushes | [49405061621](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49405061621) |
+| A `repository_dispatch` event from the Steward App starts a workflow, and the sender is `pr-agents-steward[bot]` | [49405059919](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49405059919) |
 
 ## Develop
 

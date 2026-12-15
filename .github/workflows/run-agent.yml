@@ -49,6 +49,14 @@ jobs:
           permission-pull-requests: write # the reaction on a PR comment needs it
           permission-issues: write
           permission-checks: ${{ inputs.agent == 'steward' && 'read' || 'write' }}
+      # Only for the conflict check: repository_dispatch needs contents: write.
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: dispatch
+        if: inputs.agent == 'steward' && github.event_name == 'push'
+        with:
+          client-id: ${{ inputs.app_id }} # the App ID works here too
+          private-key: ${{ secrets.app_key }}
+          permission-contents: write
       - id: prepare
         run: node pr-agents/packages/core/src/jobs/prepare.ts
         env:
@@ -59,6 +67,7 @@ jobs:
           CONFIG: ${{ inputs.config }}
           CONTEXT_DIR: ${{ github.workspace }}/context
           GITHUB_APP_TOKEN: ${{ steps.app.outputs.token }}
+          SECOND_TOKEN: ${{ steps.dispatch.outputs.token }}
           SUPABASE_URL: ${{ secrets.supabase_url }}
           SUPABASE_SERVICE_KEY: ${{ secrets.supabase_service_key }}
       - id: context
@@ -77,6 +86,7 @@ jobs:
     with:
       agent: ${{ inputs.agent }}
       app_id: ${{ inputs.app_id }}
+      own_app_ids: ${{ inputs.own_app_ids }}
       collect: ${{ needs.prepare.outputs.collect }}
       run_id: ${{ needs.prepare.outputs.run_id }}
       pr: ${{ needs.prepare.outputs.pr }}
