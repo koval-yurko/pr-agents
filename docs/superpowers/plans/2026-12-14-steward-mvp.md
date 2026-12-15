@@ -15,7 +15,7 @@
 | Action | Why |
 | --- | --- |
 | Push the branch `kanban/epic-steward-mvp-fix-failing-checks-merg-34994c` to the public repo `koval-yurko/pr-agents`, and open a PR to `master` at the end | The sandbox can only call workflows that are on GitHub. You merge the PR |
-| Change files on `main` of `pr-agents-sandbox`: 1 temporary workflow (Task 1), the new thin workflow, and small test files. Open and close test PRs there | `repository_dispatch` and `workflow_run` only start workflows from the default branch |
+| Change files on `main` of `pr-agents-sandbox`: 1 temporary workflow ([Prove the 2 GitHub facts](#task-1-prove-the-2-github-facts)), the new thin workflow, and small test files. Open and close test PRs there | `repository_dispatch` and `workflow_run` only start workflows from the default branch |
 | Run 1 Supabase migration that only adds tables | Watches, attempts and signals |
 | Use model budget on the sandbox, at most the monthly limit of $40 | 12 live tests. The real cost is not known yet |
 
@@ -44,11 +44,11 @@ The work on this plan showed 2 places where a smaller solution does the same. Yo
 
 ## Review Focus
 
-1. **A repo without `.gitignore`, where the session runs `npm ci`:** `node_modules` must not be in the commit. Pinned in Task 8.
+1. **A repo without `.gitignore`, where the session runs `npm ci`:** `node_modules` must not be in the commit. Pinned in [Commits, merge and bundle in the checkout](#task-8-commits-merge-and-bundle-in-the-checkout).
 2. **A branch named `feat/ä#1`, or a file name with spaces or non-English letters:** commit, bundle check and push must work. Pinned in Tasks 8 and 10.
-3. **The same check name from 2 workflow runs (`push` and `pull_request`) or a test matrix:** 1 problem for each name, with the logs of all its failed jobs. Pinned in Task 5.
-4. **A session that never ends, for example a test command in watch mode:** the fixes that are complete must still be pushed. Pinned in Task 9.
-5. **A person deletes the status comment:** the next run must post a new one and not fail. Pinned in Task 6.
+3. **The same check name from 2 workflow runs (`push` and `pull_request`) or a test matrix:** 1 problem for each name, with the logs of all its failed jobs. Pinned in [Read the checks](#task-5-read-the-checks).
+4. **A session that never ends, for example a test command in watch mode:** the fixes that are complete must still be pushed. Pinned in [The fix sessions](#task-9-the-fix-sessions).
+5. **A person deletes the status comment:** the next run must post a new one and not fail. Pinned in [The plan](#task-6-the-plan).
 
 ## File Structure
 
@@ -80,14 +80,14 @@ The work on this plan showed 2 places where a smaller solution does the same. Yo
   - on `repository_dispatch` with `client_payload.step == 1`: prints `RESULT dispatch from a person`, then sends the same event with `step: 2` with the App token; on `step == 2` it prints `RESULT dispatch from the App`
 - [x] **Step 2: Run it.** Create the branch `tmp-steward-chain` with `count.txt` = `0` and open a PR whose body has `<!-- pr-agents-disable: reviewer -->`. Send the first dispatch with `gh api repos/koval-yurko/pr-agents-sandbox/dispatches`.
   Expected: `count.txt` reaches `6`, so CI wakes the workflow after each App push and the limit of 3 levels does not apply. The log shows `RESULT dispatch from the App`.
-- [x] **Step 3: If one fails, stop.** Report it to the owner with a new proposal. Do not start Task 2.
+- [x] **Step 3: If one fails, stop.** Report it to the owner with a new proposal. Do not start [Bring the documents in line with the design](#task-2-bring-the-documents-in-line-with-the-design).
 - [x] **Step 4: Clean up.** Close the PR, delete the branch and the workflow. Write both run numbers into the table "Facts from the sandbox" of the spec and remove the "To prove first" list. Commit `docs: prove the events that wake the Steward`.
 
 ### Task 2: Bring the documents in line with the design
 
 **Files:** Modify `docs/PRD-opencode-pr-agents.md`, `docs/system-design.md`, `docs/epics.md`
 
-- [ ] **Step 1: Apply the section "Changes to other documents" of the spec** to these 3 documents. The README changes in Task 12, with the feature.
+- [ ] **Step 1: Apply the section "Changes to other documents" of the spec** to these 3 documents. The README changes in [Workflows, template and README](#task-12-workflows-template-and-readme), with the feature.
   - PRD, "Agent 2: Steward": **Loop guard** is "3 attempts for each problem, 5 pushes in a row without a person, 5 pushes in 1 hour, and a problem whose fix a person reverted stays untouched until `@pr-agents fix`". **Opt-out marker** is `<!-- pr-agents-disable: steward -->`. **Reviewer findings**: Important only, nits are ignored, no reply in the thread. **First comment** and **Progress comments**: 1 edited status comment, 1 new comment for each push. **Branch-update mode** and drafts: "epic Steward complete".
   - System design: `collect` is for the Reviewer and the Steward; event table rows for `push`, `repository_dispatch`, `labeled` and `unlabeled`; "Per-PR state" says that the Steward state is in Supabase; the 3 tables in "Outcome store".
   - Epics: add "the branch update modes and automatic runs on drafts" to Steward complete.
@@ -200,7 +200,7 @@ test("pr() gives the head branch and the labels")
 - Modify: `packages/core/src/route.ts` (`classify`, export `optedOut` and `canWrite`), `packages/core/src/jobs/prepare.ts`, `packages/core/src/handlers.ts` (the field `plans`), `packages/core/src/github.ts`
 
 **Interfaces:**
-- Consumes: Task 3.
+- Consumes: [Contract, store and loop guard](#task-3-contract-store-and-loop-guard).
 - Produces:
 
 ```ts
@@ -558,7 +558,7 @@ test("the Steward session can run commands and edit, but not push")
 **Files:** Modify `packages/core/src/steward-git.ts`, `packages/core/test/steward-git.test.ts`.
 
 **Interfaces:**
-- Consumes: Task 7, `StewardPlan`, `StewardResult`, `InvalidResult`.
+- Consumes: [The rule for workflow files](#task-7-the-rule-for-workflow-files), `StewardPlan`, `StewardResult`, `InvalidResult`.
 - Produces:
 
 ```ts

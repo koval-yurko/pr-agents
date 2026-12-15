@@ -2,7 +2,7 @@
 
 Shared code and reusable workflows for 3 GitHub pull request agents that run on OpenCode: Reviewer, Steward and Approvals.
 
-**Status:** the Reviewer works. The Steward fixes failing checks, merge conflicts and Important review findings; its live tests on the sandbox are not complete yet. Approvals has no approval logic yet, so its commands get the reply "not available yet". `@pr-agents ping` tests the set-up, and an unknown command gets a suggestion.
+**Status:** the Reviewer works. The Steward fixes failing checks, merge conflicts and Important review findings; its 12 live tests on the sandbox pass. Approvals has no approval logic yet, so its commands get the reply "not available yet". `@pr-agents ping` tests the set-up, and an unknown command gets a suggestion.
 
 ## How a run works
 
@@ -65,6 +65,8 @@ It keeps an open PR green. It fixes failing checks, merge conflicts and the open
 - **Without Supabase it does not push,** because it does not know its counts or a stop.
 
 **Known limits.** A fix that needs a change of a workflow file is never committed: the comment describes the change. The Steward cannot push to a fork. A PR that already has a conflict when it opens starts no workflow: the next push to its base or head branch finds it, or `@pr-agents fix`. GitHub sends no label event for a PR with a conflict, so each run and each push checks that the watching label is still there. On PRs of bots, only the commands, CI results, reviews and conflicts work, and the labels stay after the close. `@pr-agents fix <instruction>` gets the reply that instructions are not available yet. The Steward cannot see the end of a CI workflow that the thin workflow does not list under `workflow_run`, and its status comment names such workflows. An undo by hand, without `git revert`, does not block the problem.
+
+**Risk of the `agent` job.** The `agent` job runs the code of the PR, for example its tests and the scripts of its dependencies. On GitHub-hosted runners this code can use `sudo` and read the runner token of the job. With that token it can read the model key and write entries in the Actions cache of the default branch. Workflows on other branches can then restore these entries. Do not restore an Actions cache in a workflow that has secrets or that releases or deploys.
 
 ## Supabase
 

@@ -277,6 +277,7 @@ The status comment has no hidden marker. `steward_watches` keeps its ID, and wit
 ## Security
 
 - The `agent` job gets no GitHub token and no other secret than the model key. It now has a shell and runs the code of the PR, so this code can read the model key. This risk was accepted in the system design. The automatic start only for authors with write access makes it smaller.
+- Accepted risk: the code of the PR can use `sudo` on a GitHub-hosted runner and read the runner token of the job. This token does not depend on `permissions: {}`. With it, the code can write entries in the Actions cache of the default branch, and other workflows can restore them. The README tells target repos not to restore an Actions cache in a workflow with secrets. A later epic can run the sessions as a user without `sudo` or in a container.
 - Only the `publish` job of the Steward makes a token with `contents: write` and `actions: write`. The `prepare` job makes a second token with `contents: write` only for a `push` event, because `repository_dispatch` needs it.
 - OpenCode also refuses `git push` and `gh`. This is only a second layer.
 - GitHub refuses own changes to workflow files, because the App has no `workflows` permission. This is a second layer too.
