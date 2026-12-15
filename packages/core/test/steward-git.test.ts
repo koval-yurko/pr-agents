@@ -171,10 +171,10 @@ test("a hostile bundle is refused", async (t) => {
   };
   const P = `${AUTHOR.name} <${AUTHOR.email}> 1 +0000`;
   /** A commit written by hand, with these header lines after the parent. */
-  const raw = (s: ReturnType<typeof scenario>, headers: string) => {
+  const raw = (s: ReturnType<typeof scenario>, headers: string, problem = check("a")) => {
     const tree = git(s.work, ["rev-parse", `${make(s.work, { ...s.files, "a.txt": "3" }, [s.head])}^{tree}`]);
     const c = git(s.work, ["hash-object", "-t", "commit", "-w", "--literally", "--stdin"], `tree ${tree}\nparent ${s.head}\n${headers}\nfix: x\n`);
-    return s.job(c, [check("a")], [fixed("a", c)]);
+    return s.job(c, [problem], [fixed(problem.key, c)]);
   };
   const merge = (s: ReturnType<typeof scenario>, second: string, files: Files = s.files) => {
     const m = make(s.work, files, [s.head, second]);
@@ -208,6 +208,7 @@ test("a hostile bundle is refused", async (t) => {
     ["2 author lines", /header|cannot read/, (s) => raw(s, `author ${P}\nauthor Eve <eve@example.com> 1 +0000\ncommitter ${P}\n`)],
     ["a gpgsig header", /header|cannot read/, (s) => raw(s, `author ${P}\ncommitter ${P}\ngpgsig -----BEGIN PGP SIGNATURE-----\n abc\n -----END PGP SIGNATURE-----\n`)],
     ["an encoding header", /header|cannot read/, (s) => raw(s, `author ${P}\ncommitter ${P}\nencoding ISO-8859-1\n`)],
+    ["a parent line after the committer", /header/, (s) => raw(s, `author ${P}\ncommitter ${P}\nparent ${s.base}\n`, CONFLICT)],
     ["a header line without a space", /header|cannot read/, (s) => raw(s, `author ${P}\ncommitter ${P}\nnospace\n`)],
     ["another author", /author/, (s) => one(s, { ...s.files, "a.txt": "3" }, "fix: x", { ...BOT, GIT_AUTHOR_NAME: "Eve" })],
     ["another committer", /committer/, (s) => one(s, { ...s.files, "a.txt": "3" }, "fix: x", { ...BOT, GIT_COMMITTER_EMAIL: "eve@example.com" })],

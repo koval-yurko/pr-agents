@@ -124,16 +124,16 @@ export function checkBundle(job: PushJob, run: typeof git = git): { sha: string;
     const message = end < 0 ? "" : raw.slice(end + 2);
     const parents: string[] = [];
     const people: Record<string, string> = {};
-    for (const line of (end < 0 ? raw : raw.slice(0, end)).split("\n")) {
-      const space = line.indexOf(" ");
-      const name = space < 0 ? "" : line.slice(0, space);
-      const value = line.slice(space + 1);
-      if (name === "parent") parents.push(value);
-      // A second author or committer line: GitHub and Git can show another one than this check reads.
-      else if ((name === "author" || name === "committer") && !(name in people)) people[name] = value;
-      // Other headers, such as encoding or gpgsig, change how GitHub shows the commit.
-      else if (name !== "tree") throw new InvalidResult(`the commit ${sha} has a header that is not allowed`);
-    }
+    const lines = (end < 0 ? raw : raw.slice(0, end)).split("\n");
+    const names = lines.map((line) => (line.includes(" ") ? line.slice(0, line.indexOf(" ")) : ""));
+    // Only the headers in the order Git writes them. Git ignores a parent after the author, a second committer can be shown
+    // instead of the one checked here, and encoding or gpgsig change how GitHub shows the commit.
+    if (!/^tree( parent)* author committer$/.test(names.join(" "))) throw new InvalidResult(`the commit ${sha} has a header that is not allowed`);
+    lines.forEach((line, i) => {
+      const value = line.slice(names[i].length + 1);
+      if (names[i] === "parent") parents.push(value);
+      else people[names[i]] = value;
+    });
     for (const role of ["author", "committer"]) {
       const value = people[role] ?? "";
       if (!value.startsWith(`${PERSON} `) || !/^ \d+ [+-]\d{4}$/.test(value.slice(PERSON.length))) {
