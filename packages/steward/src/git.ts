@@ -1,0 +1,194 @@
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join, resolve } from "node:path";
+import { cleanCheckout } from "../../core/src/checkout.ts";
+import { AUTHOR } from "../../core/src/steward.ts";
+import { foreignWorkflows, git as run, isWorkflow, listFiles, pathText } from "../../core/src/steward-git.ts";
+
+export type Committed = { sha: string } | { refused: "no_change" | "workflow" | "markers"; detail: string };
+export interface Checkout {
+  /** All changes since the last commit, without the files that the Platform removed. */
+  commit(message: string): Committed;
+  /** Back to the last commit. Ignored files such as node_modules stay. */
+  reset(): void;
+  startMerge(): { state: "up_to_date" | "clean" | "conflict"; files: string[] };
+  commitMerge(): Committed;
+  readonly commits: string[];
+  /** false: there is no commit. */
+  bundle(file: string): boolean;
+}
+
+const EXCLUDE = "node_modules/\n.venv/\n__pycache__/\ncoverage/\n*.log\n";
+const PERSON = { GIT_AUTHOR_NAME: AUTHOR.name, GIT_AUTHOR_EMAIL: AUTHOR.email, GIT_COMMITTER_NAME: AUTHOR.name, GIT_COMMITTER_EMAIL: AUTHOR.email };
+const NO_FILE = "0".repeat(40);
+/** Git leaves a line of this form: `<<<<<<< ` or `>>>>>>> `, longer with the attribute conflict-marker-size. */
+const MARKER = /^(<{7,}|>{7,}) /m;
+// A session can leave these behind; the next session must find no merge, rebase or lock.
+const STATE = ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE", "CHERRY_PICK_HEAD", "REVERT_HEAD", "ORIG_HEAD",
+  "rebase-merge", "rebase-apply", "sequencer", "index.lock", "HEAD.lock", "info/attributes", "info/sparse-checkout", "shallow"];
+
+const nul = (text: string) => text.split("\0").slice(0, -1);
+const refused = (kind: "no_change" | "workflow" | "markers", paths: string[]): Committed => ({ refused: kind, detail: paths.join(", ") });
+
+/**
+ * Call it after withOpenCode cleaned the checkout.
+ * The session has a shell in the checkout and can change all of `.git`. So code uses its own Git folder outside the checkout,
+ * made before the first session: refs, config, hooks, attributes and the index of the checkout never reach a commit.
+ * The checkout reads the objects of that folder, and after each step it gets HEAD, the index and its config back.
+ */
+export function openCheckout(dir: string, pr: { headSha: string; baseRef: string }): Checkout {
+  const own = join(mkdtempSync(join(tmpdir(), "steward-git-")), "repo");
+  const shown = join(dir, ".git");
+  const base = run(dir, ["rev-parse", "--verify", `refs/remotes/origin/${pr.baseRef}^{commit}`]).trim();
+  const config = readFileSync(join(shown, "config"), "utf8");
+  const exclude = (() => { try { return readFileSync(join(shown, "info/exclude"), "utf8"); } catch { return ""; } })() + EXCLUDE;
+  run(dir, ["clone", "-q", "--bare", "--local", "--no-tags", "--template=", ".", own]);
+  rmSync(join(own, "packed-refs"), { force: true });
+  rmSync(join(own, "refs"), { recursive: true });
+  mkdirSync(join(own, "refs/heads"), { recursive: true });
+  mkdirSync(join(own, "info"));
+  writeFileSync(join(own, "info/exclude"), exclude);
+  writeFileSync(join(own, "HEAD"), `${pr.headSha}\n`);
+
+  const env = { GIT_DIR: own, GIT_WORK_TREE: dir, ...PERSON };
+  const git = (args: string[], input?: string) => run(dir, ["-c", "core.bare=false", ...args], env, { input, encoding: "latin1" });
+  const commits: string[] = [];
+  let last = pr.headSha;
+  /** The commit or tree that the worktree came from. */
+  let start = last;
+  /** The files that cleanCheckout removed: "<mode> <id>\t<path>" for update-index. */
+  let removed: string[] = [];
+  let merge: { tree: string; conflicts: string[]; stages: string } | null = null;
+
+  /** Gives HEAD, the index and the config back to the checkout, so the next session sees a usable repo. */
+  const show = () => {
+    const put = (path: string, data: string | Buffer) => {
+      rmSync(join(shown, path), { recursive: true, force: true });
+      mkdirSync(join(shown, path, ".."), { recursive: true });
+      writeFileSync(join(shown, path), data);
+    };
+    try { if (!lstatSync(shown).isDirectory()) rmSync(shown); } catch { /* missing: made below */ }
+    for (const path of STATE) rmSync(join(shown, path), { recursive: true, force: true });
+    mkdirSync(join(shown, "refs"), { recursive: true });
+    put("config", config);
+    put("info/exclude", exclude);
+    put("objects/info/alternates", `${join(own, "objects")}\n`);
+    put("HEAD", `${last}\n`);
+    if (merge) {
+      git(["update-index", "-z", "--index-info"], merge.conflicts.map((p) => `0 ${NO_FILE}\t${p}\0`).join("") + merge.stages);
+      put("MERGE_HEAD", `${base}\n`);
+    }
+    put("index", readFileSync(join(own, "index")));
+  };
+  /** Puts the worktree at `to`, then removes what OpenCode would trust and remembers it. */
+  const settle = (to: string) => {
+    git(["read-tree", "--reset", "-u", to]);
+    git(["clean", "-ffdq"]);
+    // read-tree trusts the stat data, so a folder that the session moved behind a link is written again here.
+    git(["checkout-index", "-a", "-f", "-u", "-q"]);
+    cleanCheckout(dir);
+    removed = [];
+    const rows = nul(git(["diff-files", "-z", "--diff-filter=D", "--ignore-submodules=all"]));
+    for (let i = 0; i + 1 < rows.length; i += 2) {
+      const [mode, , id] = rows[i].slice(1).split(" ");
+      removed.push(`${mode} ${id}\t${rows[i + 1]}`);
+    }
+    start = to;
+    show();
+  };
+  /** The index gets the worktree and the removed files. Returns the removed files that a new path of the session pushes out. */
+  const stage = (): string[] => {
+    git(["read-tree", "--reset", start]);
+    const rows = nul(git(["diff-files", "-z", "--no-renames", "--ignore-submodules=dirty"]));
+    const gone: string[] = [];
+    const paths: string[] = [];
+    for (let i = 0; i + 1 < rows.length; i += 2) (rows[i].endsWith(" D") ? gone : paths).push(rows[i + 1]);
+    // A trailing slash is a new folder with its own Git repo: it is not part of the PR.
+    const added = nul(git(["ls-files", "-z", "--others", "--exclude-standard"])).filter((p) => !p.endsWith("/"));
+    git(["update-index", "-z", "--index-info"], gone.map((p) => `0 ${NO_FILE}\t${p}\0`).join(""));
+    git(["update-index", "-z", "--add", "--remove", "--replace", "--stdin"], [...added, ...paths].map((p) => `${p}\0`).join(""));
+    git(["update-index", "-z", "--index-info"], removed.map((r) => `${r}\0`).join(""));
+    const back = removed.map((r) => r.slice(r.indexOf("\t") + 1));
+    return back.filter((b) => [...added, ...paths].some((p) => p.startsWith(`${b}/`) || b.startsWith(`${p}/`)));
+  };
+  const save = (message: string, parents: string[], allowed: string[]): Committed => {
+    const collide = stage();
+    if (collide.length) return { refused: "no_change", detail: `The session put a file or a folder in the place of these files, which the Platform removed: ${collide.map(pathText).join(", ")}` };
+    const tree = git(["write-tree"]).trim();
+    if (!merge && tree === git(["rev-parse", `${last}^{tree}`]).trim()) return { refused: "no_change", detail: "The session changed no file." };
+    const sha = git(["commit-tree", tree, ...parents.flatMap((p) => ["-p", p]), "-F", "-"], message).trim();
+    const foreign = foreignWorkflows(own, sha, allowed);
+    if (foreign.length) return refused("workflow", foreign);
+    return { sha };
+  };
+  const done = (result: Committed): Committed => {
+    if ("sha" in result) {
+      last = result.sha;
+      commits.push(last);
+      merge = null;
+      settle(last);
+    }
+    return result;
+  };
+  const allowed = () => (commits.length && git(["rev-list", "--merges", "-n1", `${pr.headSha}..${last}`]).trim() ? [pr.headSha, base] : [pr.headSha]);
+
+  settle(last);
+  return {
+    commits,
+    commit(message) {
+      if (merge) throw new Error("a merge is open: call commitMerge or reset");
+      return done(save(message, [last], allowed()));
+    },
+    reset() {
+      merge = null;
+      settle(last);
+    },
+    startMerge() {
+      if (!git(["rev-list", "-n1", `${last}..${base}`]).trim()) return { state: "up_to_date", files: [] };
+      let out: string;
+      try {
+        out = git(["merge-tree", "--write-tree", "-z", "--no-messages", last, base]);
+      } catch (e) {
+        const failed = e as { status?: number; stdout?: string };
+        if (failed.status !== 1 || !failed.stdout) throw e;
+        out = failed.stdout;
+      }
+      const [tree, ...rest] = out.split("\0");
+      const stages = rest.slice(0, rest.indexOf(""));
+      const conflicts = [...new Set(stages.map((s) => s.slice(s.indexOf("\t") + 1)))];
+      merge = { tree, conflicts, stages: stages.map((s) => `${s}\0`).join("") };
+      settle(tree);
+      return { state: conflicts.length ? "conflict" : "clean", files: conflicts.map(pathText) };
+    },
+    commitMerge() {
+      if (!merge) throw new Error("no merge is open");
+      const { tree, conflicts } = merge;
+      const back = new Set(removed.map((r) => r.slice(r.indexOf("\t") + 1)));
+      const hidden = conflicts.filter((p) => back.has(p) || basename(p) === "AGENTS.md");
+      const workflows = conflicts.filter(isWorkflow);
+      if (workflows.length) return refused("workflow", workflows.map(pathText));
+      const result = save(`chore: merge ${pr.baseRef} into the PR branch\n`, [last, base], [pr.headSha, base]);
+      if (!("sha" in result)) return result;
+      if (hidden.length) return refused("markers", hidden.map(pathText));
+      // A file that the session changed or that had a conflict must have no marker left.
+      const now = listFiles(own, result.sha);
+      const before = listFiles(own, tree);
+      const marked = [...now].filter(([path, entry]) => (conflicts.includes(path) || before.get(path) !== entry) && entry.includes(" blob ")
+        && MARKER.test(git(["cat-file", "blob", entry.split(" ")[2]])));
+      if (marked.length) return refused("markers", marked.map(([path]) => pathText(path)));
+      // Changes of the base that Git merged itself and that the session undid, for example with `git merge --abort`.
+      const ours = listFiles(own, last);
+      const lost = [...new Set([...before.keys(), ...ours.keys()])].filter((path) => !conflicts.includes(path)
+        && before.get(path) !== ours.get(path) && now.get(path) === ours.get(path));
+      if (lost.length) return { refused: "no_change", detail: `The merge result lost changes of the base: ${lost.map(pathText).join(", ")}` };
+      return done(result);
+    },
+    bundle(file) {
+      if (!commits.length) return false;
+      git(["update-ref", "refs/heads/steward", last]);
+      run(dir, ["bundle", "create", "-q", resolve(file), "refs/heads/steward", `^${pr.headSha}`, `^${base}`], { GIT_DIR: own });
+      return true;
+    },
+  };
+}
+
