@@ -50,6 +50,12 @@ test("valid file", () => {
   assert.deepEqual(b.verdict.seats?.[1], { count: 1, from: ["!pr/authors"] });
 });
 
+test("quoted bang in from is kept", () => {
+  const r = parsePolicy(file(rule("", '{ seats: [{ count: 1, from: [humans, "!pr/authors"] }] }')));
+  assert.ok(r.ok);
+  if (r.ok) assert.deepEqual(r.policy.rules[0].verdict.seats, [{ count: 1, from: ["humans", "!pr/authors"] }]);
+});
+
 test("minimal file and age limits", () => {
   assert.ok(parsePolicy(file(rule("", "{ bot: blocks }"))).ok);
   assert.ok(parsePolicy(file(rule("", "{ max_age: 1m }"))).ok);
@@ -85,6 +91,10 @@ const refusals: [string, string, RegExp][] = [
   ["override without if", file(rule("    override:\n      - { verdict: { bot: comments } }\n")), /rule 1/],
   ["override with both", file(rule('    override:\n      - { if: true, verdict: { bot: comments }, reuse: true }\n')), /rule 1/],
   ["override of blocks needs seats", file(rule("    override:\n      - { if: true, verdict: { bot: approves } }\n", "{ bot: blocks }")), /rule 1.*seats/s],
+  ["unquoted bang in from list", file(rule("", "{ seats: [{ count: 1, from: [humans, !pr/authors] }] }")), /./],
+  ["unquoted bang in from", file(rule("", "{ seats: [{ count: 1, from: !pr/authors }] }")), /./],
+  ["typo in from", file(rule("", '{ seats: [{ count: 1, from: [humans, "!pr/author"] }] }')), /rule 1.*pr\/author/s],
+  ["empty from item", file(rule("", '{ seats: [{ count: 1, from: [""] }] }')), /rule 1/],
   ["no rules", "version: 1\nrules: []\n", /rules/],
   ["513 rules", file(rule().repeat(513)), /512/],
   ["empty file", "", /./],

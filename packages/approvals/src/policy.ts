@@ -47,7 +47,7 @@ function ageMs(s: string): number | null | undefined {
   const ms = m ? Number(m[1]) * UNITS[m[2]] : undefined;
   return ms !== undefined && ms >= 60_000 && ms <= 83 * UNITS.d ? ms : undefined;
 }
-const isLogin = (item: string) => !item.startsWith("!") && !item.startsWith("bot:") && !KEYWORDS.includes(item);
+const isLogin = (item: string) => /^[A-Za-z0-9][A-Za-z0-9-]*$/.test(item) && !KEYWORDS.includes(item);
 
 const cond = z.union([z.boolean(), z.string()]);
 const reuse = z.union([cond, z.strictObject({ seats: cond })]);
@@ -109,6 +109,7 @@ export function parsePolicy(text: string): { ok: true; policy: Policy } | { ok: 
   const docs = parseAllDocuments(text);
   if (docs.length > 1) return bad("The policy file must have 1 document");
   const doc = docs[0];
+  if (doc?.warnings.length) return bad(...doc.warnings.map((w) => `${w.message.split("\n")[0]} (put "!" items in quotes)`));
   if (!doc || doc.errors.length) return bad(...(doc?.errors.map((e) => e.message.split("\n")[0]) ?? ["The policy file is empty"]));
   const quoteErrors = quotedPathsErrors(doc);
   if (quoteErrors.length) return bad(...quoteErrors);
@@ -154,6 +155,10 @@ export function parsePolicy(text: string): { ok: true; policy: Policy } | { ok: 
       if (v.seats !== undefined) {
         out.seats = (typeof v.seats === "number" ? (v.seats ? [{ count: v.seats, from: "humans" }] : []) : v.seats).map((s) => ({ count: s.count, from: [s.from].flat() }));
         for (const s of out.seats) {
+          for (const f of s.from) {
+            const item = f.replace(/^!/, "");
+            if (item !== "nobody" && !KEYWORDS.includes(item) && !/^bot:[A-Za-z0-9][A-Za-z0-9._-]*$/.test(item) && !/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(item)) errors.push(`${name}: ${where}seats: "${f}" is not a login, bot:<name> or one of ${KEYWORDS.join(", ")}`);
+          }
           if (s.from.some((f) => f.replace(/^!/, "") === "nobody")) errors.push(`${name}: ${where}seats: nobody cannot be used in from`);
           const logins = new Set(s.from);
           if (s.from.every(isLogin) && s.count > logins.size) errors.push(`${name}: ${where}seats: count ${s.count} is more than the ${logins.size} login(s) in from`);
