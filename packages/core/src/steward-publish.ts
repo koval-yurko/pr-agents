@@ -101,13 +101,15 @@ export async function publishSteward(i: StewardPublishInput): Promise<{ status: 
         rows.push(row(p, "dropped", commitOf.get(p.key)?.sha ?? null));
       } else if (a.answer === "fixed") {
         rows.push(row(p, "pushed", commitOf.get(p.key)!.sha, commitOf.get(p.key)!.subject));
-      } else if (a.answer === "flaky" && p.kind === "check"
+      } else if (a.answer === "flaky" && p.kind === "check" && p.jobIds.length
         && !history!.attempts.some((h) => h.key === p.key && h.result === "flaky" && h.head_sha === headSha)) {
         rows.push(row(p, "flaky", null, a.text));
         reruns.push(...p.jobIds);
       } else {
         rows.push(row(p, "explained", null, a.text));
-        explained.push({ label: p.label, answer: a.answer as "not_ours" | "cannot_fix" | "flaky", text: a.text });
+        // Only a check with Actions jobs was started again, so only there "flaky" means "failed again".
+        const said = a.answer === "flaky" && !(p.kind === "check" && p.jobIds.length) ? "cannot_fix" : a.answer;
+        explained.push({ label: p.label, answer: said as "not_ours" | "cannot_fix" | "flaky", text: a.text });
       }
     }
     // A run with work that has no push, no explanation and no flaky job counts, so it cannot repeat without a limit.

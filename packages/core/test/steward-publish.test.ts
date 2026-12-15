@@ -178,6 +178,14 @@ test("a result that says not_started for all counts for the first problem", asyn
   assert.deepEqual(t.rows(), [{ key: "check:1:b", result: "explained", commit_sha: null }]);
 });
 
+test("flaky for a check without Actions jobs restarts nothing and is explained", async () => {
+  const s = setup({ problems: [check("a", [])], answers: [answer("a", "flaky")] });
+  await s.run();
+  assert.deepEqual(s.rows(), [{ key: "check:1:a", result: "explained", commit_sha: null }]);
+  assert.ok(!s.names().includes("rerunJob"));
+  assert.match(s.comments()[0]!, /A person must decide/);
+});
+
 test("flaky restarts the jobs 1 time, and the second time it is explained", async () => {
   const problems = [check("a", [11, 12])];
   const first = setup({ problems, answers: [answer("a", "flaky")] });

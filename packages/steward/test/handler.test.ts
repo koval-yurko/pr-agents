@@ -201,10 +201,11 @@ test("a conflict gets 1 session with its files, then a merge commit", async () =
 
 test("a subject cannot skip CI or have 2 lines", async () => {
   const long = `fix: a [skip ci] b\n[CI SKIP] [no ci] [skip actions] [actions skip] skip-checks: true [sk[skip ci]ip ci] [skip [skip ci] ci] [skip [skip ci]ci] ${"x".repeat(200)}`;
-  const { dir, result } = await run([check("a"), check("b"), check("c")], [
+  const { dir, result } = await run([check("a"), check("b"), check("c"), check("d")], [
     (d) => { write(d, "a.ts", "fixed\n"); return answer("fixed", long); },
     (d) => { write(d, "b.ts", "b\n"); return answer("fixed", "  \n"); },
     (d) => { write(d, "c.ts", "c\n"); return answer("fixed", "Fixed the bug in c"); },
+    (d) => { write(d, "d.ts", "d\n"); return answer("fixed", "fix: total (Fixes #12, resolved: o/r#3)"); },
   ]);
   const [first, second] = result.problems;
   const message = git(dir, "log", "-1", "--format=%B", first!.commit!);
@@ -213,6 +214,7 @@ test("a subject cannot skip CI or have 2 lines", async () => {
   assert.doesNotMatch(message, /skip ci|ci skip|no ci|skip actions|actions skip|skip-checks|\n/i);
   assert.equal(second!.subject, "fix: check `b`");
   assert.equal(result.problems[2]!.subject, "fix: check `c`");
+  assert.equal(result.problems[3]!.subject, "fix: total (Fixes 12, resolved: o/r 3)");
 });
 
 test("the log, the PR text and the finding are data in the prompt, the rules are not", async () => {

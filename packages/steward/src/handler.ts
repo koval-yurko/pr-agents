@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { RunContext } from "../../core/src/artifacts.ts";
 import type { Handler } from "../../core/src/handlers.ts";
 import { CapReached, type PermissionRule, type Runner, TimeReached } from "../../core/src/opencode.ts";
-import { type Answer, type Problem, SKIP_CI, stewardPlanSchema, type StewardResult } from "../../core/src/steward.ts";
+import { type Answer, CLOSES, MAX_SUBJECT, type Problem, SKIP_CI, stewardPlanSchema, type StewardResult } from "../../core/src/steward.ts";
 import { readJson } from "../../reviewer/src/ask.ts";
 import { cut } from "../../reviewer/src/prompt.ts";
 import { planSteward } from "./collect.ts";
@@ -14,7 +14,6 @@ import { type ConflictFiles, fixPrompt } from "./prompt.ts";
 const WORK_MS = 20 * 60_000;
 /** A session with less time than this cannot do much, and its cost would be lost. */
 const MIN_LEFT_MS = 2 * 60_000;
-const MAX_SUBJECT = 100;
 const MAX_TEXT = 2000;
 const CONVENTIONAL = /^[a-z]+(\([^)]+\))?!?: .+/;
 
@@ -32,14 +31,14 @@ const replySchema = z.object({
 });
 type Row = StewardResult["problems"][number];
 
-/** 1 line without an instruction that makes GitHub skip CI. */
+/** 1 line without an instruction that makes GitHub skip CI or close an issue. */
 function cleanSubject(subject: string): string {
   let line = subject.replace(/\s+/g, " ");
   // A removed token can join the parts around it into a new token.
   // The spaces are joined in the loop too: "[skip [skip ci] ci]" leaves "[skip  ci]".
   for (let before = ""; before !== line;) {
     before = line;
-    line = line.replace(SKIP_CI, "").replace(/ {2,}/g, " ");
+    line = line.replace(SKIP_CI, "").replace(CLOSES, (m) => `${m.slice(0, -1)} `).replace(/ {2,}/g, " ");
   }
   return cut(line.trim(), MAX_SUBJECT).trim();
 }

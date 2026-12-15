@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { lstatSync, mkdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { AUTHOR, InvalidResult, LIMITS, SKIP_CI, type StewardPlan, type StewardResult } from "./steward.ts";
+import { AUTHOR, CLOSES, InvalidResult, LIMITS, MAX_SUBJECT, SKIP_CI, type StewardPlan, type StewardResult } from "./steward.ts";
 
 const CONFIG = [
   "core.hooksPath=/dev/null", "core.fsmonitor=false", "core.attributesFile=/dev/null", "core.excludesFile=/dev/null",
@@ -155,7 +155,11 @@ export function checkBundle(job: PushJob, run: typeof git = git): { sha: string;
     const foreign = foreignWorkflows(dir, sha, allowed);
     if (foreign.length) throw new InvalidResult(`the commit ${sha} changes a workflow file: ${foreign.join(", ")}`);
     if (message.search(SKIP_CI) >= 0) throw new InvalidResult(`the message of the commit ${sha} makes GitHub skip CI`);
-    return { sha, parents, subject: message.split("\n")[0] };
+    // A body can add co-authors or other trailers, so only the 1 line that the job makes is allowed.
+    const subject = message.replace(/\n$/, "");
+    if (subject.includes("\n") || subject.length > MAX_SUBJECT) throw new InvalidResult(`the message of the commit ${sha} is not 1 line of at most ${MAX_SUBJECT} characters`);
+    if (subject.search(CLOSES) >= 0) throw new InvalidResult(`the message of the commit ${sha} closes an issue`);
+    return { sha, parents, subject };
   });
 
   // The first parents lead from the tip back to the head commit, through all new commits.

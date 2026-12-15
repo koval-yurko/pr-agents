@@ -144,7 +144,7 @@ const remoteHead = (url: string, ref: string) => git(url, ["rev-parse", `refs/he
 
 test("a good bundle with 2 fixes is accepted and pushed", () => {
   const s = scenario();
-  const one = make(s.work, { ...s.files, "a.txt": "3" }, [s.head], "fix: one\n\nThe body.\n");
+  const one = make(s.work, { ...s.files, "a.txt": "3" }, [s.head], "fix: one\n");
   const two = make(s.work, { ...s.files, "a.txt": "4" }, [one], "fix: two");
   const job = s.job(two, [check("a"), check("b"), check("c")], [fixed("b", two), fixed("a", one), { ...fixed("c", null), answer: "cannot_fix" }]);
   assert.deepEqual(checkBundle(job), [
@@ -246,6 +246,9 @@ test("a hostile bundle is refused", async (t) => {
     }],
     ["\"[skip ci]\" in a subject", /skip/, (s) => one(s, { ...s.files, "a.txt": "3" }, "fix: x [Skip CI]")],
     ["\"skip-checks: true\" in a body", /skip/, (s) => one(s, { ...s.files, "a.txt": "3" }, "fix: x\n\nbody\n  Skip-Checks :  TRUE\n")],
+    ["a message with a body", /1 line/, (s) => one(s, { ...s.files, "a.txt": "3" }, "fix: x\n\nCo-authored-by: A <a@b.c>\n")],
+    ["a subject longer than 100 characters", /1 line/, (s) => one(s, { ...s.files, "a.txt": "3" }, `fix: ${"x".repeat(100)}`)],
+    ["a keyword that closes an issue", /issue/, (s) => one(s, { ...s.files, "a.txt": "3" }, "fix: total, closes owner/repo#12")],
     ["a commit that no problem names", /named/, (s) => {
       const c1 = make(s.work, { ...s.files, "a.txt": "3" }, [s.head]);
       const c2 = make(s.work, { ...s.files, "a.txt": "4" }, [c1]);
