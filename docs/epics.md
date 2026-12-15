@@ -120,7 +120,7 @@ Epics Reviewer complete, Steward MVP and Approvals MVP can run in parallel after
 **Goal:** the `PR Agents Approvals` check decides if a PR can merge, based on `.pr-agents/approvals.yml`.
 
 **Scope:**
-- The policy file, rules, verdict, conditions, combining and edge cases (design: Approvals).
+- The policy file, rules, verdict, conditions, combining and edge cases (design: Approvals). Only the root file `.pr-agents/approvals.yml` counts. Policy files in subdirectories and `nested` are in epic Approvals complete.
 - People lists, author seat, approval counting, the rule after a push.
 - The built-in classifiers `reviewer/code_review` and `reviewer/diff`.
 - The check, the comment, modes with observe mode, the recommended ruleset, protected files.
@@ -133,7 +133,7 @@ Epics Reviewer complete, Steward MVP and Approvals MVP can run in parallel after
 - Bot PRs from the same repo (PRD: Approvals, bot PRs):
   - `templates/pr-agents.yml`: the `approvals` job no longer skips PRs with a bot author. It still skips forks. The `reviewer` and `steward` jobs do not change.
   - `packages/core/src/route.ts`: for Approvals, `decide` skips neither a bot author nor a bot without write access. GitHub reports the permission `none` for App bots, so the write-access test must not apply to them.
-  - `pr/authors`: a commit with a bot name that GitHub does not show as verified adds the bot name and an unknown author.
+  - `pr/authors`: it also holds each account that pushed to the PR branch, from a push record in the state marker. A gap in the record adds `unknown`.
   - `README.md`: the setup lists the Dependabot secrets, and says that a key rotation changes both copies.
   - Set the Dependabot secrets in the sandbox. The user adds `APPROVALS_APP_KEY`, because agents have no access to the App keys.
 
@@ -154,6 +154,7 @@ Epics Reviewer complete, Steward MVP and Approvals MVP can run in parallel after
 - `findings.resolution`.
 - The approving review as information only.
 - The commands `@pr-agents approve`, `@pr-agents rerun approvals`, `@pr-agents resolve`.
+- Policy files in subdirectories, and `nested`.
 - The account policy, `locals` and `use`.
 
 **Done when:** a custom classifier decides a rule on a sandbox PR, and each of the 3 commands works.

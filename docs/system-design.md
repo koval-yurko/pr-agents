@@ -41,7 +41,7 @@ flowchart LR
 pr-agents/
   .github/workflows/
     run-agent.yml         # reusable (on: workflow_call), 1 for all agents: prepare, then execute.yml
-    execute.yml           # nested reusable: collect (Reviewer and Steward), agent, publish
+    execute.yml           # nested reusable: collect (all 3 agents), agent, publish
   packages/
     core/                 # router, command parser, state marker, GitHub client, budget, artifact schema, publish validator
     reviewer/             # find/verify/rank orchestrator, prompts
@@ -101,7 +101,7 @@ flowchart LR
 | `agent` | **untrusted** | `context/`, PR checkout | artifact `result/` | **yes** (Steward tests, lockfile tools) |
 | `publish` | trusted | `result/`, live PR state | GitHub, Supabase, Langfuse | no |
 
-**`collect` (Reviewer and Steward).** It is the first job inside the concurrency group, so it starts after the earlier run has ended and sees all findings that run posted and all pushes that run made. `prepare` runs before the group and cannot promise this. Approvals has no `collect`. For the Steward, `collect` reads the PR again, saves signals, makes the plan and starts the row in `runs`; without work, the run ends there and no `agent` job starts. It needs Supabase and a token that can write labels and comments, and it runs no PR code. Design: Reviewer MVP and Steward MVP.
+**`collect` (Reviewer, Steward and Approvals).** It is the first job inside the concurrency group, so it starts after the earlier run has ended and sees all findings that run posted and all pushes that run made. `prepare` runs before the group and cannot promise this. Approvals also has a `collect`: it reads the current PR, the approvals, the push record and the Reviewer result, runs the evaluator, and writes the questions for `reviewer/diff` (design: Approvals MVP). For the Steward, `collect` reads the PR again, saves signals, makes the plan and starts the row in `runs`; without work, the run ends there and no `agent` job starts. It needs Supabase and a token that can write labels and comments, and it runs no PR code. Design: Reviewer MVP and Steward MVP.
 
 **Rules that make the split safe:**
 1. `agent` has `permissions: {}` and no App key. It checks out with `persist-credentials: false` (trust-split spike: a write attempt returned 403).
@@ -122,7 +122,7 @@ The router is the `on:` block of the thin workflow plus `route` logic in `packag
 | `pull_request` opened, reopened, ready_for_review | run (mode `once`/`every_push`) | start watch (Steward auto-start) | evaluate | |
 | `pull_request` synchronize | run (`every_push`, Reviewer incremental scope) | push by a person: start the counts again, then plan; push by the Steward: nothing | re-evaluate (Approvals: after a push) | |
 | `pull_request` edited | | | re-evaluate (opt-out marker, body) | |
-| `pull_request` closed | | stop, remove labels | | **resolution judge, feedback, missed bugs, Steward and Approvals signals** |
+| `pull_request` closed | | stop, remove labels | | **resolution judge, feedback, missed bugs, Steward and Approvals signals** (for Approvals, `pr_closed` runs with no check and records the signal `reverted`) |
 | `issue_comment` created | `@pr-agents review …` | `@pr-agents fix …`, `@pr-agents stop` | `@pr-agents approve`, `rerun approvals`, `resolve` | `@pr-agents feedback …` (explicit feedback) |
 | `pull_request_review`, `pull_request_review_comment` | replies to findings (Reviewer replies) | human review requests (Steward: human review comments) | re-evaluate (approval counting) | missed-bug candidates |
 | `workflow_run` completed, CI workflows listed by name | | plan: fix failing or flaky check | | |
@@ -205,7 +205,7 @@ flowchart LR
   E --> PB["check 'PR Agents Approvals', comment,<br/>review when all rules approve"]
 ```
 
-- **The decision is code.** The policy parser, validator and evaluator are deterministic TypeScript in `packages/approvals`. Only custom classifiers use an LLM, in the `agent` job. Classifier output is data that the evaluator reads.
+- **The decision is code.** The policy parser, validator and evaluator are deterministic TypeScript in `packages/approvals`. In epic Approvals MVP the `agent` job only answers the question `reviewer/diff`, with a model, when a rule under `reuse` needs it. In epic Approvals complete, custom classifiers also use it. Classifier output is data that the evaluator reads.
 - **Merge gate (merge-gate spike).** GitHub does not count App approvals. The required check `PR Agents Approvals`, pinned to the Approvals App, is the gate (Approvals: recommended ruleset). The bot's approving review is for information.
 - **Bot PRs.** Approvals also runs automatically on bot PRs from the same repo, so the required check always arrives. The normal policy decides, and a bot never fills a seat (Approvals: bot PRs). A run that Dependabot starts reads its keys from the Dependabot secrets of the repo.
 - **Policy changes in a PR** are validated only (Approvals: policy file, validation); the evaluator always uses the default-branch policy.
@@ -271,7 +271,7 @@ erDiagram
   }
 ```
 
-- Epic Platform creates only the table `runs`. Each later epic adds its own tables. The Steward adds `steward_watches` (1 row for each PR), `steward_attempts` (1 row for each problem in a run) and `steward_signals` (1 row for each signal).
+- Epic Platform creates only the table `runs`. Each later epic adds its own tables. The Steward adds `steward_watches` (1 row for each PR), `steward_attempts` (1 row for each problem in a run) and `steward_signals` (1 row for each signal). Approvals adds `approvals_decisions` (1 row for each completed evaluation: the run, the PR, the head commit, the mode, the conclusion, the deciding rules, the seats, the classifier results, and later the signal `reverted`).
 - Only trusted jobs write, with the service key. Row-level security stays on for any other client.
 - **Budget (cost control):** `route` sums `runs.cost_usd` for the repo and month before it starts a run; the orchestrator stops at the per-run cap; the provider's key cap is the last hard limit.
 
@@ -291,7 +291,7 @@ erDiagram
 | Feedback poisoning | Fake replies to train rules | Only write-access feedback counts (feedback trust); rules become active only through a human-merged PR (learned rules) |
 | Runaway Steward | Fix, fail, fix loop | Attempt and push limits in trusted code (Steward loop guard) |
 | Fork PR with secrets | `issue_comment` command on a fork | `agent` gets only the capped key; nothing is pushed to forks (drafts and forks) |
-| A person hides a change in a bot PR | Push to the bot branch, or a false bot name in a commit, under a rule with `seats: 0` | The rule tests `ALL pr/authors`, and an unverified commit with a bot name also adds an unknown author (Approvals: bot PRs) |
+| A person hides a change in a bot PR | Push to the bot branch, or a false bot name in a commit, under a rule with `seats: 0` | The rule tests `ALL pr/authors`, and each account that pushed is in `pr/authors`, and a gap in the push record adds `unknown` (Approvals: bot PRs) |
 | Stolen Reviewer App key | The key can push code | Only 1 separate token in `publish` asks for `contents: write`; rotate the key on suspicion |
 | Approval without a human | Bot code plus bot approval | `bot:steward` in `pr/authors`; a policy can require a human (Approvals: author seat) |
 
