@@ -2,6 +2,9 @@ import type { RunContext } from "../../core/src/artifacts.ts";
 import type { Problem, StewardPlan } from "../../core/src/steward.ts";
 import { data, ruleScope } from "../../reviewer/src/prompt.ts";
 
+/** A commit of an earlier session of this run, and the label of its problem. */
+export interface RunCommit { sha: string; subject: string; label: string }
+
 /** The conflict files that Git left, and those of them without a marker, for example a binary file. */
 export interface ConflictFiles { files: string[]; withoutMarkers: string[] }
 
@@ -74,7 +77,12 @@ function problemPart(problem: Problem, conflict: ConflictFiles | undefined): str
 }
 
 /** The prompt of 1 fix session. Each text, except the rules of the repo, is data. */
-export function fixPrompt(context: RunContext, plan: StewardPlan, problem: Problem, conflict?: ConflictFiles): string {
+export function fixPrompt(context: RunContext, plan: StewardPlan, problem: Problem, conflict?: ConflictFiles, runCommits: RunCommit[] = []): string {
+  const fixes = runCommits.length ? [
+    "# Fixes of this run",
+    "Earlier sessions of this run committed these fixes. `git show <commit>` shows each one. When one of them already fixes the cause of your problem, answer \"already_fixed\", not \"not_ours\":",
+    data("run_commits", runCommits.map((c) => `${c.sha} ${c.subject} (${c.label})`).join("\n")),
+  ] : [];
   return [
     INTRO,
     "# Rules of the repo",
@@ -83,6 +91,7 @@ export function fixPrompt(context: RunContext, plan: StewardPlan, problem: Probl
     data("pr_title", context.pr.title),
     data("pr_body", context.pr.body),
     ...problemPart(problem, conflict),
+    ...fixes,
     ANSWER,
   ].join("\n\n");
 }

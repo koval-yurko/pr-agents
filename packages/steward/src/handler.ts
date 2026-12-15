@@ -9,7 +9,7 @@ import { readJson } from "../../reviewer/src/ask.ts";
 import { cut } from "../../reviewer/src/prompt.ts";
 import { planSteward } from "./collect.ts";
 import { type Committed, MARKER, mergeSubject, openCheckout } from "./git.ts";
-import { type ConflictFiles, fixPrompt } from "./prompt.ts";
+import { type ConflictFiles, fixPrompt, type RunCommit } from "./prompt.ts";
 
 const WORK_MS = 20 * 60_000;
 /** A session with less time than this cannot do much, and its cost would be lost. */
@@ -89,7 +89,7 @@ export async function runSteward(context: RunContext, oc: Runner, dir: string, r
     let answer: string;
     try {
       answer = await oc.ask({
-        name: `fix ${problem.key}`, model: config.models.steward, prompt: fixPrompt(context, plan, problem, conflict), permissions: PERMISSIONS, deadline,
+        name: `fix ${problem.key}`, model: config.models.steward, prompt: fixPrompt(context, plan, problem, conflict, runCommits()), permissions: PERMISSIONS, deadline,
       });
     } catch (e) {
       checkout.reset();
@@ -118,6 +118,9 @@ export async function runSteward(context: RunContext, oc: Runner, dir: string, r
   };
 
   const problems: Row[] = [];
+  const labels = new Map(plan.problems.map((p) => [p.key, p.label]));
+  /** The commits of the earlier sessions of this run, so a session sees a fix of the same cause. */
+  const runCommits = (): RunCommit[] => problems.flatMap((r) => (r.commit ? [{ sha: r.commit, subject: r.subject, label: labels.get(r.key)! }] : []));
   for (const problem of plan.problems) {
     const ends = stopped || deadline - now() < MIN_LEFT_MS || oc.costUsd() >= config.capsUsd.steward;
     if (ends) {

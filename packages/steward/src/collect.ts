@@ -13,7 +13,7 @@ import { collectReview } from "../../reviewer/src/collect.ts";
 import { baseId } from "../../reviewer/src/group.ts";
 import { cut } from "../../reviewer/src/prompt.ts";
 import { readRules } from "../../reviewer/src/rules.ts";
-import { findReverts, findRewritten, findStillFailing, ourCommits } from "./signals.ts";
+import { findReverts, findRewritten, findStillFailing, onLines, ourCommits } from "./signals.ts";
 
 const REVIEW_ASKS = 12;
 const REVIEW_WAIT_MS = 10_000;
@@ -141,10 +141,16 @@ export async function planSteward(
     const row: AttemptRow = { repo, pr: number, run_id: context.runId, key, kind, result: "limit", head_sha: headSha, commit_sha: null, text: "", created_at: now().toISOString() };
     if (await store.saveAttempts([row])) await gh.comment(number, body).catch((e) => log("The limit comment", e));
   };
+  const causes = await sameCause(gh, problems, g, history.attempts);
   const open: Problem[] = [];
   const left: string[] = [];
   for (const p of problems) {
     const blocked = g.blocked(p.key);
+    const cause = blocked ? undefined : causes.get(p.key);
+    if (cause) {
+      left.push(`${p.label} (the same cause as the ${cause})`);
+      continue;
+    }
     if (!blocked) {
       open.push(p);
       continue;
@@ -205,6 +211,23 @@ async function newSignals(
     }
   }
   return found.filter((s) => !has(h.signals, s.commit_sha, s.kind));
+}
+
+/**
+ * The findings on the lines that the commits of a blocked check changed, with the label of that check.
+ * They have the same cause, so they share its block: a finding must not give the check new attempts.
+ */
+async function sameCause(gh: GitHub, problems: Problem[], g: ReturnType<typeof guard>, attempts: AttemptRow[]): Promise<Map<string, string>> {
+  const causes = new Map<string, string>();
+  const findings = problems.filter((p) => p.kind === "finding");
+  if (!findings.length) return causes;
+  for (const check of problems) {
+    if (check.kind !== "check" || !g.blocked(check.key)) continue;
+    const shas = [...new Set(attempts.flatMap((a) => (a.key === check.key && a.commit_sha ? [a.commit_sha] : [])))];
+    const patches = (await Promise.all(shas.map((sha) => gh.commitPatches(sha)))).flat();
+    for (const f of findings) if (!causes.has(f.key) && onLines(patches, f.path, f.line)) causes.set(f.key, check.label);
+  }
+  return causes;
 }
 
 /** The open Important findings of a complete review of the head commit. */

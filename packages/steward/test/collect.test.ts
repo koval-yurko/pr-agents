@@ -178,6 +178,25 @@ test("a problem at its limit gets 1 comment, and the others stay in the plan", a
   assert.deepEqual(down.args("comment"), []);
 });
 
+test("a finding on the lines of a blocked check is blocked too, and a finding on other lines is not", async () => {
+  // The 3 attempts of the check changed lines 3 to 6 of src/a.js (with the context lines of the hunk).
+  const gh = { commitPatches: async () => [{ path: "src/a.js", patch: "@@ -3,3 +3,4 @@\n a\n+b\n c\n d" }] };
+  const near = thread("a", { path: "src/a.js", line: 5 });
+  const other = thread("b", { path: "src/a.js", line: 9 });
+  const elsewhere = thread("c", { path: "src/b.js", line: 5 });
+  const s = setup({ gh, checks: [raw(run("test"), reviewed)], history: { attempts: failed(3) }, threads: [near, other, elsewhere] });
+  assert.deepEqual(keys(await s.plan()), ["finding:bbbbbbbbbbbb", "finding:cccccccccccc"]);
+  // Only the check gets the limit comment.
+  assert.equal(s.args("comment").length, 1);
+  const alone = setup({ gh, checks: [raw(run("test"), reviewed)], history: { attempts: failed(3) }, threads: [near] });
+  assert.equal(await alone.plan(), null);
+  assert.match(now(alone), /review finding in src\/a\.js:5 \(the same cause as the check `test`\)/);
+  assert.deepEqual(alone.args("startRun"), []);
+  // A check that is not blocked shares nothing.
+  const open = setup({ gh, checks: [raw(run("test"), reviewed)], history: { attempts: failed(1) }, threads: [near] });
+  assert.deepEqual(keys(await open.plan()), [key("test"), "finding:aaaaaaaaaaaa"]);
+});
+
 test("a pause gets 1 comment and starts no run", async () => {
   const attempts = failed(5, { key: "check:old" });
   const s = setup({ checks: [raw(run("test"))], history: { attempts } });
