@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { cleanCheckout } from "../../core/src/checkout.ts";
-import { openCheckout } from "../src/git.ts";
+import { mergeSubject, openCheckout } from "../src/git.ts";
 
 const dirs: string[] = [];
 after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -395,4 +395,10 @@ test("the bundle opens in a repo that has only the head and the base", () => {
   git(other, "fetch", "-q", file, "refs/heads/steward:refs/heads/steward");
   assert.equal(git(other, "rev-list", "--count", "steward", "^head", "^base"), "2");
   assert.deepEqual(parents(other, merge), [head, base]);
+});
+
+test("the merge subject closes no issue and has at most 100 characters", () => {
+  assert.equal(mergeSubject("main"), "chore: merge main into the PR branch");
+  assert.equal(mergeSubject("fix#12"), "chore: merge fix 12 into the PR branch");
+  assert.equal(mergeSubject("x".repeat(200)).length, 100);
 });

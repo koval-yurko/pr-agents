@@ -2,7 +2,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
 import { cleanCheckout } from "../../core/src/checkout.ts";
-import { AUTHOR } from "../../core/src/steward.ts";
+import { AUTHOR, CLOSES, MAX_SUBJECT } from "../../core/src/steward.ts";
 import { foreignWorkflows, git as run, isWorkflow, listFiles, pathText } from "../../core/src/steward-git.ts";
 
 /**
@@ -34,8 +34,9 @@ export const MARKER = /^(<{7,}|>{7,}) /m;
 const STATE = ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE", "CHERRY_PICK_HEAD", "REVERT_HEAD", "ORIG_HEAD",
   "rebase-merge", "rebase-apply", "sequencer", "index.lock", "HEAD.lock", "info/attributes", "info/sparse-checkout", "shallow"];
 
-/** The subject of the merge commit, at most 100 characters. */
-export const mergeSubject = (baseRef: string): string => `chore: merge ${baseRef} into the PR branch`.slice(0, 100);
+/** The subject of the merge commit, at most 100 characters. A branch name like "fix#12" must not close an issue. */
+export const mergeSubject = (baseRef: string): string =>
+  `chore: merge ${baseRef} into the PR branch`.replace(CLOSES, (m) => `${m.slice(0, -1)} `).replace(/ {2,}/g, " ").slice(0, MAX_SUBJECT);
 
 const nul = (text: string) => text.split("\0").slice(0, -1);
 const refused = (kind: Refusal, paths: string[]): Committed => ({ refused: kind, detail: paths.join(", ") });
