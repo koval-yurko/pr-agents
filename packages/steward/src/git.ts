@@ -1,11 +1,16 @@
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, join, resolve, sep } from "node:path";
 import { cleanCheckout } from "../../core/src/checkout.ts";
 import { AUTHOR } from "../../core/src/steward.ts";
 import { foreignWorkflows, git as run, isWorkflow, listFiles, pathText } from "../../core/src/steward-git.ts";
 
-export type Committed = { sha: string } | { refused: "no_change" | "workflow" | "markers"; detail: string };
+/**
+ * collision: a new file or folder of the session takes the place of a file that the Platform removed.
+ * lost_base: the merge result undid changes of the base that Git merged by itself, for example after `git merge --abort`.
+ */
+export type Refusal = "no_change" | "workflow" | "markers" | "collision" | "lost_base";
+export type Committed = { sha: string } | { refused: Refusal; detail: string };
 export interface Checkout {
   /** All changes since the last commit, without the files that the Platform removed. */
   commit(message: string): Committed;
@@ -19,7 +24,9 @@ export interface Checkout {
 }
 
 const EXCLUDE = "node_modules/\n.venv/\n__pycache__/\ncoverage/\n*.log\n";
-const PERSON = { GIT_AUTHOR_NAME: AUTHOR.name, GIT_AUTHOR_EMAIL: AUTHOR.email, GIT_COMMITTER_NAME: AUTHOR.name, GIT_COMMITTER_EMAIL: AUTHOR.email };
+const PERSON = {
+  GIT_AUTHOR_NAME: AUTHOR.name, GIT_AUTHOR_EMAIL: AUTHOR.email, GIT_COMMITTER_NAME: AUTHOR.name, GIT_COMMITTER_EMAIL: AUTHOR.email,
+};
 const NO_FILE = "0".repeat(40);
 /** Git leaves a line of this form: `<<<<<<< ` or `>>>>>>> `, longer with the attribute conflict-marker-size. */
 const MARKER = /^(<{7,}|>{7,}) /m;
@@ -28,7 +35,7 @@ const STATE = ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE", "CHERRY_PI
   "rebase-merge", "rebase-apply", "sequencer", "index.lock", "HEAD.lock", "info/attributes", "info/sparse-checkout", "shallow"];
 
 const nul = (text: string) => text.split("\0").slice(0, -1);
-const refused = (kind: "no_change" | "workflow" | "markers", paths: string[]): Committed => ({ refused: kind, detail: paths.join(", ") });
+const refused = (kind: Refusal, paths: string[]): Committed => ({ refused: kind, detail: paths.join(", ") });
 
 /**
  * Call it after withOpenCode cleaned the checkout.
@@ -51,7 +58,8 @@ export function openCheckout(dir: string, pr: { headSha: string; baseRef: string
   writeFileSync(join(own, "HEAD"), `${pr.headSha}\n`);
 
   const env = { GIT_DIR: own, GIT_WORK_TREE: dir, ...PERSON };
-  const git = (args: string[], input?: string) => run(dir, ["-c", "core.bare=false", ...args], env, { input, encoding: "latin1" });
+  const git = (args: string[], input?: string | Buffer) =>
+    run(dir, ["-c", "core.bare=false", ...args], env, { input, encoding: "latin1" });
   const commits: string[] = [];
   let last = pr.headSha;
   /** The commit or tree that the worktree came from. */
@@ -80,13 +88,35 @@ export function openCheckout(dir: string, pr: { headSha: string; baseRef: string
     }
     put("index", readFileSync(join(own, "index")));
   };
+  /**
+   * The tracked files that cleanCheckout would remove. Ignored folders keep their links, for example .venv/bin/python,
+   * and node_modules is not read again.
+   */
+  const cleanTracked = () => {
+    const root = realpathSync(dir);
+    const inside = (path: string) => existsSync(path) && (realpathSync(path) + sep).startsWith(root + sep);
+    for (const row of nul(git(["ls-files", "-z", "--stage"]))) {
+      const path = join(dir, pathText(row.slice(row.indexOf("\t") + 1)));
+      if (basename(path) === "AGENTS.md" || (row.startsWith("120000 ") && !inside(path))) rmSync(path, { force: true });
+    }
+  };
   /** Puts the worktree at `to`, then removes what OpenCode would trust and remembers it. */
-  const settle = (to: string) => {
+  const settle = (to: string, first = false) => {
     git(["read-tree", "--reset", "-u", to]);
     git(["clean", "-ffdq"]);
+    // A .gitignore that a session left and that ignores itself would hide the files of the next session.
+    // A .gitignore in a folder that is fully ignored, such as .pytest_cache/, stays: Git lists only the folder.
+    const hiding = nul(git(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"]))
+      .filter((p) => basename(p) === ".gitignore");
+    if (hiding.length) {
+      for (const p of hiding) unlinkSync(join(dir, pathText(p)));
+      git(["clean", "-ffdq"]);
+    }
     // read-tree trusts the stat data, so a folder that the session moved behind a link is written again here.
+    // checkout-index skips a file whose stat data matches, so the time of an unchanged file stays.
     git(["checkout-index", "-a", "-f", "-u", "-q"]);
-    cleanCheckout(dir);
+    if (first) cleanCheckout(dir);
+    else cleanTracked();
     removed = [];
     const rows = nul(git(["diff-files", "-z", "--diff-filter=D", "--ignore-submodules=all"]));
     for (let i = 0; i + 1 < rows.length; i += 2) {
@@ -113,10 +143,14 @@ export function openCheckout(dir: string, pr: { headSha: string; baseRef: string
   };
   const save = (message: string, parents: string[], allowed: string[]): Committed => {
     const collide = stage();
-    if (collide.length) return { refused: "no_change", detail: `The session put a file or a folder in the place of these files, which the Platform removed: ${collide.map(pathText).join(", ")}` };
+    if (collide.length) {
+      const paths = collide.map(pathText).join(", ");
+      const detail = `The session put a file or a folder in the place of these files, which the Platform removed: ${paths}`;
+      return { refused: "collision", detail };
+    }
     const tree = git(["write-tree"]).trim();
     if (!merge && tree === git(["rev-parse", `${last}^{tree}`]).trim()) return { refused: "no_change", detail: "The session changed no file." };
-    const sha = git(["commit-tree", tree, ...parents.flatMap((p) => ["-p", p]), "-F", "-"], message).trim();
+    const sha = git(["commit-tree", tree, ...parents.flatMap((p) => ["-p", p]), "-F", "-"], Buffer.from(message)).trim();
     const foreign = foreignWorkflows(own, sha, allowed);
     if (foreign.length) return refused("workflow", foreign);
     return { sha };
@@ -130,9 +164,10 @@ export function openCheckout(dir: string, pr: { headSha: string; baseRef: string
     }
     return result;
   };
-  const allowed = () => (commits.length && git(["rev-list", "--merges", "-n1", `${pr.headSha}..${last}`]).trim() ? [pr.headSha, base] : [pr.headSha]);
+  const merged = () => commits.length > 0 && git(["rev-list", "--merges", "-n1", `${pr.headSha}..${last}`]).trim() !== "";
+  const allowed = () => (merged() ? [pr.headSha, base] : [pr.headSha]);
 
-  settle(last);
+  settle(last, true);
   return {
     commits,
     commit(message) {
@@ -173,14 +208,14 @@ export function openCheckout(dir: string, pr: { headSha: string; baseRef: string
       // A file that the session changed or that had a conflict must have no marker left.
       const now = listFiles(own, result.sha);
       const before = listFiles(own, tree);
-      const marked = [...now].filter(([path, entry]) => (conflicts.includes(path) || before.get(path) !== entry) && entry.includes(" blob ")
-        && MARKER.test(git(["cat-file", "blob", entry.split(" ")[2]])));
+      const marked = [...now].filter(([path, entry]) => (conflicts.includes(path) || before.get(path) !== entry)
+        && entry.includes(" blob ") && MARKER.test(git(["cat-file", "blob", entry.split(" ")[2]])));
       if (marked.length) return refused("markers", marked.map(([path]) => pathText(path)));
       // Changes of the base that Git merged itself and that the session undid, for example with `git merge --abort`.
       const ours = listFiles(own, last);
       const lost = [...new Set([...before.keys(), ...ours.keys()])].filter((path) => !conflicts.includes(path)
         && before.get(path) !== ours.get(path) && now.get(path) === ours.get(path));
-      if (lost.length) return { refused: "no_change", detail: `The merge result lost changes of the base: ${lost.map(pathText).join(", ")}` };
+      if (lost.length) return { refused: "lost_base", detail: `The merge result lost changes of the base: ${lost.map(pathText).join(", ")}` };
       return done(result);
     },
     bundle(file) {

@@ -105,7 +105,7 @@ test("a file in the place of a removed AGENTS.md folder is refused", () => {
   rmSync(join(dir, "pkg"), { recursive: true });
   write(dir, "pkg", "file\n");
   const result = checkout.commit("fix: x");
-  assert.ok("refused" in result && result.refused === "no_change" && result.detail.includes("pkg/AGENTS.md"), JSON.stringify(result));
+  assert.ok("refused" in result && result.refused === "collision" && result.detail.includes("pkg/AGENTS.md"), JSON.stringify(result));
 });
 
 test("node_modules is not committed in a repo without .gitignore", () => {
@@ -158,6 +158,54 @@ test("modes, links, a deleted file, a submodule and a file that becomes a folder
     [":100644 000000 D\ta.ts", ":000000 100644 A\ta.ts/b.ts", ":120000 120000 M\tinside", ":000000 120000 A\tnew-link", ":100755 100644 M\trun.sh"].join("\n"));
   assert.equal(git(dir, "ls-tree", done, "sub").split(/\s/)[0], "160000");
   assert.equal(statSync(join(dir, "a.ts")).isDirectory(), true);
+});
+
+test("a message with curly quotes, an em dash and ä stays as it is", () => {
+  const { dir, head } = setup();
+  const checkout = open(dir, head);
+  write(dir, "b.ts", "x\n");
+  const message = "fix: say \u201cdone\u201d \u2014 for the user Jörg and ä";
+  assert.equal(git(dir, "log", "-1", "--format=%B", sha(checkout.commit(message))), message);
+});
+
+test("a link to the outside in an ignored folder survives a commit and a reset, and a tracked one is still removed", () => {
+  const { dir, head } = setup();
+  const checkout = open(dir, head);
+  mkdirSync(join(dir, ".venv/bin"), { recursive: true });
+  symlinkSync("/usr/bin/env", join(dir, ".venv/bin/python"));
+  write(dir, "b.ts", "x\n");
+  sha(checkout.commit("fix: x"));
+  checkout.reset();
+  assert.equal(readlinkSync(join(dir, ".venv/bin/python")), "/usr/bin/env");
+  assert.equal(lstatSync(join(dir, "hosts"), { throwIfNoEntry: false }), undefined);
+});
+
+test("a file that did not change keeps its time after a commit and a reset", () => {
+  const { dir, head } = setup();
+  const checkout = open(dir, head);
+  const before = statSync(join(dir, "a.ts"));
+  write(dir, "b.ts", "x\n");
+  sha(checkout.commit("fix: x"));
+  checkout.reset();
+  const after = statSync(join(dir, "a.ts"));
+  assert.deepEqual([after.ino, after.mtimeMs], [before.ino, before.mtimeMs]);
+});
+
+test("reset removes a .gitignore that a failed session left and that hides itself, but keeps the one of a cache", () => {
+  const { dir, head } = setup();
+  const checkout = open(dir, head);
+  write(dir, ".gitignore", "*\n");
+  write(dir, "pkg/.gitignore", "*\n");
+  write(dir, "pkg/hidden.ts", "x\n");
+  write(dir, ".pytest_cache/.gitignore", "*\n");
+  write(dir, ".pytest_cache/v/x", "x\n");
+  checkout.reset();
+  assert.equal(existsSync(join(dir, ".gitignore")), false);
+  assert.equal(existsSync(join(dir, "pkg/.gitignore")), false);
+  assert.equal(existsSync(join(dir, "pkg/hidden.ts")), false);
+  assert.equal(read(dir, ".pytest_cache/v/x"), "x\n");
+  write(dir, "b.ts", "x\n");
+  assert.equal(changed(dir, head, sha(checkout.commit("fix: x"))), "A\tb.ts");
 });
 
 test("a commit made by the session becomes part of our 1 commit", () => {
@@ -305,7 +353,7 @@ test("a merge that the session aborted does not become a normal commit", () => {
   checkout.startMerge();
   git(dir, "merge", "--abort");
   write(dir, "c.ts", "the session works on\n");
-  assert.deepEqual(checkout.commitMerge(), { refused: "no_change", detail: "The merge result lost changes of the base: b.ts" });
+  assert.deepEqual(checkout.commitMerge(), { refused: "lost_base", detail: "The merge result lost changes of the base: b.ts" });
   checkout.reset();
   checkout.startMerge();
   write(dir, "a.ts", "1\n2\nsolved\n");
@@ -318,7 +366,7 @@ test("a clean merge that the session reset is refused", () => {
   const checkout = open(dir, head);
   assert.equal(checkout.startMerge().state, "clean");
   git(dir, "reset", "-q", "--hard", "HEAD");
-  assert.deepEqual(checkout.commitMerge(), { refused: "no_change", detail: "The merge result lost changes of the base: b.ts" });
+  assert.deepEqual(checkout.commitMerge(), { refused: "lost_base", detail: "The merge result lost changes of the base: b.ts" });
 });
 
 test("commit and commitMerge refuse the wrong order", () => {

@@ -14,9 +14,11 @@ const ENV = {
 /**
  * Each call: no shell, no hooks, no external program, no user config, no prompt. `env` can add the auth header.
  * The config of the repo can still name a filter or a merge driver, so write files only with a Git folder that no PR code changed.
- * `latin1` keeps each byte of a file name that is not valid UTF-8.
+ * `latin1` keeps each byte of a file name that is not valid UTF-8. It also applies to a string input, so give other text as a Buffer.
  */
-export function git(dir: string, args: string[], env: Record<string, string> = {}, io: { input?: string; encoding?: "latin1" } = {}): string {
+export function git(
+  dir: string, args: string[], env: Record<string, string> = {}, io: { input?: string | Buffer; encoding?: "latin1" } = {},
+): string {
   return execFileSync("git", ["--literal-pathspecs", ...CONFIG, ...args], {
     cwd: dir, env: { ...ENV, ...env }, input: io.input ?? "", encoding: io.encoding ?? "utf8",
     maxBuffer: 256 * 1024 * 1024, stdio: ["pipe", "pipe", "pipe"],
