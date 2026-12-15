@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { type AgentResult, readArtifact, type RunContext, writeArtifact } from "../src/artifacts.ts";
+import { decodeState } from "../src/state.ts";
 import { ConfigError } from "../src/config.ts";
 import { type GitHub, InvalidReviewComment, type PrData } from "../src/github.ts";
 import type { Collected, CollectTools, Handler } from "../src/handlers.ts";
@@ -124,6 +125,19 @@ test("the budget notice of Approvals does not open the merge gate", async () => 
   const { r, input } = setup({ ...pushEvent, agent: "approvals", handlers: { "approvals:pr_pushed": noop } }, {}, { monthCost: async () => 40 });
   await prepare(input);
   assert.equal((r.log[0]![2] as any).conclusion, "action_required");
+});
+
+test("the opt-out marker of Approvals writes a failing check with the pusher in its state", async () => {
+  const [before, after] = ["a".repeat(40), "b".repeat(40)];
+  const payload = { action: "synchronize", sender: { login: "Bob" }, pull_request: { number: 7 }, before, after };
+  const { r, input } = setup({ eventName: "pull_request", payload, agent: "approvals", handlers: { "approvals:pr_pushed": noop } },
+    { pr: async () => prData({ body: "<!-- pr-agents-disable: approvals -->", headSha: after }), readState: async () => null });
+  assert.deepEqual(await prepare(input), { run: "false" });
+  assert.equal(r.log.length, 1);
+  const check = r.log[0]![2] as { title: string; summary: string; text: string; conclusion: string };
+  assert.deepEqual([r.log[0]![1], check.conclusion, check.title], [after, "action_required", "Turned off by the PR description"]);
+  assert.match(check.summary, /pr-agents-disable: approvals/);
+  assert.deepEqual((decodeState(check.text) as any).record, { head: after, pushers: ["bob"], gap: true });
 });
 
 test("a config error stops prepare", async () => {

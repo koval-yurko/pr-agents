@@ -158,9 +158,9 @@ test("the PR checkout has the full history only for a run with collect", () => {
   assert.equal(checkout.with["fetch-depth"], "${{ inputs.collect == 'true' && '0' || '1' }}");
 });
 
-test("bot and fork PRs start no job, because GitHub gives them no secrets", () => {
-  for (const job of Object.values<any>(thin.jobs)) {
-    assert.match(job.if, /github\.event\.pull_request\.user\.type != 'Bot'/);
+test("fork PRs start no job, and bot PRs start none but Approvals", () => {
+  for (const [name, job] of Object.entries<any>(thin.jobs)) {
+    if (name !== "approvals") assert.match(job.if, /github\.event\.pull_request\.user\.type != 'Bot'/);
     assert.match(job.if, /github\.event\.pull_request\.head\.repo\.full_name == github\.repository/);
   }
 });
@@ -202,4 +202,12 @@ test("only the watching label from a person starts the steward job", () => {
   assert.ok(!starts("steward", labeled("labeled", "pr-agents-steward-working", person)));
   assert.ok(!starts("steward", labeled("unlabeled", "bug", person)));
   assert.ok(!starts("steward", labeled("unlabeled", "pr-agents-steward-watching", { type: "Bot" })));
+});
+
+test("the approvals job runs on bot PRs of the same repo, and not on review comments", () => {
+  const ifOf = (job: string) => thin.jobs[job].if as string;
+  assert.ok(!ifOf("approvals").includes("pull_request.user.type != 'Bot'"));
+  assert.ok(ifOf("approvals").includes("head.repo.full_name == github.repository"));
+  assert.ok(ifOf("approvals").includes("pull_request_review_comment"));
+  for (const job of ["reviewer", "steward"]) assert.ok(ifOf(job).includes("github.event.pull_request.user.type != 'Bot'"));
 });

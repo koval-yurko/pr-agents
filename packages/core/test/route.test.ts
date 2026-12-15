@@ -18,11 +18,11 @@ const table: [string, string, object, (string | null)[]][] = [
   ["ready", "pull_request", { action: "ready_for_review", pull_request: pr }, ["pr_opened", "pr_opened", "pr_opened"]],
   ["push by our bot", "pull_request", { action: "synchronize", pull_request: pr, sender: bot }, ["pr_pushed", null, "pr_pushed"]],
   ["edited", "pull_request", { action: "edited", pull_request: pr }, [null, null, "pr_edited"]],
-  ["closed", "pull_request", { action: "closed", pull_request: pr }, ["pr_closed", "pr_closed", null]],
+  ["closed", "pull_request", { action: "closed", pull_request: pr }, ["pr_closed", "pr_closed", "pr_closed"]],
   ["labeled", "pull_request", { action: "labeled", pull_request: pr }, [null, null, null]],
   ["review", "pull_request_review", { action: "submitted", pull_request: pr, sender: human }, ["review", "review", "review"]],
   ["review by a bot", "pull_request_review", { action: "submitted", pull_request: pr, sender: bot }, [null, null, null]],
-  ["review comment", "pull_request_review_comment", { action: "created", pull_request: pr, sender: human }, ["review_comment", "review_comment", "review_comment"]],
+  ["review comment", "pull_request_review_comment", { action: "created", pull_request: pr, sender: human }, ["review_comment", "review_comment", null]],
   ["CI run", "workflow_run", { action: "completed", workflow_run: { name: "CI", head_sha: "s" } }, [null, "ci_completed", null]],
   ["our own workflow", "workflow_run", { action: "completed", workflow_run: { name: "PR Agents", head_sha: "s" } }, [null, null, null]],
   ["external check", "check_run", { action: "completed", check_run: { name: "Vercel", head_sha: "s", app: { id: 99 } } }, [null, "ci_completed", null]],
@@ -184,4 +184,20 @@ test("a review command on a closed PR gets a reply, but ping still runs", () => 
 test("a closed PR over the budget gives no notice", () => {
   const d = decide(input({ trigger: "pr_closed", monthCost: 40 }, { state: "closed" }));
   assert.equal(!d.run && d.notice, "none");
+});
+
+test("a Dependabot PR runs for Approvals and skips for the Reviewer and the Steward", () => {
+  const over = { authorPermission: "none" } as const, dependabot = { author: { login: "dependabot[bot]", isBot: true } };
+  assert.equal(decide(input({ ...over, agent: "approvals" }, dependabot)).run, true);
+  for (const agent of ["reviewer", "steward"] as const) assert.equal(decide(input({ ...over, agent }, dependabot)).run, false);
+});
+test("a draft gives a notice for Approvals only", () => {
+  const notice = (agent: AgentName) => { const d = decide(input({ agent }, { isDraft: true })); return !d.run && d.notice; };
+  assert.deepEqual(ALL.map(notice), ["none", "none", "draft"]);
+});
+test("the marker gives an opt_out notice to an automatic Approvals run only", () => {
+  const body = "<!-- pr-agents-disable: reviewer|steward|approvals -->";
+  const notice = (agent: AgentName, over: object = {}) => { const d = decide(input({ agent, ...over }, { body })); return !d.run && d.notice; };
+  assert.deepEqual(ALL.map((a) => notice(a)), ["none", "none", "opt_out"]);
+  assert.equal(notice("reviewer", review), "reply");
 });

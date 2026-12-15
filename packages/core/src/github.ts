@@ -221,7 +221,8 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
       const notes = (annotations ?? []).slice(0, ANNOTATIONS_MAX).map((a) => (
         { path: a.path, start_line: a.line, end_line: a.line, annotation_level: a.level, title: a.title, message: a.message }));
       await api.rest.checks.create({
-        owner, repo, name, head_sha: headSha, status: "completed", conclusion,
+        owner, repo, name, head_sha: headSha,
+        ...(conclusion === "in_progress" ? { status: "in_progress" as const } : { status: "completed" as const, conclusion }),
         output: { title, summary, ...(text ? { text } : {}), ...(notes.length ? { annotations: notes } : {}) },
       });
     },

@@ -65,13 +65,13 @@ jobs:
       langfuse_public_key: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
       langfuse_secret_key: ${{ secrets.LANGFUSE_SECRET_KEY }}
   approvals:
-    # Ordinary comments start no runner. Fork and Dependabot PRs get no secrets on pull request events, so only commands work on fork and bot PRs.
+    # Ordinary comments start no runner. Fork PRs get no secrets on pull request events. Dependabot PRs get none either unless the repo also sets them as Dependabot secrets.
     # Only the Steward needs pushes, dispatches and labels.
     if: >-
       (github.event_name != 'issue_comment' || (github.event.issue.pull_request
         && github.event.comment.user.type != 'Bot' && startsWith(github.event.comment.body, '@pr-agents')))
-      && (!github.event.pull_request || (github.event.pull_request.head.repo.full_name == github.repository
-        && github.event.pull_request.user.type != 'Bot'))
+      && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository)
+      && github.event_name != 'pull_request_review_comment'
       && github.event_name != 'push' && github.event_name != 'repository_dispatch'
       && github.event.action != 'labeled' && github.event.action != 'unlabeled'
     uses: koval-yurko/pr-agents/.github/workflows/run-agent.yml@master

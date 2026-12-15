@@ -19,7 +19,7 @@ const PULL_REQUEST: Record<string, [Trigger, AgentName[]]> = {
   ready_for_review: ["pr_opened", ["reviewer", "steward", "approvals"]],
   synchronize: ["pr_pushed", ["reviewer", "steward", "approvals"]],
   edited: ["pr_edited", ["approvals"]],
-  closed: ["pr_closed", ["reviewer", "steward"]],
+  closed: ["pr_closed", ["reviewer", "steward", "approvals"]],
 };
 
 /** Which agent an event is for. null: not for this agent. */
@@ -41,6 +41,7 @@ export function classify(eventName: string, payload: any, agent: AgentName, ownA
     case "pull_request_review_comment":
       // Our own reviews and replies arrive here too.
       if (payload.sender.type === "Bot") return null;
+      if (eventName === "pull_request_review_comment" && agent === "approvals") return null;
       return event(eventName === "pull_request_review" ? "review" : "review_comment", payload.pull_request.number);
     case "issue_comment": {
       if (payload.action !== "created" || !payload.issue.pull_request || payload.comment.user.type === "Bot") return null;
@@ -94,7 +95,7 @@ export interface DecideInput {
   reviewerMode: Config["reviewer"]["mode"];
 }
 
-export type Notice = "none" | "reply" | "budget";
+export type Notice = "none" | "reply" | "budget" | "opt_out" | "draft";
 export type Decision =
   | { run: true; group: string; cancel: boolean }
   | { run: false; reason: string; notice: Notice };
@@ -127,14 +128,21 @@ export function decide(input: DecideInput): Decision {
   } else {
     if (pr.state === "closed" && trigger !== "pr_closed") return skip("the PR is closed");
     // A closed draft still gets its final judgement.
-    if (pr.isDraft && !(agent === "reviewer" && trigger === "pr_closed")) return skip("the PR is a draft");
+    if (pr.isDraft && !(agent === "reviewer" && trigger === "pr_closed")) {
+      return skip("the PR is a draft", agent === "approvals" && pr.state === "open" ? "draft" : "none");
+    }
     if (pr.isFork) return skip("the PR is from a fork");
-    if (pr.author.isBot) return skip("a bot opened the PR");
-    if (!canWrite(input.authorPermission)) return skip("the PR author has no write access");
+    // Approvals also judges bot PRs (Dependabot): the policy decides who may approve.
+    const botPr = agent === "approvals" && pr.author.isBot;
+    if (pr.author.isBot && !botPr) return skip("a bot opened the PR");
+    if (!botPr && !canWrite(input.authorPermission)) return skip("the PR author has no write access");
     if (agent === "reviewer" && trigger === "pr_pushed" && input.reviewerMode !== "every_push") return skip("reviewer.mode ignores pushes");
     if (agent === "reviewer" && trigger === "pr_opened" && input.reviewerMode === "manual") return skip("reviewer.mode is manual");
   }
-  if (optedOut(agent, pr.body)) return skip(`the PR description turns ${agent} off`, byComment ? "reply" : "none");
+  if (optedOut(agent, pr.body)) {
+    const notice = byComment ? "reply" : agent === "approvals" && pr.state === "open" ? "opt_out" : "none";
+    return skip(`the PR description turns ${agent} off`, notice);
+  }
   if ((input.monthCost ?? 0) >= input.monthlyCapUsd) {
     // A closed PR is not worth a notice.
     return skip(`the monthly budget of $${input.monthlyCapUsd} is used`, pr.state === "closed" ? "none" : "budget");

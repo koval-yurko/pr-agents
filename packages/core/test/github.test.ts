@@ -201,6 +201,13 @@ test("resolveThread uses the second token, and fails without it", async () => {
   await assert.rejects(fake({}).gh.resolveThread("T1"), /resolve/);
 });
 
+test("checkRun in_progress sends the status and no conclusion", async () => {
+  const { gh, calls } = fake({ "POST /repos/o/r/check-runs": { status: 201, body: {} } });
+  await gh.checkRun("h", { name: "n", title: "t", summary: "s", text: "", conclusion: "in_progress" });
+  assert.equal(calls[0]!.body.status, "in_progress");
+  assert.equal("conclusion" in calls[0]!.body, false);
+});
+
 test("checkRun sends annotations only when there are some, at most 50", async () => {
   const { gh, calls } = fake({ "POST /repos/o/r/check-runs": { status: 201, body: {} } });
   const base = { name: "n", title: "t", summary: "s", text: "", conclusion: "neutral" } as const;

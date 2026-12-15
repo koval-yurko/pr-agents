@@ -1,13 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
 import { createTraceId } from "@langfuse/tracing";
+import { addPush, ZERO_SHA } from "../../../approvals/src/people.ts";
 import { type RunContext, writeArtifact } from "../artifacts.ts";
+import { carryState } from "../approvals.ts";
 import { loadConfig } from "../config.ts";
 import { contextPr, type GitHub, openGitHub } from "../github.ts";
 import { agentTitle, handlers as allHandlers, handlerKey, type Handler } from "../handlers.ts";
 import { classify, decide } from "../route.ts";
 import { applySteward, checkConflicts, type StewardPrepareGitHub } from "../steward-prepare.ts";
 import { decideSteward } from "../steward-route.ts";
+import { encodeState } from "../state.ts";
 import { openStore, runStart, type Store } from "../store.ts";
 import { AGENTS, type AgentName } from "../types.ts";
 
@@ -74,7 +77,10 @@ export async function prepare(input: PrepareInput): Promise<Record<string, strin
   // A push by a person: the event of the PR, or the payload of the conflict dispatch.
   const push: { before: string; after: string } | null = stewardPath
     ? (trigger === "pr_pushed" ? { before: payload.before, after: payload.after } : commitPair(payload.client_payload?.push))
-    : null;
+    // Only `opened` starts a new record; a reused ZERO_SHA would wipe a gap.
+    : agent === "approvals"
+      ? (payload.action === "opened" ? { before: ZERO_SHA, after: pr.headSha } : payload.action === "synchronize" ? commitPair(payload) : null)
+      : null;
   if (stewardPath) {
     const watch = await steward.store.watch(input.repo, pr.number);
     const d = decideSteward({
@@ -100,10 +106,15 @@ export async function prepare(input: PrepareInput): Promise<Record<string, strin
       const text = `${agentTitle(agent)} did not run: ${d.reason}.`;
       const { checkName } = AGENTS[agent];
       if (d.notice === "reply" || (d.notice === "budget" && byComment)) await gh.comment(pr.number, text);
-      else if (d.notice === "budget" && checkName) {
+      else if (d.notice !== "none" && checkName) {
         // The Approvals check is the merge gate, and GitHub accepts "neutral" as passed.
-        const conclusion = agent === "approvals" ? "action_required" : "neutral";
-        await gh.checkRun(pr.headSha, { name: checkName, title: "Skipped for budget", summary: text, text: "", conclusion });
+        const row = agent === "approvals" && d.notice === "opt_out"
+          ? { title: "Turned off by the PR description", summary: "The PR description holds `<!-- pr-agents-disable: approvals -->`. Remove it to turn Approvals on.", conclusion: "action_required" as const }
+          : d.notice === "draft"
+            ? { title: "Draft: not evaluated yet", summary: text, conclusion: "neutral" as const }
+            : { title: "Skipped for budget", summary: text, conclusion: agent === "approvals" ? "action_required" as const : "neutral" as const };
+        const state = agent === "approvals" ? encodeState(carryState(await gh.readState("approvals", pr.number), push && { ...push, by: actor })) : "";
+        await gh.checkRun(pr.headSha, { name: checkName, ...row, text: state });
       }
       return skip(d.reason);
     }
