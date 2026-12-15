@@ -80,7 +80,7 @@ function fake(steps: Step[], dir: string) {
 async function run(problems: Problem[], steps: Step[], o: { base?: (dir: string) => void; feat?: (dir: string) => void; now?: () => number; rules?: StewardPlan["rules"]; resultDir?: string } = {}) {
   const { dir, head } = setup(o.base, o.feat);
   const resultDir = o.resultDir ?? temp();
-  const plan: StewardPlan = { problems, rules: o.rules ?? [], pushesInRow: 0 };
+  const plan: StewardPlan = { problems, rules: o.rules ?? [], pushesInRow: 0, startedAt: "2026-12-15T11:00:00.000Z" };
   const context = sampleContext({
     agent: "steward", trigger: "pr_pushed", command: null, commentText: "", commentId: null, input: plan,
     pr: { ...sampleContext().pr, title: "Add feat", body: "PR BODY", headSha: head, baseRef: "main" },

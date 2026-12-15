@@ -49,6 +49,8 @@ export const stewardPlanSchema = z.strictObject({
   problems: z.array(problemSchema).min(1).max(LIMITS.problems),
   rules: z.array(z.strictObject({ path: z.string(), text: z.string() })),
   pushesInRow: z.int().min(0),
+  /** The time of the plan. The attempts of the run get it, so a push by a person during the run starts the counts after them. */
+  startedAt: z.string(),
 });
 export type StewardPlan = z.infer<typeof stewardPlanSchema>;
 

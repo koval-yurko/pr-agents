@@ -135,7 +135,7 @@ function scenario(headRef = "feat") {
     dirs.push(workDir);
     return {
       workDir, bundle: tip ? bundle : join(work, "missing.bundle"), remote: { url, token: null }, headRef, headSha: head, baseRef: "main",
-      plan: { problems, rules: [], pushesInRow: 0 }, result: { problems: answers },
+      plan: { problems, rules: [], pushesInRow: 0, startedAt: "2026-12-15T11:00:00.000Z" }, result: { problems: answers },
     };
   };
   return { work, url, root, old, base, pr, head, files: { ...files, "a.txt": "2" } as Files, job };

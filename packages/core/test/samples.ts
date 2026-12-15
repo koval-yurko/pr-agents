@@ -72,5 +72,5 @@ export const sampleAttempt = (over: Partial<AttemptRow> = {}): AttemptRow => ({
 });
 
 export const samplePlan = (over: Partial<StewardPlan> = {}): StewardPlan => ({
-  problems: [{ kind: "conflict", key: "conflict", label: "merge conflict", earlier: [] }], rules: [], pushesInRow: 0, ...over,
+  problems: [{ kind: "conflict", key: "conflict", label: "merge conflict", earlier: [] }], rules: [], pushesInRow: 0, startedAt: "2026-12-15T11:00:00.000Z", ...over,
 });

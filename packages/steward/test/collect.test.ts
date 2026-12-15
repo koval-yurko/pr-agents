@@ -95,7 +95,10 @@ const quiet = (t: TestContext) => t.mock.method(console, "warn", () => {}).mock;
 
 test("a conflict is the only problem, also with failing checks", async () => {
   const s = setup({ mergeable: false, checks: [raw(run("test"))] });
-  assert.deepEqual(keys(await s.plan()), ["conflict"]);
+  const out = await s.plan();
+  assert.deepEqual(keys(out), ["conflict"]);
+  // The attempts of the run get this time.
+  assert.equal(out!.plan.startedAt, NOW.toISOString());
   assert.equal(now(s), "working on the merge conflict");
 });
 

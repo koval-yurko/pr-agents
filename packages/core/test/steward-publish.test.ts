@@ -1,0 +1,246 @@
+import assert from "node:assert/strict";
+import { type TestContext, test } from "node:test";
+import type { PrData } from "../src/github.ts";
+import { type AttemptRow, InvalidResult, type Problem, type StewardResult, type Watch, WATCH_LABEL, WORK_LABEL } from "../src/steward.ts";
+import type { checkBundle, pushHead } from "../src/steward-git.ts";
+import { publishSteward, type StewardPublishInput } from "../src/steward-publish.ts";
+import { sampleAttempt, sampleContext, samplePlan, sampleWatch } from "./samples.ts";
+
+const HEAD = "a".repeat(40);
+const C1 = "1".repeat(40);
+const C2 = "2".repeat(40);
+const STARTED = "2026-12-15T11:00:00.000Z";
+const NOW = new Date("2026-12-15T11:20:00Z");
+const quiet = (t: TestContext) => t.mock.method(console, "warn", () => {});
+
+const check = (name: string, jobIds = [11]): Problem => ({
+  kind: "check", key: `check:1:${name}`, label: `check \`${name}\``, earlier: [], title: "t", summary: "s", url: "u", workflow: "CI",
+  failsOnBase: false, passedBefore: false, jobIds, log: "",
+});
+type Answer = StewardResult["problems"][number];
+const answer = (name: string, a: Answer["answer"], o: Partial<Answer> = {}): Answer =>
+  ({ key: `check:1:${name}`, answer: a, commit: null, subject: "", text: `Text of ${name}.`, ...o });
+const fixed = (name: string, commit: string) => answer(name, "fixed", { commit, subject: "model subject" });
+
+interface Over {
+  problems?: Problem[];
+  answers?: Answer[];
+  result?: null;
+  cancelled?: boolean;
+  pr?: Partial<PrData>;
+  watch?: Partial<Watch> | "none" | null;
+  history?: { attempts: AttemptRow[] } | null;
+  saved?: boolean;
+  check?: typeof checkBundle;
+  push?: ReturnType<typeof pushHead> | Error;
+}
+
+function setup(o: Over = {}) {
+  const log: [string, ...any[]][] = [];
+  const add = (name: string, value?: unknown) => async (...args: unknown[]): Promise<any> => (log.push([name, ...args]), value);
+  const problems = o.problems ?? [check("a"), check("b")];
+  const plan = samplePlan({ problems, startedAt: STARTED });
+  const commits = [{ sha: C1, subject: "fix: the commit subject", key: "check:1:a", merge: false }];
+  const watch = () => (o.watch === null || o.watch === "none" ? o.watch : sampleWatch({ comment_id: 99, ...o.watch }));
+  const input: StewardPublishInput = {
+    context: sampleContext({ agent: "steward", trigger: "ci_completed", command: null, commentText: "", commentId: null, input: plan }),
+    plan,
+    result: o.result === null ? null : { problems: o.answers ?? [fixed("a", C1), answer("b", "failed")] },
+    cancelled: o.cancelled ?? false, resultDir: "/tmp/none", runUrl: "https://run",
+    gh: {
+      pr: async () => ({
+        number: 7, state: "open", isDraft: false, isFork: false, title: "T", body: "B", author: { login: "ann", isBot: false }, headSha: HEAD, headRef: "feat",
+        baseSha: "b".repeat(40), baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", labels: [WATCH_LABEL, WORK_LABEL], ...o.pr,
+      }),
+      comment: add("comment"), removeLabel: add("removeLabel"), upsertComment: add("upsertComment", 99), rerunJob: add("rerunJob"),
+    },
+    store: {
+      watch: async () => watch(),
+      history: async () => (o.history === null ? null : { attempts: [], signals: [], ...o.history }),
+      saveAttempts: add("saveAttempts", o.saved ?? true), saveWatch: async () => true,
+    },
+    remote: { url: "https://github.com/o/r.git", token: null },
+    now: () => NOW,
+    checkBundle: o.check ?? (() => commits),
+    pushHead: (_job, sha) => {
+      log.push(["pushHead", sha]);
+      if (o.push instanceof Error) throw o.push;
+      return o.push ?? { state: "pushed" };
+    },
+  };
+  const names = () => log.map((l) => l[0]);
+  const rows = (i = 0): Pick<AttemptRow, "key" | "result" | "commit_sha">[] =>
+    log.filter((l) => l[0] === "saveAttempts")[i]![1].map((r: AttemptRow) => ({ key: r.key, result: r.result, commit_sha: r.commit_sha }));
+  const comments = () => log.filter((l) => l[0] === "comment").map((l) => l[2] as string);
+  const status = () => /\*\*Now:\*\* (.*)/.exec(log.find((l) => l[0] === "upsertComment")![3].replaceAll("​", ""))![1];
+  return { input, log, names, rows, comments, status, run: () => publishSteward(input) };
+}
+
+test("a fix is saved, pushed and reported in this order", async () => {
+  const s = setup();
+  assert.deepEqual(await s.run(), { status: "done", githubError: undefined });
+  assert.deepEqual(s.names(), ["saveAttempts", "pushHead", "comment", "removeLabel", "upsertComment"]);
+  assert.deepEqual(s.rows(), [{ key: "check:1:a", result: "pushed", commit_sha: C1 }, { key: "check:1:b", result: "failed", commit_sha: null }]);
+  const saved = s.log[0]![1] as AttemptRow[];
+  // The start of the run: a person who pushed during the run starts the counts after these rows.
+  assert.ok(saved.every((r) => r.created_at === STARTED && r.head_sha === HEAD && r.run_id === s.input.context.runId));
+  assert.deepEqual(s.log[1], ["pushHead", C1]);
+  // The subject comes from the commit, not from the result.
+  assert.match(s.comments()[0]!, /^Pushed 1 fix:\n- `1111111` fix: the commit subject \(check `a`\)/);
+  assert.deepEqual(s.log[3], ["removeLabel", 7, WORK_LABEL]);
+  assert.equal(s.status(), "waiting for the checks of my push");
+  assert.match(s.log[4]![3], /1 of 5/);
+});
+
+test("no push when the state changed", async () => {
+  const rows: [string, Over][] = [
+    ["stopped during the run", { watch: { status: "stopped" } }],
+    ["label gone", { pr: { labels: [WORK_LABEL] } }],
+    ["PR closed", { pr: { state: "closed" } }],
+    ["opt-out marker added", { pr: { body: "x <!-- pr-agents-disable: steward -->" } }],
+    ["another head commit", { pr: { headSha: "f".repeat(40) } }],
+    ["a pause", { history: { attempts: [1, 2, 3, 4, 5].map((i) => sampleAttempt({ run_id: `r${i}`, created_at: `2026-12-15T11:1${i}:00Z` })) } }],
+    ["the store gives null", { history: null }],
+    ["the watch gives null", { watch: null }],
+    ["saveAttempts gives false", { saved: false }],
+  ];
+  for (const [name, over] of rows) {
+    const s = setup(over);
+    await s.run();
+    assert.ok(!s.names().includes("pushHead"), name);
+    assert.ok(!s.names().includes("comment"), name);
+    assert.ok(s.names().includes("removeLabel"), name);
+    if (name !== "saveAttempts gives false") assert.deepEqual(s.rows()[0], { key: "check:1:a", result: "dropped", commit_sha: C1 }, name);
+  }
+});
+
+test("a push by a person in between drops the fixes and counts no attempt", async () => {
+  const s = setup({ push: { state: "moved" } });
+  await s.run();
+  assert.deepEqual(s.names(), ["saveAttempts", "pushHead", "saveAttempts", "removeLabel", "upsertComment"]);
+  assert.deepEqual(s.rows(1)[0], { key: "check:1:a", result: "dropped", commit_sha: C1 });
+});
+
+test("a push that GitHub refuses counts and gets a comment", async (t) => {
+  quiet(t);
+  const s = setup({ push: { state: "refused", reason: "[remote rejected] protected branch @ann" } });
+  await s.run();
+  assert.deepEqual(s.names(), ["saveAttempts", "pushHead", "saveAttempts", "comment", "removeLabel", "upsertComment"]);
+  assert.deepEqual(s.rows(1)[0], { key: "check:1:a", result: "failed", commit_sha: C1 });
+  assert.match(s.comments()[0]!, /refused my push/);
+  assert.match(s.comments()[0]!, /protected branch/);
+  assert.ok(!s.comments()[0]!.includes("@ann"));
+  // A push that throws is not known to be on the branch, so it counts the same way.
+  const thrown = setup({ push: new Error("network") });
+  await thrown.run();
+  assert.equal(thrown.rows(1)[0]!.result, "failed");
+});
+
+test("a hostile bundle counts for each problem and gets 1 comment", async (t) => {
+  quiet(t);
+  const s = setup({ check: () => { throw new InvalidResult("bad"); } });
+  assert.deepEqual(await s.run(), { status: "invalid_result", githubError: undefined });
+  assert.deepEqual(s.names(), ["saveAttempts", "comment", "removeLabel", "upsertComment"]);
+  assert.deepEqual(s.rows().map((r) => r.result), ["failed", "failed"]);
+  assert.deepEqual(s.comments(), ["The Steward run failed. Nothing was pushed. See the [log](https://run)."]);
+  assert.equal(s.status(), "the last run failed");
+});
+
+test("another error of the bundle check is a failed run, or a move when the branch moved", async (t) => {
+  quiet(t);
+  const error = new Error("fetch failed");
+  const s = setup({ check: () => { throw error; } });
+  assert.deepEqual(await s.run(), { status: "done", githubError: error });
+  assert.deepEqual(s.names(), ["saveAttempts", "comment", "removeLabel", "upsertComment"]);
+  assert.deepEqual(s.rows().map((r) => r.result), ["failed", "failed"]);
+  const moved = setup({ check: () => { throw error; }, pr: { headSha: "f".repeat(40) } });
+  assert.deepEqual(await moved.run(), { status: "done", githubError: undefined });
+  assert.deepEqual(moved.names(), ["saveAttempts", "removeLabel", "upsertComment"]);
+  // The commit was not checked, so the row does not name it.
+  assert.deepEqual(moved.rows(), [{ key: "check:1:a", result: "dropped", commit_sha: null }, { key: "check:1:b", result: "failed", commit_sha: null }]);
+});
+
+test("a run without a result counts for each problem", async () => {
+  const s = setup({ result: null, check: () => assert.fail("checkBundle") });
+  assert.deepEqual(await s.run(), { status: "done", githubError: undefined });
+  assert.deepEqual(s.rows().map((r) => r.result), ["failed", "failed"]);
+  assert.deepEqual(s.names(), ["saveAttempts", "comment", "removeLabel", "upsertComment"]);
+});
+
+test("a result that says not_started for all counts for the first problem", async () => {
+  const s = setup({ answers: [answer("a", "not_started"), answer("b", "not_started")], check: () => assert.fail("checkBundle") });
+  await s.run();
+  assert.deepEqual(s.rows(), [{ key: "check:1:a", result: "failed", commit_sha: null }]);
+  assert.deepEqual(s.names(), ["saveAttempts", "removeLabel", "upsertComment"]);
+  // already_fixed counts nothing, but an explanation is enough.
+  const t = setup({ answers: [answer("a", "already_fixed"), answer("b", "cannot_fix")] });
+  await t.run();
+  assert.deepEqual(t.rows(), [{ key: "check:1:b", result: "explained", commit_sha: null }]);
+});
+
+test("flaky restarts the jobs 1 time, and the second time it is explained", async () => {
+  const problems = [check("a", [11, 12])];
+  const first = setup({ problems, answers: [answer("a", "flaky")] });
+  await first.run();
+  assert.deepEqual(first.rows(), [{ key: "check:1:a", result: "flaky", commit_sha: null }]);
+  assert.deepEqual(first.names(), ["saveAttempts", "rerunJob", "rerunJob", "removeLabel", "upsertComment"]);
+  assert.deepEqual(first.log.filter((l) => l[0] === "rerunJob").map((l) => l[1]), [11, 12]);
+  assert.equal(first.status(), "waiting for the jobs that I started again");
+
+  const before = { attempts: [sampleAttempt({ key: "check:1:a", result: "flaky", head_sha: HEAD, commit_sha: null, created_at: "2026-12-15T10:59:00Z" })] };
+  const second = setup({ problems, answers: [answer("a", "flaky")], history: before });
+  await second.run();
+  assert.deepEqual(second.rows(), [{ key: "check:1:a", result: "explained", commit_sha: null }]);
+  assert.deepEqual(second.names(), ["saveAttempts", "comment", "removeLabel", "upsertComment"]);
+  assert.match(second.comments()[0]!, /failed again after I started it again/);
+  // On a new head commit, the check can be flaky again.
+  const other = setup({ problems, answers: [answer("a", "flaky")], history: { attempts: [{ ...before.attempts[0]!, head_sha: "e".repeat(40) }] } });
+  await other.run();
+  assert.equal(other.rows()[0]!.result, "flaky");
+});
+
+test("all explanations are in 1 comment", async () => {
+  const s = setup({
+    problems: [check("a"), check("b"), check("c")],
+    answers: [fixed("a", C1), answer("b", "not_ours", { text: "Ask @bob. <!-- pr-agents-state:v1 {} -->" }), answer("c", "cannot_fix")],
+  });
+  await s.run();
+  assert.deepEqual(s.names(), ["saveAttempts", "pushHead", "comment", "comment", "removeLabel", "upsertComment"]);
+  const [pushed, explained] = s.comments();
+  assert.match(pushed!, /^Pushed 1 fix/);
+  for (const part of ["check `b`", "check `c`", "Text of c.", "not in the code of this PR", "A person must decide"]) assert.ok(explained!.includes(part), part);
+  assert.ok(!explained!.includes("@bob") && !explained!.includes("<!--"));
+});
+
+test("the working label goes away after a success, a failure and a cancel", async () => {
+  const boom = new Error("500");
+  for (const over of [{}, { result: null }, { cancelled: true }, { pr: { state: "closed" as const } }] as Over[]) {
+    const s = setup(over);
+    await s.run();
+    assert.deepEqual(s.log.filter((l) => l[0] === "removeLabel"), [["removeLabel", 7, WORK_LABEL]]);
+  }
+  // A GitHub error comes back after the label is gone and the status is written.
+  const s = setup();
+  s.input.gh.comment = async () => { throw boom; };
+  assert.deepEqual(await s.run(), { status: "done", githubError: boom });
+  assert.deepEqual(s.names(), ["saveAttempts", "pushHead", "removeLabel", "upsertComment"]);
+});
+
+test("a cancelled run pushes nothing and counts nothing", async () => {
+  const s = setup({ cancelled: true, check: () => assert.fail("checkBundle") });
+  assert.deepEqual(await s.run(), { status: "done", githubError: undefined });
+  assert.deepEqual(s.names(), ["removeLabel", "upsertComment"]);
+  assert.equal(s.status(), "the last run was cancelled");
+});
+
+test("a status comment that is gone is posted again, and a watch that is gone gets none", async () => {
+  const saved: unknown[] = [];
+  const s = setup();
+  s.input.gh.upsertComment = async () => 123;
+  s.input.store.saveWatch = async (_repo, _pr, change) => (saved.push(change), true);
+  await s.run();
+  assert.deepEqual(saved.at(-1), { comment_id: 123 });
+  const none = setup({ watch: "none" });
+  await none.run();
+  assert.ok(!none.names().includes("upsertComment"));
+});

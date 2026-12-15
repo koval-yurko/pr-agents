@@ -14,7 +14,8 @@ import { publish, type PublishInput } from "../src/jobs/publish.ts";
 import type { withOpenCode } from "../src/opencode.ts";
 import type { CloseScores } from "../src/scores.ts";
 import type { FeedbackRow, FindingRow, OutcomeRow, Store } from "../src/store.ts";
-import { reviewContext, sampleContext, sampleFinding, sampleKnown, sampleResult, sampleReview } from "./samples.ts";
+import { WATCH_LABEL, WORK_LABEL } from "../src/steward.ts";
+import { reviewContext, sampleContext, sampleFinding, sampleKnown, samplePlan, sampleResult, sampleReview } from "./samples.ts";
 
 const dir = () => mkdtempSync(join(tmpdir(), "job-"));
 
@@ -215,6 +216,7 @@ test("the first step of the agent job writes a valid failed result with no cost"
 const fakeGh = (add: ReturnType<typeof recorder>["add"]): PublishInput["gh"] => ({
   appSlug: "app", reviewThreads: async () => [], comment: add("comment"), checkRun: add("checkRun"), createReview: add("createReview"),
   createReviewComment: add("createReviewComment"), replyToComment: add("replyToComment"), editReviewComment: add("editReviewComment"), resolveThread: add("resolveThread"),
+  pr: async () => prData({ headSha: "a".repeat(40), labels: [WATCH_LABEL] }), removeLabel: add("removeLabel"), upsertComment: async () => 1, rerunJob: add("rerunJob"),
 });
 
 /** A store that records its rows. A name in `down` is a call that Supabase does not answer. */
@@ -245,6 +247,7 @@ function publishJob(result: AgentResult | string | null, over: Partial<PublishIn
     expected: { agent: "reviewer", runId: context.runId, pr: 7, headSha: context.pr.headSha },
     gh: fakeGh(r.add),
     store: fakeStore(r, down),
+    remote: { url: "https://github.com/o/r.git", token: null },
     sendTrace: r.add("sendTrace") as PublishInput["sendTrace"],
     sendScores: r.add("sendScores") as PublishInput["sendScores"],
     ...over,
@@ -402,6 +405,47 @@ test("a GitHub error in a review still gives a check without a state, then fails
   assert.match((r0.log[0]![2] as any).title, /^Review did not finish/);
   assert.ok(!JSON.stringify(r0.log).includes("pr-agents-state"));
   assert.equal((r.log.at(-1)![2] as any).status, "failed");
+});
+
+// --- the Steward ---
+
+const stewardRun = (input?: unknown) => sampleContext({ agent: "steward", trigger: "ci_completed", command: null, commentText: "", commentId: null, input });
+const stewardJob = (result: AgentResult | null, over: Partial<PublishInput> = {}, context = stewardRun(samplePlan())) =>
+  publishJob(result, { expected: { agent: "steward", runId: context.runId, pr: 7, headSha: context.pr.headSha }, ...over }, context);
+const notStarted = { problems: [{ key: "conflict", answer: "not_started" as const, commit: null, subject: "", text: "" }] };
+
+test("a failed collect of the Steward posts nothing, but removes the working label and ends the run", async () => {
+  const { r, done } = stewardJob(null, { collectJob: "failure", agentJob: "skipped" }, stewardRun());
+  await done;
+  assert.deepEqual(r.names(), ["removeLabel", "sendTrace", "finishRun"]);
+  assert.deepEqual(r.log[0], ["removeLabel", 7, WORK_LABEL]);
+  assert.equal((r.log.at(-1)![2] as any).status, "failed");
+});
+
+test("a Steward run that was cancelled before its job started removes the working label", async () => {
+  const { r, done } = stewardJob(null, { agentJob: "cancelled" });
+  await done;
+  assert.deepEqual(r.names(), ["removeLabel", "finishRun"]);
+  assert.deepEqual(r.log.at(-1)![2], { status: "cancelled", cost_usd: 0, cost_estimated: true });
+});
+
+test("the Steward result is published, also at the cap", async () => {
+  const { r, done } = stewardJob(sampleResult({ status: "cap_reached", actions: [], steward: notStarted }));
+  await done;
+  assert.deepEqual(r.names(), ["removeLabel", "sendTrace", "finishRun"]);
+  assert.equal((r.log.at(-1)![2] as any).status, "cap_reached");
+});
+
+test("a Steward part from another agent, or actions in a Steward run, are invalid", async () => {
+  const other = publishJob(sampleResult({ steward: notStarted }));
+  await other.done;
+  assert.equal((other.r.log.at(-1)![2] as any).status, "invalid_result");
+  const { r, done } = stewardJob(sampleResult({ steward: notStarted }));
+  await done;
+  // The failure comment of the Steward, not the one of the other agents.
+  assert.deepEqual(r.names(), ["comment", "removeLabel", "sendTrace", "finishRun"]);
+  assert.match(String(r.log[0]![2]), /^The Steward run failed\. Nothing was pushed\./);
+  assert.equal((r.log.at(-1)![2] as any).status, "invalid_result");
 });
 
 // --- outcomes, feedback and scores ---

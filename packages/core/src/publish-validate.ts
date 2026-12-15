@@ -70,8 +70,13 @@ const REVIEW_KINDS: Record<string, ReviewResult["kind"][]> = {
   "command:feedback": ["feedback"],
 };
 
-/** A run that reviews has a review and nothing else. Each other run has none. */
+/** A run that reviews has a review and nothing else. Each other run has none. The same for a Steward run with a plan and its Steward part. */
 export function checkReviewResult(context: RunContext, result: AgentResult): void {
+  if (result.steward && context.agent !== "steward") throw new InvalidResult(`${context.agent} must not have a Steward part`);
+  if (context.agent === "steward" && context.input !== undefined) {
+    if (!result.steward) throw new InvalidResult("the Steward part is missing");
+    if (result.actions.length || result.state !== undefined) throw new InvalidResult("a Steward run must not have actions or a state");
+  }
   if (!REVIEW_KINDS[handlerKey(context)]) {
     if (result.review) throw new InvalidResult("this run must not have a review");
     return;

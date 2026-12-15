@@ -171,7 +171,7 @@ export async function planSteward(
   const { rules, rulesLeftOut } = await readRules(gh, number, ["CLAUDE.md", "AGENTS.md"]);
   if (rulesLeftOut.length) console.log(`These rules are too large: ${rulesLeftOut.join(", ")}`);
 
-  const input: StewardPlan = { problems: chosen, rules, pushesInRow: g.pushesInRow };
+  const input: StewardPlan = { problems: chosen, rules, pushesInRow: g.pushesInRow, startedAt: now().toISOString() };
   if (!(await stillOn(headSha))) return null;
   const current = contextPr(pr);
   if (!(await store.startRun(runStart({ ...context, pr: current }, "steward")))) {
