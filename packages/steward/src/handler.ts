@@ -36,11 +36,12 @@ type Row = StewardResult["problems"][number];
 function cleanSubject(subject: string): string {
   let line = subject.replace(/\s+/g, " ");
   // A removed token can join the parts around it into a new token.
+  // The spaces are joined in the loop too: "[skip [skip ci] ci]" leaves "[skip  ci]".
   for (let before = ""; before !== line;) {
     before = line;
-    line = line.replace(SKIP_CI, "");
+    line = line.replace(SKIP_CI, "").replace(/ {2,}/g, " ");
   }
-  return cut(line.replace(/ {2,}/g, " ").trim(), MAX_SUBJECT).trim();
+  return cut(line.trim(), MAX_SUBJECT).trim();
 }
 
 const hasMarker = (path: string): boolean => {

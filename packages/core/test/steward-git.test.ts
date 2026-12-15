@@ -120,14 +120,16 @@ function scenario(headRef = "feat") {
   const url = join(remote, "remote.git");
   const files: Files = { [CI]: "a", "a.txt": "1" };
   const root = make(work, files, [], "feat: root", {});
-  const base = make(work, { ...files, [CI]: "b", "b.txt": "base" }, [root], "feat: base", {});
-  const head = make(work, { ...files, "a.txt": "2" }, [root], "feat: head", {});
+  const old = make(work, { ...files, [CI]: "old", "b.txt": "old" }, [root], "feat: old base", {});
+  const base = make(work, { ...files, [CI]: "b", "b.txt": "base" }, [old], "feat: base", {});
+  const pr = make(work, { ...files, "a.txt": "2" }, [root], "feat: pr", {});
+  const head = make(work, { ...files, "a.txt": "2" }, [pr], "feat: head", {});
   git(work, ["push", "-q", url, `${base}:refs/heads/main`, `${head}:refs/heads/${headRef}`]);
   const bundle = join(work, "commits.bundle");
-  const job = (tip: string | null, problems: Problem[], answers: StewardResult["problems"], refs: string[] = []): PushJob => {
+  const job = (tip: string | null, problems: Problem[], answers: StewardResult["problems"], refs = ["refs/heads/steward"]): PushJob => {
     if (tip) {
-      git(work, ["update-ref", "refs/heads/steward", tip]);
-      git(work, ["bundle", "create", "-q", bundle, "refs/heads/steward", ...refs, `^${head}`, `^${base}`]);
+      for (const ref of refs) git(work, ["update-ref", ref, tip]);
+      git(work, ["bundle", "create", "-q", bundle, ...refs, `^${head}`, `^${base}`]);
     }
     const workDir = mkdtempSync(join(tmpdir(), "steward-push-"));
     dirs.push(workDir);
@@ -136,7 +138,7 @@ function scenario(headRef = "feat") {
       plan: { problems, rules: [], pushesInRow: 0 }, result: { problems: answers },
     };
   };
-  return { work, url, root, base, head, files: { ...files, "a.txt": "2" } as Files, job };
+  return { work, url, root, old, base, pr, head, files: { ...files, "a.txt": "2" } as Files, job };
 }
 const remoteHead = (url: string, ref: string) => git(url, ["rev-parse", `refs/heads/${ref}`]);
 
@@ -156,10 +158,9 @@ test("a good bundle with 2 fixes is accepted and pushed", () => {
 test("a solved conflict is accepted", () => {
   const s = scenario();
   const merge = make(s.work, { ...s.files, [CI]: "b", "b.txt": "base" }, [s.head, s.base], "chore: merge main into the PR branch");
-  const fix = make(s.work, { ...s.files, [CI]: "b", "b.txt": "fixed" }, [merge], "fix: after");
-  const job = s.job(fix, [CONFLICT, check("a")], [fixed("conflict", merge), fixed("a", fix)]);
-  assert.deepEqual(checkBundle(job).map((c) => [c.sha, c.key, c.merge]), [[merge, "conflict", true], [fix, "a", false]]);
-  assert.deepEqual(pushHead(job, fix), { state: "pushed" });
+  const job = s.job(merge, [CONFLICT], [fixed("conflict", merge)]);
+  assert.deepEqual(checkBundle(job).map((c) => [c.sha, c.key, c.merge]), [[merge, "conflict", true]]);
+  assert.deepEqual(pushHead(job, merge), { state: "pushed" });
 });
 
 test("a hostile bundle is refused", async (t) => {
@@ -167,6 +168,17 @@ test("a hostile bundle is refused", async (t) => {
   const one = (s: ReturnType<typeof scenario>, files: Files, message = "fix: x", env = BOT) => {
     const c = make(s.work, files, [s.head], message, env);
     return s.job(c, [check("a")], [fixed("a", c)]);
+  };
+  const P = `${AUTHOR.name} <${AUTHOR.email}> 1 +0000`;
+  /** A commit written by hand, with these header lines after the parent. */
+  const raw = (s: ReturnType<typeof scenario>, headers: string) => {
+    const tree = git(s.work, ["rev-parse", `${make(s.work, { ...s.files, "a.txt": "3" }, [s.head])}^{tree}`]);
+    const c = git(s.work, ["hash-object", "-t", "commit", "-w", "--literally", "--stdin"], `tree ${tree}\nparent ${s.head}\n${headers}\nfix: x\n`);
+    return s.job(c, [check("a")], [fixed("a", c)]);
+  };
+  const merge = (s: ReturnType<typeof scenario>, second: string, files: Files = s.files) => {
+    const m = make(s.work, files, [s.head, second]);
+    return s.job(m, [CONFLICT], [fixed("conflict", m)]);
   };
   const rows: Row[] = [
     ["starts at another commit", /head commit/, (s) => {
@@ -186,13 +198,34 @@ test("a hostile bundle is refused", async (t) => {
     ["2 refs", /1 ref/, (s) => {
       const c = make(s.work, { ...s.files, "a.txt": "3" }, [s.head]);
       git(s.work, ["update-ref", "refs/heads/other", c]);
+      return s.job(c, [check("a")], [fixed("a", c)], ["refs/heads/steward", "refs/heads/other"]);
+    }],
+    ["1 ref with another name", /1 ref/, (s) => {
+      const c = make(s.work, { ...s.files, "a.txt": "3" }, [s.head]);
       return s.job(c, [check("a")], [fixed("a", c)], ["refs/heads/other"]);
     }],
+    ["2 committer lines", /header|cannot read/, (s) => raw(s, `author ${P}\ncommitter Eve <eve@example.com> 1 +0000\ncommitter ${P}\n`)],
+    ["2 author lines", /header|cannot read/, (s) => raw(s, `author ${P}\nauthor Eve <eve@example.com> 1 +0000\ncommitter ${P}\n`)],
+    ["a gpgsig header", /header|cannot read/, (s) => raw(s, `author ${P}\ncommitter ${P}\ngpgsig -----BEGIN PGP SIGNATURE-----\n abc\n -----END PGP SIGNATURE-----\n`)],
+    ["an encoding header", /header|cannot read/, (s) => raw(s, `author ${P}\ncommitter ${P}\nencoding ISO-8859-1\n`)],
+    ["a header line without a space", /header|cannot read/, (s) => raw(s, `author ${P}\ncommitter ${P}\nnospace\n`)],
     ["another author", /author/, (s) => one(s, { ...s.files, "a.txt": "3" }, "fix: x", { ...BOT, GIT_AUTHOR_NAME: "Eve" })],
     ["another committer", /committer/, (s) => one(s, { ...s.files, "a.txt": "3" }, "fix: x", { ...BOT, GIT_COMMITTER_EMAIL: "eve@example.com" })],
     ["a merge in a run without a conflict", /merge/, (s) => {
       const m = make(s.work, { ...s.files, [CI]: "b", "b.txt": "base" }, [s.head, s.base]);
       return s.job(m, [check("a")], [fixed("a", m)]);
+    }],
+    ["a merge whose second parent is an old base commit with another workflow file", /workflow/,
+      (s) => merge(s, s.old, { ...s.files, [CI]: "old", "b.txt": "old" })],
+    ["a merge whose second parent is already in the head", /second parent/, (s) => merge(s, s.root)],
+    ["a merge whose second parent is a commit of the PR", /second parent/, (s) => merge(s, s.pr)],
+    ["a merge that a check problem names", /another problem/, (s) => {
+      const m = make(s.work, { ...s.files, [CI]: "b", "b.txt": "base" }, [s.head, s.base]);
+      return s.job(m, [CONFLICT, check("a")], [fixed("a", m), { ...fixed("conflict", null), answer: "failed" }]);
+    }],
+    ["2 answers for 1 problem", /2 answers/, (s) => {
+      const c = make(s.work, { ...s.files, "a.txt": "3" }, [s.head]);
+      return s.job(c, [check("a")], [fixed("a", c), { ...fixed("a", null), answer: "failed" }]);
     }],
     ["a merge whose second parent is not in the base", /merge/, (s) => {
       const other = make(s.work, { ...s.files, "c.txt": "x" }, [s.root]);
@@ -204,6 +237,7 @@ test("a hostile bundle is refused", async (t) => {
       return s.job(m, [CONFLICT], [fixed("conflict", m)]);
     }],
     ["a changed workflow file", /workflow/, (s) => one(s, { ...s.files, [CI]: "evil" })],
+    ["a mode change of a workflow file", /workflow/, (s) => one(s, { ...s.files, [CI]: { mode: "100755", text: "a" } })],
     ["a workflow file changed in commit 1 and restored in commit 2", /workflow/, (s) => {
       const c1 = make(s.work, { ...s.files, [CI]: "evil" }, [s.head]);
       const c2 = make(s.work, s.files, [c1]);
@@ -258,6 +292,15 @@ test("a branch name that Git does not allow or that starts with a dash is refuse
   }
 });
 
+test("a push of something that is not a SHA is refused", () => {
+  const s = scenario();
+  const c = make(s.work, { ...s.files, "a.txt": "3" }, [s.head]);
+  const job = s.job(c, [check("a")], [fixed("a", c)]);
+  checkBundle(job);
+  for (const sha of ["HEAD", "--all", c.toUpperCase(), c.slice(0, 7)]) assert.throws(() => pushHead(job, sha), InvalidResult, sha);
+  assert.equal(remoteHead(s.url, "feat"), s.head);
+});
+
 test("a push by a person in between gives moved, and their commit stays", () => {
   const s = scenario();
   const c = make(s.work, { ...s.files, "a.txt": "3" }, [s.head]);
@@ -285,9 +328,14 @@ test("a hook of the remote that refuses gives refused, and the reason has no tok
   const s = scenario();
   const c = make(s.work, { ...s.files, "a.txt": "3" }, [s.head]);
   const job = { ...s.job(c, [check("a")], [fixed("a", c)]), remote: { url: s.url, token: "tok-SECRET" } };
-  checkBundle(job);
+  const calls: { args: string[]; env: Record<string, string> }[] = [];
+  const spy: typeof safeGit = (dir, args, env = {}, io = {}) => {
+    calls.push({ args, env });
+    return safeGit(dir, args, env, io);
+  };
+  checkBundle(job, spy);
   writeFileSync(join(s.url, "hooks/pre-receive"), "#!/bin/sh\necho 'GH006: Protected branch update failed' >&2\nexit 1\n", { mode: 0o755 });
-  const pushed = pushHead(job, c);
+  const pushed = pushHead(job, c, spy);
   assert.equal(pushed.state, "refused");
   const reason = (pushed as { reason: string }).reason;
   assert.match(reason, /GH006/);
@@ -295,6 +343,14 @@ test("a hook of the remote that refuses gives refused, and the reason has no tok
   const secret = Buffer.from("x-access-token:tok-SECRET").toString("base64");
   const failed = (() => { try { checkBundle({ ...job, remote: { url: join(s.url, "nowhere"), token: "tok-SECRET" } }); return ""; } catch (e) { return String((e as Error).message) + String((e as { stderr?: string }).stderr); } })();
   assert.notEqual(failed, "");
+  for (const { args } of calls) assert.ok(!args.some((a) => a.includes("tok-SECRET") || a.includes(secret)), args.join(" "));
+  const remoteCalls = calls.filter(({ args }) => args.includes(s.url));
+  assert.deepEqual(remoteCalls.map(({ args }) => args.find((a) => !a.startsWith("-"))), ["fetch", "ls-remote", "push"]);
+  for (const { env } of remoteCalls) {
+    assert.deepEqual(env, {
+      GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader", GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${secret}`,
+    });
+  }
   for (const text of [reason, failed]) {
     assert.doesNotMatch(text, /tok-SECRET/);
     assert.ok(!text.includes(secret));

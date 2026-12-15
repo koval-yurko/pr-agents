@@ -200,7 +200,7 @@ test("a conflict gets 1 session with its files, then a merge commit", async () =
 });
 
 test("a subject cannot skip CI or have 2 lines", async () => {
-  const long = `fix: a [skip ci] b\n[CI SKIP] [no ci] [skip actions] [actions skip] skip-checks: true [sk[skip ci]ip ci] ${"x".repeat(200)}`;
+  const long = `fix: a [skip ci] b\n[CI SKIP] [no ci] [skip actions] [actions skip] skip-checks: true [sk[skip ci]ip ci] [skip [skip ci] ci] [skip [skip ci]ci] ${"x".repeat(200)}`;
   const { dir, result } = await run([check("a"), check("b"), check("c")], [
     (d) => { write(d, "a.ts", "fixed\n"); return answer("fixed", long); },
     (d) => { write(d, "b.ts", "b\n"); return answer("fixed", "  \n"); },

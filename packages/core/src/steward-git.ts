@@ -62,30 +62,31 @@ const auth = ({ token }: Remote): Record<string, string> => token ? {
 } : {};
 
 /** The name comes from the PR. A leading dash would be read as an option. */
-function checkBranch(dir: string, name: string): void {
+function checkBranch(run: typeof git, dir: string, name: string): void {
   let valid = false;
-  try { valid = !name.startsWith("-") && git(dir, ["check-ref-format", "--branch", name]).trim() === name; } catch { /* not valid */ }
+  try { valid = !name.startsWith("-") && run(dir, ["check-ref-format", "--branch", name]).trim() === name; } catch { /* not valid */ }
   if (!valid) throw new InvalidResult(`the branch name ${JSON.stringify(name)} is not allowed`);
 }
 
 /** Exit code 1 of a Git question is "no". */
-function yes(dir: string, args: string[]): boolean {
-  try { git(dir, args); return true; } catch (e) { if ((e as { status?: number }).status === 1) return false; throw e; }
+function yes(run: typeof git, dir: string, args: string[]): boolean {
+  try { run(dir, args); return true; } catch (e) { if ((e as { status?: number }).status === 1) return false; throw e; }
 }
 
-/** Reads the bundle into a new bare repo. Throws InvalidResult when a rule of "Checks before the push" is broken. Returns the new commits, oldest first. */
-export function checkBundle(job: PushJob): { sha: string; subject: string; key: string; merge: boolean }[] {
+/** Reads the bundle into a new bare repo. Throws InvalidResult when a rule of "Checks before the push" is broken. Returns the new commits, oldest first. `run` lets a test see each Git call. */
+export function checkBundle(job: PushJob, run: typeof git = git): { sha: string; subject: string; key: string; merge: boolean }[] {
   const { plan, result, headSha } = job;
   const keys = new Set(plan.problems.map((p) => p.key));
   if (result.problems.some((a) => !keys.has(a.key))) throw new InvalidResult("the result has a problem that is not in the plan");
+  if (new Set(result.problems.map((a) => a.key)).size !== result.problems.length) throw new InvalidResult("the result has 2 answers for 1 problem");
   const named = result.problems.filter((a) => a.answer === "fixed");
 
   const dir = join(job.workDir, REPO);
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
-  git(dir, ["init", "-q", "--bare", "--template="]);
-  checkBranch(dir, job.headRef);
-  checkBranch(dir, job.baseRef);
+  run(dir, ["init", "-q", "--bare", "--template="]);
+  checkBranch(run, dir, job.headRef);
+  checkBranch(run, dir, job.baseRef);
 
   const file = (() => { try { return lstatSync(job.bundle); } catch { return null; } })();
   if (!file) {
@@ -95,39 +96,41 @@ export function checkBundle(job: PushJob): { sha: string; subject: string; key: 
   if (!file.isFile()) throw new InvalidResult("the bundle is not a file");
   if (file.size > LIMITS.bundleBytes) throw new InvalidResult(`the bundle has ${file.size} bytes; the limit is ${LIMITS.bundleBytes}`);
 
-  git(dir, ["fetch", "-q", "--no-tags", "--no-write-fetch-head", job.remote.url, `${headSha}:refs/pr/head`, `refs/heads/${job.baseRef}:refs/pr/base`], auth(job.remote));
-  const base = git(dir, ["rev-parse", "--verify", "refs/pr/base^{commit}"]).trim();
+  run(dir, ["fetch", "-q", "--no-tags", "--no-write-fetch-head", job.remote.url, `${headSha}:refs/pr/head`, `refs/heads/${job.baseRef}:refs/pr/base`], auth(job.remote));
+  const base = run(dir, ["rev-parse", "--verify", "refs/pr/base^{commit}"]).trim();
   const path = resolve(job.bundle);
   let heads: string[];
   try {
-    heads = git(dir, ["bundle", "list-heads", path]).trim().split("\n");
+    heads = run(dir, ["bundle", "list-heads", path]).trim().split("\n");
     if (heads.length === 1 && heads[0].endsWith(` ${BUNDLE_REF}`)) {
-      git(dir, ["bundle", "verify", "-q", path]);
-      git(dir, ["-c", "transfer.fsckObjects=true", "fetch", "-q", "--no-tags", "--no-write-fetch-head", path, `${BUNDLE_REF}:refs/steward`]);
+      run(dir, ["bundle", "verify", "-q", path]);
+      run(dir, ["-c", "transfer.fsckObjects=true", "fetch", "-q", "--no-tags", "--no-write-fetch-head", path, `${BUNDLE_REF}:refs/steward`]);
     }
   } catch {
     throw new InvalidResult("Git cannot read the bundle");
   }
   if (heads.length !== 1 || !heads[0].endsWith(` ${BUNDLE_REF}`)) throw new InvalidResult(`the bundle must have exactly 1 ref, ${BUNDLE_REF}`);
-  const tip = git(dir, ["rev-parse", "--verify", "refs/steward^{commit}"]).trim();
+  const tip = run(dir, ["rev-parse", "--verify", "refs/steward^{commit}"]).trim();
 
-  const shas = git(dir, ["rev-list", "--reverse", "--topo-order", tip, `^${headSha}`, `^${base}`]).split("\n").filter(Boolean);
+  const shas = run(dir, ["rev-list", "--reverse", "--topo-order", tip, `^${headSha}`, `^${base}`]).split("\n").filter(Boolean);
   if (!shas.length) throw new InvalidResult("the bundle has no new commit");
   if (shas.length > LIMITS.commits) throw new InvalidResult(`the bundle has ${shas.length} commits; the limit is ${LIMITS.commits}`);
 
   let merges = 0;
   let allowed = [headSha];
   const commits = shas.map((sha) => {
-    const raw = git(dir, ["cat-file", "commit", sha]);
+    const raw = run(dir, ["cat-file", "commit", sha]);
     const end = raw.indexOf("\n\n");
     const message = end < 0 ? "" : raw.slice(end + 2);
     const parents: string[] = [];
     const people: Record<string, string> = {};
     for (const line of (end < 0 ? raw : raw.slice(0, end)).split("\n")) {
-      const name = line.slice(0, line.indexOf(" "));
-      const value = line.slice(name.length + 1);
+      const space = line.indexOf(" ");
+      const name = space < 0 ? "" : line.slice(0, space);
+      const value = line.slice(space + 1);
       if (name === "parent") parents.push(value);
-      else if (name === "author" || name === "committer") people[name] = value;
+      // A second author or committer line: GitHub and Git can show another one than this check reads.
+      else if ((name === "author" || name === "committer") && !(name in people)) people[name] = value;
       // Other headers, such as encoding or gpgsig, change how GitHub shows the commit.
       else if (name !== "tree") throw new InvalidResult(`the commit ${sha} has a header that is not allowed`);
     }
@@ -141,10 +144,12 @@ export function checkBundle(job: PushJob): { sha: string; subject: string; key: 
     if (parents.length === 2) {
       if (!keys.has("conflict")) throw new InvalidResult(`the merge commit ${sha} is in a run without a conflict`);
       if (++merges > 1) throw new InvalidResult("the bundle has more than 1 merge commit");
-      if (!yes(dir, ["merge-base", "--is-ancestor", parents[1], base])) {
-        throw new InvalidResult(`the second parent of the merge commit ${sha} is not a commit of the base branch`);
+      // A parent that the head already has merges nothing, so it is no fix of the conflict.
+      if (!yes(run, dir, ["merge-base", "--is-ancestor", parents[1], base]) || yes(run, dir, ["merge-base", "--is-ancestor", parents[1], headSha])) {
+        throw new InvalidResult(`the second parent of the merge commit ${sha} is not a new commit of the base branch`);
       }
-      allowed = [headSha, parents[1]];
+      // The current base, not the second parent: an older base commit can have an old workflow file.
+      allowed = [headSha, base];
     }
     // Each commit, not only the last: a commit in between also runs its workflows when somebody checks it out in CI.
     const foreign = foreignWorkflows(dir, sha, allowed);
@@ -168,21 +173,26 @@ export function checkBundle(job: PushJob): { sha: string; subject: string; key: 
   return chain.map((c) => {
     const owners = named.filter((a) => a.commit === c.sha);
     if (owners.length !== 1) throw new InvalidResult(`the commit ${c.sha} is named by ${owners.length} problems; it must be 1`);
-    return { sha: c.sha, subject: c.subject, key: owners[0].key, merge: c.parents.length === 2 };
+    const merge = c.parents.length === 2;
+    if (merge && owners[0].key !== "conflict") throw new InvalidResult(`the merge commit ${c.sha} is named by another problem than the conflict`);
+    return { sha: c.sha, subject: c.subject, key: owners[0].key, merge };
   });
 }
 
 /** moved: somebody pushed first. refused: GitHub said no for another reason. */
-export function pushHead(job: PushJob, sha: string): { state: "pushed" } | { state: "moved" } | { state: "refused"; reason: string } {
+export function pushHead(job: PushJob, sha: string, run: typeof git = git): { state: "pushed" } | { state: "moved" } | { state: "refused"; reason: string } {
+  if (!/^[0-9a-f]{40}$/.test(sha)) throw new InvalidResult("the commit to push is not a SHA");
   const dir = join(job.workDir, REPO);
-  checkBranch(dir, job.headRef);
+  checkBranch(run, dir, job.headRef);
   const ref = `refs/heads/${job.headRef}`;
   const env = auth(job.remote);
   // Also a branch that a person moved back: a push that goes forward from there would bring the removed commits back.
-  const now = git(dir, ["ls-remote", job.remote.url, ref], env).split("\n").find((line) => line.endsWith(`\t${ref}`))?.split("\t")[0];
+  const now = run(dir, ["ls-remote", job.remote.url, ref], env).split("\n").find((line) => line.endsWith(`\t${ref}`))?.split("\t")[0];
   if (now !== job.headSha) return { state: "moved" };
+  // shortcut: a person who moves the branch back between ls-remote and the push gets the old commits back, and the rules forbid
+  // --force-with-lease. Upgrade when a push API with an expected old SHA can be used without force.
   try {
-    git(dir, ["push", "--porcelain", "--no-verify", job.remote.url, `${sha}:${ref}`], env);
+    run(dir, ["push", "--porcelain", "--no-verify", job.remote.url, `${sha}:${ref}`], env);
     return { state: "pushed" };
   } catch (e) {
     const failed = e as { stdout?: string; stderr?: string };
