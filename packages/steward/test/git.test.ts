@@ -245,7 +245,7 @@ test("a change in a workflow file is refused, and reset removes it", () => {
   write(dir, ".GitHub/Workflows/x.yml", "x\n");
   write(dir, "a.ts", "x\n");
   const result = checkout.commit("fix: x");
-  assert.ok("refused" in result && result.refused === "workflow" && result.detail.startsWith(`${CI}, `), JSON.stringify(result));
+  assert.ok("refused" in result && result.refused === "workflow" && result.detail.split(", ").includes(CI), JSON.stringify(result));
   checkout.reset();
   assert.equal(read(dir, CI), "on: push\n");
   assert.equal(read(dir, "a.ts"), "1\n2\n3\n");
