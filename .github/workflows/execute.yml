@@ -106,7 +106,7 @@ jobs:
           path: pr-agents
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: { node-version: 24 }
+        with: { node-version: 24, package-manager-cache: false } # this job saves no cache
       - run: npm ci --ignore-scripts --no-audit --no-fund && npm run setup:opencode
         working-directory: pr-agents
         timeout-minutes: 5
@@ -120,12 +120,38 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { artifact-ids: "${{ needs.collect.outputs.context_artifact_id || inputs.context_artifact_id }}", path: context }
-      - run: node pr-agents/packages/core/src/jobs/agent.ts
+      # The PR code runs as the user pr-agent. It has no sudo, and it cannot read /home/runner, the processes
+      # of the runner or the ACTIONS_RUNTIME_TOKEN that later steps get. The code of pr-agents belongs to root.
+      - name: Isolate the agent
+        run: |
+          sudo useradd --create-home --shell /bin/bash pr-agent
+          sudo cp -R pr-agents /opt/pr-agents
+          sudo cp -R context /opt/pr-agents-context
+          sudo cp -R pr /home/pr-agent/pr
+          sudo mkdir /home/pr-agent/result
+          sudo chown -R pr-agent: /home/pr-agent/pr /home/pr-agent/result
+      - name: Agent
+        run: >-
+          sudo --preserve-env=MODEL_API_KEY -u pr-agent -H
+          env PATH="$PATH" CONTEXT_DIR=/opt/pr-agents-context RESULT_DIR=/home/pr-agent/result PR_DIR=/home/pr-agent/pr
+          node /opt/pr-agents/packages/core/src/jobs/agent.ts
         env:
-          CONTEXT_DIR: ${{ github.workspace }}/context
-          RESULT_DIR: ${{ github.workspace }}/result
-          PR_DIR: ${{ github.workspace }}/pr
           MODEL_API_KEY: ${{ secrets.model_api_key }}
+      # Before upload-artifact and the post steps: they get ACTIONS_RUNTIME_TOKEN.
+      - name: Stop the agent
+        if: always()
+        run: |
+          id pr-agent >/dev/null 2>&1 || exit 0
+          sudo usermod --lock --expiredate 1 pr-agent # cron and at start nothing more for it
+          for _ in 1 2 3 4 5 6 7 8 9 10; do
+            ps -o pid=,args= -u pr-agent || break
+            sudo pkill -KILL -u pr-agent || true
+            sleep 1
+          done
+          if pgrep -u pr-agent; then echo "::error::A process of pr-agent is still running"; exit 1; fi
+          # Only regular files leave: a link could point to a file of the runner.
+          sudo find /home/pr-agent/result -maxdepth 1 -type f \( -name result.json -o -name commits.bundle \) -exec cp {} result/ \;
+          sudo chown -R runner: result
       - id: result
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

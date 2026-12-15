@@ -93,6 +93,19 @@ test("the result artifact holds the whole result folder, with commits.bundle", (
   assert.equal(upload.if, "always()");
 });
 
+test("the agent runs as pr-agent, and its processes stop before the steps that get the runtime token", () => {
+  const steps: any[] = execute.jobs.agent.steps;
+  const at = (name: string) => steps.findIndex((s) => s.name === name);
+  assert.match(steps[at("Agent")].run, /^sudo --preserve-env=MODEL_API_KEY -u pr-agent -H env /);
+  const stop = steps[at("Stop the agent")];
+  assert.equal(stop.if, "always()");
+  assert.match(stop.run, /pkill -KILL -u pr-agent/);
+  // Every action after the agent gets ACTIONS_RUNTIME_TOKEN, and so do the post steps of the actions before it.
+  assert.ok(at("Isolate the agent") < at("Agent") && at("Agent") < at("Stop the agent"));
+  assert.ok(steps.slice(at("Agent")).every((s, i) => !s.uses || at("Agent") + i > at("Stop the agent")));
+  assert.equal(steps.find((s) => s.uses?.startsWith("actions/setup-node")).with["package-manager-cache"], false);
+});
+
 test("only the agent job checks out the PR, and it has no token", () => {
   for (const job of jobs) {
     for (const step of (job.steps ?? []).filter((s: any) => s.uses?.startsWith("actions/checkout"))) {
