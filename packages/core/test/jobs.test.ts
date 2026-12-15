@@ -157,10 +157,16 @@ test("agent passes the review result on, also at the cap", async () => {
   assert.deepEqual((await agentJob(async () => ({ actions: [] }), capped)).result.review, review);
 });
 
-test("agent gives the handler the folder of the PR checkout", async () => {
-  let seen = "";
-  await agentJob(async (_context, _oc, prDir) => { seen = prDir; return { actions: [] }; });
-  assert.equal(seen, "/pr");
+test("agent gives the handler the folder of the PR checkout and the result folder", async () => {
+  let seen: string[] = [];
+  await agentJob(async (_context, _oc, prDir, resultDir) => { seen = [prDir, resultDir]; return { actions: [] }; });
+  assert.equal(seen[0], "/pr");
+  assert.ok(existsSync(join(seen[1]!, "result.json")));
+});
+
+test("agent passes the Steward result on", async () => {
+  const steward = { problems: [{ key: "check:test", answer: "fixed" as const, commit: "a".repeat(40), subject: "fix: x", text: "t" }] };
+  assert.deepEqual((await agentJob(async () => ({ actions: [], steward }))).result.steward, steward);
 });
 
 test("agent reports the cap when the handler has no partial result", async () => {

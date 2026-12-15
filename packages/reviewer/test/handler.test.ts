@@ -453,7 +453,7 @@ test("core has the handlers of the Reviewer, and each one gives its kind of resu
   for (const [key, kind] of [["reviewer:pr_opened", "review"], ["reviewer:pr_pushed", "review"], ["command:review", "review"], ["reviewer:pr_closed", "final"], ["command:feedback", "feedback"]] as const) {
     assert.equal(handlers[key], reviewerHandlers[key]);
     const { oc, asks } = runner();
-    const { actions, review } = await handlers[key]!.run(context(), oc, dir);
+    const { actions, review } = await handlers[key]!.run(context(), oc, dir, "/result");
     assert.deepEqual([actions, review!.kind], [[], kind]);
     assert.equal(handlers[key]!.collect === undefined, kind === "feedback");
     if (kind === "feedback") assert.equal(asks.length, 0);

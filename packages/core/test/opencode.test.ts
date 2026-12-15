@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { SessionUsage } from "../src/artifacts.ts";
-import { CapReached, type Client, redact, runSessions } from "../src/opencode.ts";
+import { CapReached, type Client, redact, runSessions, TimeReached } from "../src/opencode.ts";
 
 interface Plan { costs: number[]; outcome?: "succeeded" | "failed"; text?: string; noAnswer?: boolean }
 
@@ -92,6 +92,17 @@ test("after the cap no session starts, also when the handler catches the error",
     }
   });
   assert.deepEqual([run.status, run.value, log.created.length], ["cap_reached", "partial", 1]);
+});
+
+test("ask interrupts the session at its deadline and throws TimeReached", async () => {
+  const { client, log } = fakeClient({ a: { costs: Array(1000).fill(0.01) }, b: { costs: [0.01] } });
+  const run = await runSessions(client, options(), async (oc) => {
+    await assert.rejects(oc.ask({ ...ask("a"), deadline: Date.now() + 30 }), TimeReached);
+    // After the deadline no new session starts.
+    await assert.rejects(oc.ask({ ...ask("b"), deadline: Date.now() - 1 }), TimeReached);
+    return "kept";
+  });
+  assert.deepEqual([run.status, run.value, log.interrupted, log.created.length], ["done", "kept", ["a"], 1]);
 });
 
 test("a cap of 0 starts nothing", async () => {

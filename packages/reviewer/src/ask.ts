@@ -16,7 +16,7 @@ const AT_THE_SAME_TIME = 4;
 export const isLimit = (e: unknown): boolean => e instanceof CapReached || e instanceof Stop;
 
 /** Reads the JSON object at the end of the answer, also after a sentence or inside a code fence. */
-function readJson(answer: string): unknown {
+export function readJson(answer: string): unknown {
   const end = answer.lastIndexOf("}") + 1;
   for (let i = answer.indexOf("{"); i >= 0; i = answer.indexOf("{", i + 1)) {
     try { return JSON.parse(answer.slice(i, end)); } catch { /* a brace in the text before the JSON */ }

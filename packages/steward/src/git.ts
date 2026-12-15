@@ -29,7 +29,7 @@ const PERSON = {
 };
 const NO_FILE = "0".repeat(40);
 /** Git leaves a line of this form: `<<<<<<< ` or `>>>>>>> `, longer with the attribute conflict-marker-size. */
-const MARKER = /^(<{7,}|>{7,}) /m;
+export const MARKER = /^(<{7,}|>{7,}) /m;
 // A session can leave these behind; the next session must find no merge, rebase or lock.
 const STATE = ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE", "CHERRY_PICK_HEAD", "REVERT_HEAD", "ORIG_HEAD",
   "rebase-merge", "rebase-apply", "sequencer", "index.lock", "HEAD.lock", "info/attributes", "info/sparse-checkout", "shallow"];
