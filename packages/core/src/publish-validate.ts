@@ -2,13 +2,15 @@ import type { Action, AgentResult, RunContext } from "./artifacts.ts";
 import { byWriter, reviewInputSchema, type ReviewResult } from "./findings.ts";
 import { handlerKey } from "./handlers.ts";
 import { encodeState, stripMarkers } from "./state.ts";
+import { InvalidResult } from "./steward.ts";
 import { AGENTS, type AgentName } from "./types.ts";
 
 type Conclusion = Extract<Action, { type: "check_run" }>["conclusion"];
 export interface CheckWrite { type: "check_run"; name: string; title: string; summary: string; text: string; conclusion: Conclusion }
 export type Write = { type: "comment"; body: string } | CheckWrite;
 
-export class InvalidResult extends Error {}
+// The class is in steward.ts: steward-git.ts needs it, and an import of this module would load the handlers in a loop.
+export { InvalidResult };
 
 const MAX_TEXT = 60_000;
 /** GitHub rejects a comment body or a check text above 65,535 characters. */

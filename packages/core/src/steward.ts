@@ -1,9 +1,14 @@
 import { z } from "zod";
 
+/** A result of the untrusted job breaks a rule, so nothing is written. */
+export class InvalidResult extends Error {}
+
 export const WATCH_LABEL = "pr-agents-steward-watching";
 export const WORK_LABEL = "pr-agents-steward-working";
 export const DISPATCH_EVENT = "pr-agents-steward";
 export const AUTHOR = { name: "PR Agents Steward", email: "bot@kovalchuk.win" };
+/** The texts in a commit message that make GitHub skip CI. Global, for replace. */
+export const SKIP_CI = /\[(skip ci|ci skip|no ci|skip actions|actions skip)\]|skip-checks\s*:/gi;
 export const LIMITS = { attempts: 3, inRow: 5, inHour: 5, conflictRuns: 3, problems: 10, logBytes: 100 * 1024, commits: 20, bundleBytes: 10 * 1024 * 1024 };
 
 export interface Watch {

@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { RunContext } from "../../core/src/artifacts.ts";
 import type { Handler } from "../../core/src/handlers.ts";
 import { CapReached, type PermissionRule, type Runner, TimeReached } from "../../core/src/opencode.ts";
-import { type Answer, type Problem, stewardPlanSchema, type StewardResult } from "../../core/src/steward.ts";
+import { type Answer, type Problem, SKIP_CI, stewardPlanSchema, type StewardResult } from "../../core/src/steward.ts";
 import { readJson } from "../../reviewer/src/ask.ts";
 import { cut } from "../../reviewer/src/prompt.ts";
 import { planSteward } from "./collect.ts";
@@ -17,7 +17,6 @@ const MIN_LEFT_MS = 2 * 60_000;
 const MAX_SUBJECT = 100;
 const MAX_TEXT = 2000;
 const CONVENTIONAL = /^[a-z]+(\([^)]+\))?!?: .+/;
-const SKIP_CI = /\[(skip ci|ci skip|no ci|skip actions|actions skip)\]|skip-checks:/gi;
 
 /** Over the default "deny all" of opencode.json. A later rule wins, so the denials come last. */
 export const PERMISSIONS: PermissionRule[] = [
