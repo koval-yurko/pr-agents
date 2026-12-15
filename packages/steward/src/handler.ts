@@ -8,7 +8,7 @@ import { type Answer, type Problem, stewardPlanSchema, type StewardResult } from
 import { readJson } from "../../reviewer/src/ask.ts";
 import { cut } from "../../reviewer/src/prompt.ts";
 import { planSteward } from "./collect.ts";
-import { type Committed, MARKER, openCheckout } from "./git.ts";
+import { type Committed, MARKER, mergeSubject, openCheckout } from "./git.ts";
 import { type ConflictFiles, fixPrompt } from "./prompt.ts";
 
 const WORK_MS = 20 * 60_000;
@@ -16,12 +16,13 @@ const WORK_MS = 20 * 60_000;
 const MIN_LEFT_MS = 2 * 60_000;
 const MAX_SUBJECT = 100;
 const MAX_TEXT = 2000;
+const CONVENTIONAL = /^[a-z]+(\([^)]+\))?!?: .+/;
 const SKIP_CI = /\[(skip ci|ci skip|no ci|skip actions|actions skip)\]|skip-checks:/gi;
 
 /** Over the default "deny all" of opencode.json. A later rule wins, so the denials come last. */
 export const PERMISSIONS: PermissionRule[] = [
   ...["shell", "edit", "write"].map((action) => ({ action, resource: "*", effect: "allow" as const })),
-  { action: "shell", resource: "git push*", effect: "deny" },
+  ...["git push*", "git * push*", "* git push*"].map((resource) => ({ action: "shell", resource, effect: "deny" as const })),
   { action: "shell", resource: "gh *", effect: "deny" },
 ];
 
@@ -61,7 +62,6 @@ export async function runSteward(context: RunContext, oc: Runner, dir: string, r
   const { pr, config } = context;
   // No PR code ran before this point: withOpenCode cleaned the checkout and no session started.
   const checkout = openCheckout(dir, { headSha: pr.headSha, baseRef: pr.baseRef });
-  const mergeSubject = cut(`Merge branch '${pr.baseRef}'`, MAX_SUBJECT);
   const row = (problem: Problem, answer: Answer, o: Partial<Row> = {}): Row =>
     ({ key: problem.key, answer, commit: null, subject: "", ...o, text: cut(o.text ?? "", MAX_TEXT) });
 
@@ -84,7 +84,7 @@ export async function runSteward(context: RunContext, oc: Runner, dir: string, r
     if (problem.kind === "conflict") {
       const merge = checkout.startMerge();
       if (merge.state === "up_to_date") return row(problem, "already_fixed");
-      if (merge.state === "clean") return saved(problem, checkout.commitMerge(), mergeSubject, "");
+      if (merge.state === "clean") return saved(problem, checkout.commitMerge(), mergeSubject(pr.baseRef), "");
       conflict = { files: merge.files, withoutMarkers: merge.files.filter((f) => !hasMarker(join(dir, f))) };
     }
     let answer: string;
@@ -105,10 +105,11 @@ export async function runSteward(context: RunContext, oc: Runner, dir: string, r
       return row(problem, "failed", { text: "The answer of the session had a wrong format." });
     }
     const reply = parsed.data;
-    const subject = cleanSubject(reply.subject) || cleanSubject(`fix: ${problem.label}`);
+    const cleaned = cleanSubject(reply.subject);
+    const subject = CONVENTIONAL.test(cleaned) ? cleaned : cleanSubject(`fix: ${problem.label}`);
     const { text } = reply;
     if (reply.answer === "fixed") {
-      return conflict ? saved(problem, checkout.commitMerge(), mergeSubject, text) : saved(problem, checkout.commit(subject), subject, text);
+      return conflict ? saved(problem, checkout.commitMerge(), mergeSubject(pr.baseRef), text) : saved(problem, checkout.commit(subject), subject, text);
     }
     checkout.reset();
     let kind: Answer = reply.answer;
@@ -120,7 +121,19 @@ export async function runSteward(context: RunContext, oc: Runner, dir: string, r
   const problems: Row[] = [];
   for (const problem of plan.problems) {
     const ends = stopped || deadline - now() < MIN_LEFT_MS || oc.costUsd() >= config.capsUsd.steward;
-    problems.push(ends ? row(problem, "not_started") : await fix(problem));
+    if (ends) {
+      problems.push(row(problem, "not_started"));
+      continue;
+    }
+    try {
+      problems.push(await fix(problem));
+    } catch (e) {
+      // Only a Git step of code throws here. The commits before it and their bundle stay.
+      console.warn(`::warning::A Git step failed: ${(e as Error).message.replaceAll("\n", " ")}`);
+      stopped = true;
+      problems.push(row(problem, "failed", { text: "A Git step failed." }));
+      try { checkout.reset(); } catch { /* the run ends anyway */ }
+    }
   }
   return { problems };
 }

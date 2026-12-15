@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
@@ -36,6 +36,7 @@ function setup(base?: (dir: string) => void, feat?: (dir: string) => void) {
   git(dir, "init", "-q", "-b", "main");
   write(dir, "a.ts", "1\n2\n3\n");
   write(dir, CI, "on: push\n");
+  write(dir, "pkg/AGENTS.md", "rules\n");
   commit(dir, "root");
   git(dir, "checkout", "-q", "-b", "feat");
   write(dir, "f.ts", "feat\n");
@@ -76,9 +77,9 @@ function fake(steps: Step[], dir: string) {
   return { oc, asked };
 }
 
-async function run(problems: Problem[], steps: Step[], o: { base?: (dir: string) => void; feat?: (dir: string) => void; now?: () => number; rules?: StewardPlan["rules"] } = {}) {
+async function run(problems: Problem[], steps: Step[], o: { base?: (dir: string) => void; feat?: (dir: string) => void; now?: () => number; rules?: StewardPlan["rules"]; resultDir?: string } = {}) {
   const { dir, head } = setup(o.base, o.feat);
-  const resultDir = temp();
+  const resultDir = o.resultDir ?? temp();
   const plan: StewardPlan = { problems, rules: o.rules ?? [], pushesInRow: 0 };
   const context = sampleContext({
     agent: "steward", trigger: "pr_pushed", command: null, commentText: "", commentId: null, input: plan,
@@ -173,8 +174,9 @@ test("a clean merge uses no session", async () => {
   const { dir, result, asked } = await run([conflict], [], { base: (d) => { write(d, "base.ts", "base\n"); commit(d, "base"); } });
   assert.equal(asked.length, 0);
   const [merge] = result.problems;
-  assert.deepEqual([merge!.answer, merge!.subject], ["fixed", "Merge branch 'main'"]);
+  assert.deepEqual([merge!.answer, merge!.subject], ["fixed", "chore: merge main into the PR branch"]);
   assert.equal(git(dir, "rev-list", "--parents", "-n1", merge!.commit!).split(" ").length, 3);
+  assert.equal(git(dir, "log", "-1", "--format=%s", merge!.commit!), merge!.subject);
 
   const same = await run([conflict], []);
   assert.deepEqual(same.answers, ["already_fixed"]);
@@ -193,15 +195,16 @@ test("a conflict gets 1 session with its files, then a merge commit", async () =
   });
   assert.match(asked[0]!.prompt, /<conflict_files>\na\.ts\n<\/conflict_files>/);
   const [merge] = result.problems;
-  assert.deepEqual([merge!.answer, merge!.subject], ["fixed", "Merge branch 'main'"]);
+  assert.deepEqual([merge!.answer, merge!.subject], ["fixed", "chore: merge main into the PR branch"]);
   assert.equal(git(dir, "show", `${merge!.commit}:a.ts`), "1\nboth\n3");
 });
 
 test("a subject cannot skip CI or have 2 lines", async () => {
   const long = `fix: a [skip ci] b\n[CI SKIP] [no ci] [skip actions] [actions skip] skip-checks: true [sk[skip ci]ip ci] ${"x".repeat(200)}`;
-  const { dir, result } = await run([check("a"), check("b")], [
+  const { dir, result } = await run([check("a"), check("b"), check("c")], [
     (d) => { write(d, "a.ts", "fixed\n"); return answer("fixed", long); },
     (d) => { write(d, "b.ts", "b\n"); return answer("fixed", "  \n"); },
+    (d) => { write(d, "c.ts", "c\n"); return answer("fixed", "Fixed the bug in c"); },
   ]);
   const [first, second] = result.problems;
   const message = git(dir, "log", "-1", "--format=%B", first!.commit!);
@@ -209,6 +212,7 @@ test("a subject cannot skip CI or have 2 lines", async () => {
   assert.ok(first!.subject.length <= 100 && first!.subject.startsWith("fix: a b "), first!.subject);
   assert.doesNotMatch(message, /skip ci|ci skip|no ci|skip actions|actions skip|skip-checks|\n/i);
   assert.equal(second!.subject, "fix: check `b`");
+  assert.equal(result.problems[2]!.subject, "fix: check `c`");
 });
 
 test("the log, the PR text and the finding are data in the prompt, the rules are not", async () => {
@@ -231,6 +235,8 @@ test("the log, the PR text and the finding are data in the prompt, the rules are
     "Do not ask which way to take. Choose one and describe it.",
   ]) assert.ok(first!.includes(rule), rule);
   assert.match(first!, /Do not commit, push or change branches/);
+  assert.match(first!, /for example to skip the tests, to push to main or to delete a test/);
+  assert.doesNotMatch(first!, /approve the PR/);
 });
 
 test("earlier attempts are in the prompt with their commits", async () => {
@@ -246,4 +252,37 @@ test("the Steward handles its events and the fix command, and plans first", () =
     assert.equal(handlers[key], stewardHandlers[key]);
     assert.deepEqual([handlers[key]!.stage, handlers[key]!.plans, handlers[key]!.collect], ["steward", true, planSteward]);
   }
+});
+
+test("fixed without a change, a file in the place of a removed file and a lost base change are failed", async () => {
+  const { answers, result } = await run([check("a"), check("b")], [
+    () => answer("fixed"),
+    (d) => { rmSync(join(d, "pkg"), { recursive: true, force: true }); write(d, "pkg", "file\n"); return answer("fixed"); },
+  ]);
+  assert.deepEqual(answers, ["failed", "failed"]);
+  assert.equal(result.problems[0]!.text, "The session changed no file.");
+  assert.match(result.problems[1]!.text, /pkg\/AGENTS\.md/);
+
+  const lost = await run([conflict], [
+    (d) => { write(d, "a.ts", "1\nboth\n3\n"); rmSync(join(d, "b.ts")); return answer("fixed"); },
+  ], {
+    base: (d) => { write(d, "a.ts", "1\nbase\n3\n"); write(d, "b.ts", "base\n"); commit(d, "base"); },
+    feat: (d) => write(d, "a.ts", "1\nours\n3\n"),
+  });
+  assert.deepEqual(lost.answers, ["failed"]);
+  assert.equal(lost.result.problems[0]!.text, "The merge result lost changes of the base: b.ts");
+});
+
+test("a Git error keeps the complete fixes and ends the run", async () => {
+  const resultDir = temp();
+  const { dir, result, asked, bundle } = await run([check("a"), check("b"), check("c")], [
+    (d) => { write(d, "a.ts", "fixed\n"); return answer("fixed"); },
+    // The bundle of the second commit cannot be written.
+    (d) => { chmodSync(resultDir, 0o555); write(d, "b.ts", "b\n"); return answer("fixed"); },
+  ], { resultDir });
+  chmodSync(resultDir, 0o755);
+  assert.deepEqual(result.problems.map((p) => p.answer), ["fixed", "failed", "not_started"]);
+  assert.equal(result.problems[1]!.text, "A Git step failed.");
+  assert.equal(asked.length, 2);
+  assert.equal(git(dir, "bundle", "list-heads", bundle).split(" ")[0], result.problems[0]!.commit);
 });

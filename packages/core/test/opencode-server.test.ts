@@ -122,14 +122,18 @@ test("the Steward session can run commands and edit, but not push", async (t) =>
     { tool: "shell", args: { command: "git push origin x; touch pushed.txt" } },
     { tool: "shell", args: { command: "cd . && git push origin x; touch pushed-cd.txt" } },
     { tool: "shell", args: { command: "gh pr list; touch gh.txt" } },
+    { tool: "shell", args: { command: "git -C . push origin x; touch pushed-c.txt" } },
+    { tool: "shell", args: { command: "true; git push origin x; touch pushed-after.txt" } },
     { text: "done" },
   ];
-  const { configFile } = await fakeModel(t, (n) => replies[n - 1]!);
+  const { requests, configFile } = await fakeModel(t, (n) => replies[n - 1]!);
   const dir = hostileCheckout();
   const run = await withOpenCode({ directory: dir, capUsd: 1, modelApiKey: "key", configFile, onUsage: () => {} },
     (oc) => oc.ask({ ...ask, permissions: PERMISSIONS }));
   assert.equal(run.value, "done");
   assert.equal(readFileSync(join(dir, "ran.txt"), "utf8"), "ran\n");
   assert.equal(readFileSync(join(dir, "w.txt"), "utf8"), "edited");
-  for (const file of ["pushed.txt", "pushed-cd.txt", "gh.txt"]) assert.ok(!existsSync(join(dir, file)), `${file}: the command ran`);
+  // "edit" also turns on opencode_worktree_remove, and no permission action turns it off. The shell can do more anyway.
+  assert.deepEqual(requests[0].tools.map((x: any) => x.function.name).sort(), ["edit", "glob", "grep", "opencode_worktree_remove", "read", "shell", "write"]);
+  for (const file of ["pushed.txt", "pushed-cd.txt", "gh.txt", "pushed-c.txt", "pushed-after.txt"]) assert.ok(!existsSync(join(dir, file)), `${file}: the command ran`);
 });

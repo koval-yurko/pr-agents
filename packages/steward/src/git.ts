@@ -34,6 +34,9 @@ export const MARKER = /^(<{7,}|>{7,}) /m;
 const STATE = ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE", "CHERRY_PICK_HEAD", "REVERT_HEAD", "ORIG_HEAD",
   "rebase-merge", "rebase-apply", "sequencer", "index.lock", "HEAD.lock", "info/attributes", "info/sparse-checkout", "shallow"];
 
+/** The subject of the merge commit, at most 100 characters. */
+export const mergeSubject = (baseRef: string): string => `chore: merge ${baseRef} into the PR branch`.slice(0, 100);
+
 const nul = (text: string) => text.split("\0").slice(0, -1);
 const refused = (kind: Refusal, paths: string[]): Committed => ({ refused: kind, detail: paths.join(", ") });
 
@@ -202,7 +205,7 @@ export function openCheckout(dir: string, pr: { headSha: string; baseRef: string
       const hidden = conflicts.filter((p) => back.has(p) || basename(p) === "AGENTS.md");
       const workflows = conflicts.filter(isWorkflow);
       if (workflows.length) return refused("workflow", workflows.map(pathText));
-      const result = save(`chore: merge ${pr.baseRef} into the PR branch\n`, [last, base], [pr.headSha, base]);
+      const result = save(`${mergeSubject(pr.baseRef)}\n`, [last, base], [pr.headSha, base]);
       if (!("sha" in result)) return result;
       if (hidden.length) return refused("markers", hidden.map(pathText));
       // A file that the session changed or that had a conflict must have no marker left.

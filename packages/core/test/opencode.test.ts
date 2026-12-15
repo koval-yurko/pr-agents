@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { SessionUsage } from "../src/artifacts.ts";
 import { CapReached, type Client, redact, runSessions, TimeReached } from "../src/opencode.ts";
 
-interface Plan { costs: number[]; outcome?: "succeeded" | "failed"; text?: string; noAnswer?: boolean }
+interface Plan { costs: number[]; outcome?: "succeeded" | "failed"; text?: string; noAnswer?: boolean; getFailsAt?: number }
 
 /** Each session.get moves a session 1 step through its costs. The last cost ends it. */
 function fakeClient(plans: Record<string, Plan>) {
@@ -24,6 +24,7 @@ function fakeClient(plans: Record<string, Plan>) {
       async get({ sessionID }: any) {
         const s = sessions.get(sessionID)!;
         if (!s.interrupted) s.step = Math.min(s.step + 1, s.plan.costs.length - 1);
+        if (s.step === s.plan.getFailsAt) throw new Error("the server does not answer");
         const ended = s.interrupted || s.step === s.plan.costs.length - 1;
         return {
           cost: s.plan.costs[Math.max(s.step, 0)]!,
@@ -103,6 +104,14 @@ test("ask interrupts the session at its deadline and throws TimeReached", async 
     return "kept";
   });
   assert.deepEqual([run.status, run.value, log.interrupted, log.created.length], ["done", "kept", ["a"], 1]);
+});
+
+test("an error of the runner interrupts the open session before it leaves ask", async () => {
+  const { client, log } = fakeClient({ a: { costs: Array(1000).fill(0.01), getFailsAt: 2 } });
+  await runSessions(client, options(), async (oc) => {
+    await assert.rejects(oc.ask(ask("a")), /the server does not answer/);
+    assert.deepEqual(log.interrupted, ["a"]);
+  });
 });
 
 test("a cap of 0 starts nothing", async () => {

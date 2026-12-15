@@ -49,3 +49,7 @@ for (const [body, expected] of table) {
 test("each listed command is one that the parser knows", () => {
   for (const { name } of COMMAND_LIST) assert.equal(parseComment(`@pr-agents ${name}`)?.name, name);
 });
+
+test("the help of fix promises no instruction, because no text of a person reaches the model", () => {
+  assert.doesNotMatch(COMMAND_LIST.find((c) => c.name === "fix")!.help, /instruction|text/);
+});
