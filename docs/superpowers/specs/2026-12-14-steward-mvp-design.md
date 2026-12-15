@@ -201,6 +201,8 @@ A **problem** has a key: the App and name of a check, the context of a status, t
 | Pushes in 1 hour on 1 PR | 5 | The Steward pauses |
 
 - **What counts as an attempt:** each session that started and did not end with an explanation, `flaky` or `already_fixed`. So a pushed fix, a failed session, a session that a limit stopped, and `fixed` without a changed file all count.
+- **Same cause as a blocked check:** a Reviewer finding on the lines that the commits of a blocked check changed shares the block of that check, so it gets no attempts of its own. The status names it with "the same cause as" the check, and it gets no limit comment of its own. A hunk has up to 3 lines of context, so a finding next to the change counts too. The lines are those of the commits; a later change above them can move them.
+- **Fixes of the same run:** each fix session gets the commits of the earlier sessions of its run, with their subjects and problems. So it can answer `already_fixed` for a cause that the run already fixed.
 - **What does not count:** a problem whose session never started, and a merge that solved a conflict. Such a merge still counts as a push in a row.
 - **A run without a valid result** counts for each problem in its plan. A run with work that has no push, no explanation and no flaky job counts for at least its first problem. So no run can repeat without a limit.
 - **What starts the counts again:** a push by a person starts the first 2 again. `fix` or the label starts all 3 again.

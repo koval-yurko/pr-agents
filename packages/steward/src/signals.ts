@@ -44,3 +44,11 @@ export function findRewritten(removed: FilePatch[], ours: { row: AttemptRow; add
     .filter(({ added }) => added.some((f) => changedLines(f.patch, "+").some((l) => gone.get(f.path)?.has(l))))
     .flatMap(({ row }) => ourCommits([row]).map((r) => signal(r, "rewritten", now.toISOString())));
 }
+
+/**
+ * True if a hunk of the patches covers this line of the path. A hunk has up to 3 lines of context, so a line next to the change counts too.
+ * shortcut: the line numbers are those of the commit, so a later change above them moves the lines; read the blame of the head for an exact match.
+ */
+export const onLines = (patches: FilePatch[], path: string, line: number): boolean =>
+  patches.some((f) => f.path === path && [...f.patch.matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)]
+    .some(([, start, count = "1"]) => line >= Number(start) && line < Number(start) + Number(count)));

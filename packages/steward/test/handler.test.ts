@@ -147,6 +147,20 @@ test("the deadline interrupts an open session and keeps the first commit", async
   assert.deepEqual(late.answers, ["fixed", "not_started"]);
 });
 
+test("each session sees the commits of the earlier sessions of this run", async () => {
+  const { result, asked } = await run([check("a"), check("b"), finding({ key: "finding:f1" })], [
+    (d) => { write(d, "a.ts", "fixed\n"); return answer("fixed", "fix: return the total"); },
+    () => answer("not_ours"),
+    () => answer("already_fixed"),
+  ]);
+  const first = result.problems[0]!.commit!;
+  assert.doesNotMatch(asked[0]!.prompt, /<run_commits>/);
+  for (const prompt of [asked[1]!.prompt, asked[2]!.prompt]) {
+    assert.match(prompt, new RegExp(`<run_commits>\\n${first} fix: return the total \\(check \`a\`\\)\\n</run_commits>`));
+  }
+  assert.deepEqual(result.problems.map((p) => p.answer), ["fixed", "not_ours", "already_fixed"]);
+});
+
 test("already_fixed needs an earlier commit of this run", async () => {
   const { answers, asked } = await run([check("a"), finding({ key: "finding:f1" }), check("b", { jobIds: [] }), check("c"), check("d")], [
     (d) => { write(d, "x.ts", "x"); return answer("already_fixed"); },
