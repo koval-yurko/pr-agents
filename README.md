@@ -92,7 +92,7 @@ To keep an agent off a PR, put `<!-- pr-agents-disable: reviewer|steward|approva
 
 ## Proven mechanics
 
-The first 4 facts were tested on 13 Dec 2026 in [pr-agents-sandbox](https://github.com/koval-yurko/pr-agents-sandbox), on PR 6. The Reviewer facts were tested on 14 Dec 2026. The last 6 facts were tested on 14 and 15 Dec 2026 for the Steward.
+The first 4 facts were tested on 13 Dec 2026 in [pr-agents-sandbox](https://github.com/koval-yurko/pr-agents-sandbox), on PR 6. The Reviewer facts were tested on 14 Dec 2026. The next 6 facts were tested on 14 and 15 Dec 2026 for the Steward. The last 12 facts are the live tests of the Steward MVP on 15 Dec 2026, on PRs 6 and 71 to 79. All 18 Steward runs with model work cost $0.67 together.
 
 | Fact | Run |
 | --- | --- |
@@ -119,6 +119,18 @@ The first 4 facts were tested on 13 Dec 2026 in [pr-agents-sandbox](https://gith
 | GitHub starts no `pull_request` workflow for a push or a close when the PR has a conflict or no known merge state | [49307744571](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49307744571) |
 | After a push by the Steward App, CI runs and its end wakes a `workflow_run` workflow again. 7 rounds followed each other (runs 49405061621 to 49405536949), so the GitHub limit of 3 levels does not apply to such pushes | [49405061621](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49405061621) |
 | A `repository_dispatch` event from the Steward App starts a workflow, and the sender is `pr-agents-steward[bot]` | [49405059919](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49405059919) |
+| **Failing check.** The Steward pushes 1 fix, CI becomes green, and the push comment has `git revert <commit>`. Cost $0.042 | [49504351480](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49504351480) |
+| **Merge conflict.** A push to `main` alone starts the run through `repository_dispatch`. The Steward pushes 1 merge commit with 2 parents, and the PR becomes mergeable. The undo command is `git revert -m 1 <commit>`. Cost $0.040 | [49504393503](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49504393503) |
+| **Lockfile conflict.** Both sides change `package.json` and `package-lock.json`. The merge commit has both dependencies, no conflict markers, and `npm ci` works on it. Cost $0.025 | [49510926638](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49510926638) |
+| **Important finding.** On a copy of `eval/case-1-last-items`, the Steward fixes the finding, and the next review resolves its thread. Cost $0.015 | [49511040389](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49511040389) |
+| **Loop limit.** With 3 `failed` rows in `steward_attempts` for the check, the Steward posts 1 limit comment and pushes nothing. It uses no model | [49512962984](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49512962984) |
+| **Stop during a run.** `@pr-agents stop` while `agent` runs: publish drops the fix (row `dropped`), and the status says `stopped`. A later push and its CI result start no Steward work (run 49517498372). `@pr-agents fix` starts it again, and it pushes the fix (run 49518088565) | [49514838834](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49514838834) |
+| **Workflow file.** When the only fix is in a workflow file, the Steward explains it in 1 comment and pushes nothing. Cost $0.069 | [49511669287](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49511669287) |
+| **Token of `agent`.** A temporary step in the `agent` job commented with `github.token` and got HTTP 403. The environment had no other token | [49511669287](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49511669287) |
+| **Flaky job.** A CI job that fails before the tests at the first attempt gets 1 restart with no push, and CI becomes green. Cost $0.044 | [49513045558](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49513045558) |
+| **Revert.** A person reverts a Steward commit. The store gets the signal `reverted`, and the Steward does not touch the problem again. It uses no model | [49513175776](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49513175776) |
+| **Same cause.** 2 matrix jobs fail for the same reason (with `fail-fast: false`). The Steward makes 1 commit, and answers `already_fixed` for the other job and for the finding. Cost $0.066 | [49515127700](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49515127700) |
+| **Push during a run.** A person pushes while `agent` runs. Publish drops the fix (row `dropped`), the commit of the person stays, and the next run pushes the fix on top of it. Cost $0.068 | [49515089260](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49515089260) |
 
 ## Develop
 
