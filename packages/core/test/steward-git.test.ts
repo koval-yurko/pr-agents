@@ -249,6 +249,7 @@ test("a hostile bundle is refused", async (t) => {
     ["a message with a body", /1 line/, (s) => one(s, { ...s.files, "a.txt": "3" }, "fix: x\n\nCo-authored-by: A <a@b.c>\n")],
     ["a subject longer than 100 characters", /1 line/, (s) => one(s, { ...s.files, "a.txt": "3" }, `fix: ${"x".repeat(100)}`)],
     ["a keyword that closes an issue", /issue/, (s) => one(s, { ...s.files, "a.txt": "3" }, "fix: total, closes owner/repo#12")],
+    ["a keyword with the URL of an issue", /issue/, (s) => one(s, { ...s.files, "a.txt": "3" }, "fix: total, resolves https://github.com/o/r/issues/12")],
     ["a commit that no problem names", /named/, (s) => {
       const c1 = make(s.work, { ...s.files, "a.txt": "3" }, [s.head]);
       const c2 = make(s.work, { ...s.files, "a.txt": "4" }, [c1]);

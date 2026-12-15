@@ -36,8 +36,10 @@ export async function publishSteward(i: StewardPublishInput): Promise<{ status: 
   let saved: AttemptRow[] = [];
   const workDir = mkdtempSync(join(tmpdir(), "steward-publish-"));
 
+  // The start of the run: a person who pushed during the run starts the counts after these rows.
+  let createdAt = plan.startedAt;
   const row = (p: Problem, result: AttemptRow["result"], commit: string | null = null, text = ""): AttemptRow => ({
-    repo, pr: number, run_id: context.runId, key: p.key, kind: p.kind, result, head_sha: headSha, commit_sha: commit, text, created_at: plan.startedAt,
+    repo, pr: number, run_id: context.runId, key: p.key, kind: p.kind, result, head_sha: headSha, commit_sha: commit, text, created_at: createdAt,
   });
   const read = async () => {
     const [watch, history] = await Promise.all([store.watch(repo, number), store.history(repo, number)]);
@@ -75,6 +77,9 @@ export async function publishSteward(i: StewardPublishInput): Promise<{ status: 
     // The live state: the stop, the label and a push by a person do not wait for this job.
     const pr = await gh.pr(number);
     const { watch, history } = await read();
+    // A fix command during the run starts new counts, but this push comes after it, so it must count too.
+    const fixAt = Date.parse(watch?.fix_at ?? "");
+    if (fixAt >= Date.parse(plan.startedAt)) createdAt = new Date(fixAt + 1).toISOString();
     if (githubError && pr.headSha === headSha) broken = true;
     if (broken) {
       const rows = plan.problems.map((p) => row(p, "failed"));

@@ -3,6 +3,7 @@ import { type TestContext, test } from "node:test";
 import type { PrData } from "../src/github.ts";
 import { type AttemptRow, InvalidResult, type Problem, type StewardResult, type Watch, WATCH_LABEL, WORK_LABEL } from "../src/steward.ts";
 import type { checkBundle, pushHead } from "../src/steward-git.ts";
+import { guard } from "../src/steward-guard.ts";
 import { publishSteward, type StewardPublishInput } from "../src/steward-publish.ts";
 import { sampleAttempt, sampleContext, samplePlan, sampleWatch } from "./samples.ts";
 
@@ -176,6 +177,16 @@ test("a result that says not_started for all counts for the first problem", asyn
   const t = setup({ answers: [answer("a", "already_fixed"), answer("b", "cannot_fix")] });
   await t.run();
   assert.deepEqual(t.rows(), [{ key: "check:1:b", result: "explained", commit_sha: null }]);
+});
+
+test("a push after a fix command during the run counts after that fix", async () => {
+  const fixAt = "2026-12-15T11:05:00.000Z";
+  const s = setup({ watch: { fix_at: fixAt, person_at: "2026-12-15T10:00:00Z" } });
+  await s.run();
+  const saved = s.log[0]![1] as AttemptRow[];
+  assert.ok(saved.every((r) => Date.parse(r.created_at) > Date.parse(fixAt)), JSON.stringify(saved.map((r) => r.created_at)));
+  const { pushesInRow } = guard({ watch: sampleWatch({ fix_at: fixAt }), attempts: saved, signals: [] }, new Date("2026-12-15T11:10:00Z"));
+  assert.equal(pushesInRow, 1);
 });
 
 test("flaky for a check without Actions jobs restarts nothing and is explained", async () => {
