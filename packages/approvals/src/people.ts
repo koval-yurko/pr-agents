@@ -55,7 +55,7 @@ export function inList(
   ctx: { authors: Account[]; openedBy: Account; canWrite: (a: Account) => boolean; forSeat: boolean },
 ): boolean {
   const matches = (item: string): boolean => {
-    if (ctx.forSeat && (a === UNKNOWN || isBot(a))) return false;
+    if (ctx.forSeat && (a === UNKNOWN || isBot(a) || !ctx.canWrite(a))) return false;
     const human = a === UNKNOWN ? !ctx.forSeat : !isBot(a) && ctx.canWrite(a);
     switch (item) {
       case "humans": return human;
@@ -64,7 +64,7 @@ export function inList(
       case "nobody": return false;
       case "pr/authors": return ctx.authors.includes(a);
       case "pr/opened_by": return a === ctx.openedBy;
-      default: return a !== UNKNOWN && a === item;
+      default: return a !== UNKNOWN && a === account(item);
     }
   };
   const neg = list.filter((x) => x.startsWith("!")).map((x) => x.slice(1));

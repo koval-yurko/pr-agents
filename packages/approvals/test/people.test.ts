@@ -51,4 +51,10 @@ test("inList", () => {
   assert.equal(inList("bot:dependabot", ["everyone"], { ...ctx, forSeat: true }), false);
   assert.equal(inList("ann", ["pr/opened_by"], ctx), true);
   assert.equal(inList("ann", ["nobody"], ctx), false);
+  assert.equal(inList("eve", ["eve"], { ...ctx, forSeat: true }), false);
+  assert.equal(inList("eve", ["pr/opened_by"], { ...ctx, openedBy: "eve", forSeat: true }), false);
+  assert.equal(inList(account("Octocat"), ["octocat"], ctx), true);
+  assert.equal(inList("octocat", ["Octocat"], ctx), true);
+  assert.equal(inList("octocat", ["humans", "!Octocat"], ctx), false);
+  assert.equal(inList("bot:dependabot", ["bot:Dependabot"], ctx), true);
 });
