@@ -25,7 +25,7 @@ const bodyOf = (r: { actions: { type: string; body?: string }[] }) => {
 
 test("ping runs 2 sessions and names the agent, the model and the cost", async () => {
   const { oc, asked } = fakeRunner(["pong", "SECRET MODEL TEXT"]);
-  const body = bodyOf(await handlers["command:ping"]!.run(sampleContext({ agent: "steward" }), oc, "/pr"));
+  const body = bodyOf(await handlers["command:ping"]!.run(sampleContext({ agent: "steward" }), oc, "/pr", "/result"));
   assert.equal(asked.length, 2);
   assert.deepEqual(asked[0]!.model, { model: "claude-haiku-5-5" });
   assert.match(asked[1]!.prompt, /README/);
@@ -35,17 +35,17 @@ test("ping runs 2 sessions and names the agent, the model and the cost", async (
 
 test("ping says when the cap stopped it", async () => {
   const { oc } = fakeRunner(["pong", new CapReached(3)]);
-  assert.match(bodyOf(await handlers["command:ping"]!.run(sampleContext(), oc, "/pr")), /Stopped at the cost cap of \$3\b/);
+  assert.match(bodyOf(await handlers["command:ping"]!.run(sampleContext(), oc, "/pr", "/result")), /Stopped at the cost cap of \$3\b/);
 });
 
 test("ping fails on another error", async () => {
   const { oc } = fakeRunner([new Error("no model")]);
-  await assert.rejects(handlers["command:ping"]!.run(sampleContext(), oc, "/pr"), /no model/);
+  await assert.rejects(handlers["command:ping"]!.run(sampleContext(), oc, "/pr", "/result"), /no model/);
 });
 
 const suggest = async (answer: string) => {
   const { oc, asked } = fakeRunner([answer]);
-  const body = bodyOf(await handlers.suggest!.run(sampleContext({ trigger: "suggest", command: null, commentText: "revew it" }), oc, "/pr"));
+  const body = bodyOf(await handlers.suggest!.run(sampleContext({ trigger: "suggest", command: null, commentText: "revew it" }), oc, "/pr", "/result"));
   return { body, prompt: asked[0]!.prompt };
 };
 

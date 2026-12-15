@@ -2,13 +2,15 @@ import type { Action, AgentResult, RunContext } from "./artifacts.ts";
 import { byWriter, reviewInputSchema, type ReviewResult } from "./findings.ts";
 import { handlerKey } from "./handlers.ts";
 import { encodeState, stripMarkers } from "./state.ts";
+import { InvalidResult } from "./steward.ts";
 import { AGENTS, type AgentName } from "./types.ts";
 
 type Conclusion = Extract<Action, { type: "check_run" }>["conclusion"];
 export interface CheckWrite { type: "check_run"; name: string; title: string; summary: string; text: string; conclusion: Conclusion }
 export type Write = { type: "comment"; body: string } | CheckWrite;
 
-export class InvalidResult extends Error {}
+// The class is in steward.ts: steward-git.ts needs it, and an import of this module would load the handlers in a loop.
+export { InvalidResult };
 
 const MAX_TEXT = 60_000;
 /** GitHub rejects a comment body or a check text above 65,535 characters. */
@@ -68,8 +70,13 @@ const REVIEW_KINDS: Record<string, ReviewResult["kind"][]> = {
   "command:feedback": ["feedback"],
 };
 
-/** A run that reviews has a review and nothing else. Each other run has none. */
+/** A run that reviews has a review and nothing else. Each other run has none. The same for a Steward run with a plan and its Steward part. */
 export function checkReviewResult(context: RunContext, result: AgentResult): void {
+  if (result.steward && context.agent !== "steward") throw new InvalidResult(`${context.agent} must not have a Steward part`);
+  if (context.agent === "steward" && context.input !== undefined) {
+    if (!result.steward) throw new InvalidResult("the Steward part is missing");
+    if (result.actions.length || result.state !== undefined) throw new InvalidResult("a Steward run must not have actions or a state");
+  }
   if (!REVIEW_KINDS[handlerKey(context)]) {
     if (result.review) throw new InvalidResult("this run must not have a review");
     return;

@@ -41,7 +41,7 @@ flowchart LR
 pr-agents/
   .github/workflows/
     run-agent.yml         # reusable (on: workflow_call), 1 for all agents: prepare, then execute.yml
-    execute.yml           # nested reusable: collect (Reviewer only), agent, publish
+    execute.yml           # nested reusable: collect (Reviewer and Steward), agent, publish
   packages/
     core/                 # router, command parser, state marker, GitHub client, budget, artifact schema, publish validator
     reviewer/             # find/verify/rank orchestrator, prompts
@@ -68,13 +68,13 @@ pr-agents/
 | Secret | Job that may read it |
 | --- | --- |
 | `<AGENT>_APP_KEY` | `prepare`, `collect`, `publish` only |
-| `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` | `route`, `prepare`, `publish` only |
+| `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` | `route`, `prepare`, `collect` (Steward), `publish` only |
 | `LANGFUSE_*` | `publish` only |
 | `MODEL_API_KEY` (capped) | `agent` only |
 
-## 4. The run model: 4 jobs per agent run, 5 for the Reviewer
+## 4. The run model: 4 jobs per agent run, 5 for the Reviewer and the Steward
 
-**Built in epic Platform:** `route` is part of `prepare`, so each run has 3 jobs. The concurrency group starts after `prepare` and covers `agent` and `publish` together (for the Reviewer also `collect`, as its first job), so an ignored event cannot cancel a running review.
+**Built in epic Platform:** `route` is part of `prepare`, so each run has 3 jobs. The concurrency group starts after `prepare` and covers `agent` and `publish` together (for the Reviewer and the Steward also `collect`, as its first job), so an ignored event cannot cancel a running review.
 
 The trust-split spike proved a 2-job split. Real agents also need inputs that require a token: CI logs, PR comments, earlier findings, `REVIEW.md` from the base branch. So each run has a trusted job before and after the untrusted one.
 
@@ -84,9 +84,9 @@ flowchart LR
   T --> R["route<br/>(trusted, read token)"]
   R -- "skip: draft, fork, bot PR (not Approvals),<br/>opt-out, no permission, budget" --> X["tip comment or<br/>'skipped' check"]
   R --> P["prepare<br/>(trusted, read token)"]
-  P -- "Reviewer only" --> CO["collect<br/>(trusted, read token,<br/>inside the concurrency group)"]
+  P -- "Reviewer and Steward" --> CO["collect<br/>(trusted, read token,<br/>inside the concurrency group)"]
   CO -- "artifact: context/" --> A
-  P -- "other agents: artifact: context/" --> A["agent<br/>(untrusted, NO GitHub token,<br/>capped model key)"]
+  P -- "Approvals: artifact: context/" --> A["agent<br/>(untrusted, NO GitHub token,<br/>capped model key)"]
   A -- "artifact: result/" --> PB["publish<br/>(trusted, write token)"]
   PB --> GH["GitHub: comments, checks,<br/>push, labels"]
   PB --> SB["Supabase"]
@@ -97,11 +97,11 @@ flowchart LR
 | --- | --- | --- | --- | --- |
 | `route` | trusted | event payload, commenter permission (live API), config from default branch, budget totals | nothing except a 👀 reaction or a skip notice | no |
 | `prepare` | trusted | PR metadata, diff, comments, reviews, CI logs, earlier state, `REVIEW.md`/`AGENTS.md`/policy from base branch | artifact `context/` | no |
-| `collect` | trusted | Reviewer only: review state, rules, known findings with threads, replies and reactions, the permission of each person who replied | artifact `context/` | no |
+| `collect` | trusted | Reviewer: review state, rules, known findings with threads, replies and reactions, the permission of each person who replied. Steward: the current PR, the checks and logs, the Reviewer findings, the Steward state in Supabase, and the plan | artifact `context/` | no |
 | `agent` | **untrusted** | `context/`, PR checkout | artifact `result/` | **yes** (Steward tests, lockfile tools) |
 | `publish` | trusted | `result/`, live PR state | GitHub, Supabase, Langfuse | no |
 
-**`collect` (Reviewer only).** It is the first job inside the concurrency group, so it starts after the earlier run has ended and sees all findings that run posted. `prepare` runs before the group and cannot promise this. Other agents have no `collect`. Design: Reviewer MVP.
+**`collect` (Reviewer and Steward).** It is the first job inside the concurrency group, so it starts after the earlier run has ended and sees all findings that run posted and all pushes that run made. `prepare` runs before the group and cannot promise this. Approvals has no `collect`. For the Steward, `collect` reads the PR again, saves signals, makes the plan and starts the row in `runs`; without work, the run ends there and no `agent` job starts. It needs Supabase and a token that can write labels and comments, and it runs no PR code. Design: Reviewer MVP and Steward MVP.
 
 **Rules that make the split safe:**
 1. `agent` has `permissions: {}` and no App key. It checks out with `persist-credentials: false` (trust-split spike: a write attempt returned 403).
@@ -120,17 +120,22 @@ The router is the `on:` block of the thin workflow plus `route` logic in `packag
 | Event | Reviewer | Steward | Approvals | Feedback |
 | --- | --- | --- | --- | --- |
 | `pull_request` opened, reopened, ready_for_review | run (mode `once`/`every_push`) | start watch (Steward auto-start) | evaluate | |
-| `pull_request` synchronize | run (`every_push`, Reviewer incremental scope) | check its work | re-evaluate (Approvals: after a push) | |
+| `pull_request` synchronize | run (`every_push`, Reviewer incremental scope) | push by a person: start the counts again, then plan; push by the Steward: nothing | re-evaluate (Approvals: after a push) | |
 | `pull_request` edited | | | re-evaluate (opt-out marker, body) | |
 | `pull_request` closed | | stop, remove labels | | **resolution judge, feedback, missed bugs, Steward and Approvals signals** |
 | `issue_comment` created | `@pr-agents review …` | `@pr-agents fix …`, `@pr-agents stop` | `@pr-agents approve`, `rerun approvals`, `resolve` | `@pr-agents feedback …` (explicit feedback) |
 | `pull_request_review`, `pull_request_review_comment` | replies to findings (Reviewer replies) | human review requests (Steward: human review comments) | re-evaluate (approval counting) | missed-bug candidates |
-| `workflow_run` completed, CI workflows listed by name | | fix failing or flaky check | | |
-| `check_run` completed, check `PR Agents Review` from the Reviewer App | | Important findings to fix (Steward: Reviewer findings) | evaluate with new `reviewer/code_review` (Approvals reads the Reviewer result) | |
-| `check_run` completed, `status` (non-Actions CI) | | fix failing check | | |
+| `workflow_run` completed, CI workflows listed by name | | plan: fix failing or flaky check | | |
+| `push` to any branch | | look for open PRs with a conflict, with this branch as base or head; send a `repository_dispatch` event for each (at most 3 for each push) | | |
+| `repository_dispatch` from the Steward App | | a normal run for the PR number in the event | | |
+| `pull_request` labeled, unlabeled (`pr-agents-steward-watching`) | | label added by a person with write access: start; label removed: stop | | |
+| `check_run` completed, check `PR Agents Review` from the Reviewer App | | plan: Important findings to fix (Steward: Reviewer findings) | evaluate with new `reviewer/code_review` (Approvals reads the Reviewer result) | |
+| `check_run` completed, `status` (non-Actions CI) | | plan: fix failing check | | |
 | `schedule` (nightly) | | | | missed bugs from reverts, rule mining for learned rules |
 
 **Approvals waits for Reviewer through `check_run`.** The Reviewer App creates its check run, so GitHub delivers the `check_run` event (tested in epic Platform). GitHub blocks this event only when Actions created the check suite. All agents share 1 thin workflow, and a `workflow_run` trigger on that workflow would start itself. When the check `PR Agents Review` completes, Approvals runs again and reads its output. The router accepts the check only from the Reviewer App.
+
+**Steward wake-up.** An event only wakes the Steward. The Steward reads the current PR and plans the work; it does not act on the content of the event. The new triggers `push`, `repository_dispatch`, `labeled` and `unlabeled` start only the `steward` job of the thin workflow, so they cost no jobs of the other agents. GitHub starts no `pull_request` workflow for a PR that has a conflict, so the `push` trigger finds such PRs. Design: Steward MVP.
 
 **Commands.** `route` parses only the first line of a new top-level comment, case-insensitive, with the prefix `@pr-agents`. It routes the text in the 3 layers of the PRD comment commands: exact words for `approve`, `stop` and `fix <instruction>`; a synonym table in `packages/core`; otherwise a Haiku 5.5 suggestion that runs nothing. It checks the commenter's permission live. Unknown commands get a help reply and nothing runs.
 
@@ -168,23 +173,25 @@ sequenceDiagram
 
 ```mermaid
 sequenceDiagram
-  participant R as route
   participant P as prepare
+  participant C as collect
   participant A as agent (OpenCode with shell)
   participant PB as publish
-  R->>R: watching? stopped? loop guards, push budget
-  R->>P: work items: failing checks, conflicts, Important findings, human requests, steering
-  P->>A: CI logs, comments, findings, steward instructions (base branch)
-  A->>A: per item: diagnose, edit, run tests, one local commit
-  A-->>PB: commits.bundle + actions.json (replies, progress, re-run requests)
-  PB->>PB: validate: head branch only, fast-forward only, no workflow files unless opted in, size, commit count
-  PB->>PB: push as pr-agents-steward, then post the undo command with each commit SHA (progress comments)
+  P->>P: run rules, then save a start, a stop or a person's push
+  P->>C: wake up for this PR (the runs of 1 PR wait in a queue)
+  C->>C: read the current PR and the counts from Supabase, list the problems, apply the loop guards
+  C->>A: plan, CI logs, findings, CLAUDE.md and AGENTS.md (default branch)
+  A->>A: for each problem: diagnose, edit, run tests, one local commit
+  A-->>PB: commits.bundle + 1 answer for each problem
+  PB->>PB: validate the bundle, then read the live state, the stop and the limits again
+  PB->>PB: push without force as pr-agents-steward, then post the undo command with each commit SHA
 ```
 
 - **Shell is allowed** in the `agent` job, because Steward must run tests and lockfile tools (Steward: failing check, lockfiles and generated files). The job has no GitHub token, so a hostile test can only reach the capped model key and the PR code.
 - **Merge conflicts:** `agent` merges the base branch locally; the merge commit travels in the bundle.
-- **Re-runs of flaky checks** are an action in `actions.json`; `publish` calls the Actions API with the Steward token.
-- **Loop guards** live in `route` and `publish`, with counts read from the state marker and Supabase, not from the model.
+- **Re-runs of flaky checks:** the agent answers `flaky`; `publish` calls the Actions API with the Steward token.
+- **Loop guards** live in `collect` and `publish`, with counts read from Supabase (the tables `steward_watches`, `steward_attempts` and `steward_signals`), not from the model and not from a comment. Without an answer of Supabase there is no push.
+- **Tokens.** Only `publish` makes a token with `contents: write` and `actions: write`. `prepare` makes a second token with `contents: write` only for a `push` event, because `repository_dispatch` needs it.
 - **Concurrency:** queue, not cancel, so a push is never half-published.
 
 ### 6.3 Approvals (deterministic, LLM only for classifiers)
@@ -230,7 +237,7 @@ flowchart LR
 | Agent | Where the hidden JSON marker lives | Why |
 | --- | --- | --- |
 | Reviewer | Output of its check run `PR Agents Review` | Only the Reviewer App can change its check run, so humans cannot edit the state (Proposal; the PRD allows comment or check output). |
-| Steward | Its "PR Steward" status comment | Comment is already there (Steward first comment). Users with write access can edit it; they already have write access, so the risk is low. |
+| Steward | Supabase (the tables `steward_watches`, `steward_attempts` and `steward_signals`). The "PR Steward" status comment has no hidden marker; its ID is a column of `steward_watches`. | The loop guard needs counts that a person cannot edit, and a stop must not depend on a comment. |
 | Approvals | Output of its check run `PR Agents Approvals` | Same reason as Reviewer. |
 
 For the Reviewer, the findings live in review threads. The marker holds only the findings that have no thread.
@@ -242,7 +249,9 @@ Check run output has a size limit (65,535 characters per text field), so the mar
 ```mermaid
 erDiagram
   runs ||--o{ findings : produces
-  runs ||--o{ steward_pushes : produces
+  runs ||--o{ steward_attempts : produces
+  steward_watches ||--o{ steward_attempts : "has"
+  steward_watches ||--o{ steward_signals : "has"
   runs ||--o{ approvals_decisions : produces
   findings ||--o{ feedback_events : receives
   findings ||--o| finding_outcomes : "judged as"
@@ -262,7 +271,7 @@ erDiagram
   }
 ```
 
-- Epic Platform creates only the table `runs`. Each later epic adds its own tables.
+- Epic Platform creates only the table `runs`. Each later epic adds its own tables. The Steward adds `steward_watches` (1 row for each PR), `steward_attempts` (1 row for each problem in a run) and `steward_signals` (1 row for each signal).
 - Only trusted jobs write, with the service key. Row-level security stays on for any other client.
 - **Budget (cost control):** `route` sums `runs.cost_usd` for the repo and month before it starts a run; the orchestrator stops at the per-run cap; the provider's key cap is the last hard limit.
 
@@ -290,7 +299,7 @@ erDiagram
 
 ## 9. Runtime cost and limits
 
-- **Jobs per event.** Up to 4 jobs per agent run (5 for the Reviewer), and up to 3 agents per event. Each job has about 20 to 40 seconds of start-up. Public repos have free Actions minutes; private repos pay for them. Merging `route` and `prepare` into one job, and skipping agents early in `route`, keeps the count down.
+- **Jobs per event.** Up to 4 jobs per agent run (5 for the Reviewer and the Steward), and up to 3 agents per event. Each job has about 20 to 40 seconds of start-up. Public repos have free Actions minutes; private repos pay for them. Merging `route` and `prepare` into one job, and skipping agents early in `route`, keeps the count down.
 - **Artifacts.** Upload and download add seconds per job. Keep `context/` small: send the diff and the files the diff touches, and let `agent` read the rest from its own checkout.
 - **GitHub API.** Each App installation has its own rate limit, so 3 Apps also spread the load.
 - **Model cost.** Per-run cap in the orchestrator, monthly cap per repo in `route`, provider key cap as the hard stop.
@@ -305,8 +314,8 @@ erDiagram
 | 2b | Parallel `opencode run --standalone` processes can fail to start ("Standalone server exited before reporting readiness", 1 of 5 runs in the OpenCode orchestration spike) | A finder is lost | Use one `opencode serve` per run with parallel sessions; this is the default since the OpenCode orchestration spike |
 | 2c | ~~Where evals run and where results are stored~~ | Resolved by the eval spike | A workflow in `pr-agents` runs the Langfuse experiment on a prompt or config push; scores and traces are stored in Langfuse Cloud. Next: a gate step that compares the run scores with the last `main` run (the offline replay threshold) |
 | 3 | `workflow_run` lists in each repo can go stale | Steward misses a CI failure | Stale-list warning (event router); a setup check in `pr-agents` that compares lists |
-| 4 | Comment-based Steward state can be edited by write users | Wrong loop counts | Keep loop counts in Supabase as the source of truth; the marker is a cache |
-| 5 | Supabase is a hard dependency of `route` (budget) | Supabase outage stops all agents | On a Supabase error, allow the run and rely on the per-run and key caps |
+| 4 | ~~Comment-based Steward state can be edited by write users~~ | Resolved by the Steward MVP design | The Steward state and loop counts are only in Supabase; the status comment has no marker |
+| 5 | Supabase is a hard dependency of `route` (budget) | Supabase outage stops all agents | On a Supabase error, allow the run and rely on the per-run and key caps. The Steward is the exception: without an answer of Supabase it does not push |
 | 6 | The resolution judge is an LLM | Wrong main metric | Spot-check 20 judged PRs by hand before trusting the dashboard |
 | 7 | Approvals scope is large (full policy language) | Long epics Approvals MVP and Approvals complete | Evaluator is pure code with a test table per Approvals rule; build the test cases from the Claude Approvals docs |
 | 8 | Reusable workflows from `pr-agents` must be callable from target repos | Setup failure | The target repos are public, so `pr-agents` is public too (a private repo's workflows are not callable from public repos); pin `@v1` tags; the run version records the SHA. Secrets stay in each target repo |
@@ -318,7 +327,7 @@ All 7 design calls below were confirmed by the owner. Sections that say **Propos
 1. Monorepo `pr-agents` with TypeScript on Node 24.
 2. 4 logical steps per run (`route`, `prepare`, `agent`, `publish`). `route` and `prepare` are 1 job.
 3. Approvals runs again when the Reviewer check completes. First decided with `workflow_run`; changed to `check_run` with the owner's approval of the Platform plan (13 Dec 2026).
-4. Reviewer and Approvals state in their check-run output; Steward state in its comment, with Supabase as the source of truth for counts.
+4. Reviewer and Approvals state in their check-run output; Steward state in Supabase only (changed by the Steward MVP design, 14 Dec 2026; first decided as a comment with Supabase for counts).
 5. Traces leave through `publish`, so the Langfuse key stays out of `agent`.
 6. The Steward App opens learned-rule PRs.
 7. The orchestrator is code that drives OpenCode sessions; prompts do not control the pipeline order.

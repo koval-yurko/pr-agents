@@ -1,5 +1,6 @@
 import type { AgentResult, RunContext } from "../src/artifacts.ts";
 import { loadConfig } from "../src/config.ts";
+import type { AttemptRow, StewardPlan, Watch } from "../src/steward.ts";
 import type { KnownFinding, NewFinding, ReviewInput, ReviewResult, ReviewState } from "../src/findings.ts";
 
 export const sampleContext = (over: Partial<RunContext> = {}): RunContext => ({
@@ -11,7 +12,7 @@ export const sampleContext = (over: Partial<RunContext> = {}): RunContext => ({
   commentText: "ping",
   commentId: "IC_5",
   repo: "o/r",
-  pr: { number: 7, title: "T", body: "B", author: "ann", headSha: "a".repeat(40), baseSha: "b".repeat(40), baseRef: "main", isFork: false, isDraft: false, createdAt: "2026-12-01T10:00:00Z" },
+  pr: { number: 7, title: "T", body: "B", author: "ann", headSha: "a".repeat(40), headRef: "feat", baseSha: "b".repeat(40), baseRef: "main", isFork: false, isDraft: false, createdAt: "2026-12-01T10:00:00Z" },
   actor: { login: "ann", permission: "write" },
   config: loadConfig(null, null).config,
   agentVersion: "c".repeat(40),
@@ -59,4 +60,17 @@ export const sampleState = (over: Partial<ReviewState> = {}): ReviewState => ({
 export const reviewContext = (input: Partial<ReviewInput> = {}, over: Partial<RunContext> = {}): RunContext => sampleContext({
   trigger: "pr_pushed", command: null, commentText: "", commentId: null,
   input: { reviewed: false, merged: false, state: null, known: [], rules: [], rulesLeftOut: [], reviewMdHash: null, ...input }, ...over,
+});
+
+export const sampleWatch = (over: Partial<Watch> = {}): Watch => ({
+  status: "watching", by_person: false, person_at: "2026-12-15T10:00:00Z", person_sha: null, fix_at: "2026-12-15T10:00:00Z", comment_id: null, ...over,
+});
+
+export const sampleAttempt = (over: Partial<AttemptRow> = {}): AttemptRow => ({
+  repo: "o/r", pr: 7, run_id: "run-1", key: "check:test", kind: "check", result: "pushed", head_sha: "a".repeat(40),
+  commit_sha: "c".repeat(40), text: "T", created_at: "2026-12-15T10:01:00Z", ...over,
+});
+
+export const samplePlan = (over: Partial<StewardPlan> = {}): StewardPlan => ({
+  problems: [{ kind: "conflict", key: "conflict", label: "merge conflict", earlier: [] }], rules: [], pushesInRow: 0, startedAt: "2026-12-15T11:00:00.000Z", ...over,
 });

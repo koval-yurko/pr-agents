@@ -5,6 +5,7 @@ on:
     inputs:
       agent: { type: string, required: true }
       app_id: { type: string, required: true }
+      own_app_ids: { type: string, required: true }
       collect: { type: string, required: true } # "true" or "false"
       run_id: { type: string, required: true }
       pr: { type: string, required: true }
@@ -25,10 +26,12 @@ jobs:
   collect:
     if: inputs.collect == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10 # the step limits are below it: a slow step fails, and publish then writes the check
+    timeout-minutes: 12 # the step limits are below it: a slow step fails, and publish then writes the check
     permissions: {}
     outputs:
       context_artifact_id: ${{ steps.context.outputs.artifact-id }}
+      run: ${{ steps.collect.outputs.run }}
+      head_sha: ${{ steps.collect.outputs.head_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,6 +48,7 @@ jobs:
         with: { artifact-ids: "${{ inputs.context_artifact_id }}", path: context }
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: app
+        if: inputs.agent != 'steward'
         with:
           client-id: ${{ inputs.app_id }} # the App ID works here too
           private-key: ${{ secrets.app_key }}
@@ -52,20 +56,39 @@ jobs:
           permission-pull-requests: read
           permission-issues: read
           permission-checks: read
-      - run: node pr-agents/packages/core/src/jobs/collect.ts
-        timeout-minutes: 5
+      # The Steward plans here: it reads checks, statuses and job logs, and it sets labels and the status comment.
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: steward
+        if: inputs.agent == 'steward'
+        with:
+          client-id: ${{ inputs.app_id }} # the App ID works here too
+          private-key: ${{ secrets.app_key }}
+          permission-contents: read
+          permission-checks: read
+          permission-statuses: read
+          permission-actions: read
+          permission-issues: write
+          permission-pull-requests: write
+      - id: collect
+        run: node pr-agents/packages/core/src/jobs/collect.ts
+        timeout-minutes: 8 # the Steward waits up to 60 s for the merge state and 2 minutes for a review, and it reads logs
         env:
           APP_ID: ${{ inputs.app_id }}
-          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug || steps.steward.outputs.app-slug }}
+          OWN_APP_IDS: ${{ inputs.own_app_ids }}
+          RUN_ID: ${{ inputs.run_id }}
           CONTEXT_DIR: ${{ github.workspace }}/context
-          GITHUB_APP_TOKEN: ${{ steps.app.outputs.token }}
+          GITHUB_APP_TOKEN: ${{ steps.app.outputs.token || steps.steward.outputs.token }}
+          SUPABASE_URL: ${{ secrets.supabase_url }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.supabase_service_key }}
       - id: context
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: "context-full-${{ inputs.agent }}", path: context/, overwrite: true }
   # Untrusted: it works on PR code. No GitHub permissions and 1 secret, the capped model key.
+  # It does not start when collect found no work.
   agent:
     needs: collect
-    if: ${{ !cancelled() && (needs.collect.result == 'success' || needs.collect.result == 'skipped') }}
+    if: ${{ !cancelled() && (needs.collect.result == 'success' || needs.collect.result == 'skipped') && needs.collect.outputs.run != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 40 # above the step limits plus the 25 minutes of agent.ts, for the same reason
     permissions: {}
@@ -90,7 +113,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
         with:
-          ref: ${{ inputs.head_sha }}
+          ref: ${{ needs.collect.outputs.head_sha || inputs.head_sha }} # the plan uses the head commit of collect
           path: pr
           # The Reviewer makes its diffs from the full history. Strings, because the number 0 counts as false.
           fetch-depth: ${{ inputs.collect == 'true' && '0' || '1' }}
@@ -108,9 +131,10 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: "result-${{ inputs.agent }}", path: result/, overwrite: true }
   # Trusted: it never checks out or runs PR code. It also runs after a cancel, to record the cost.
+  # Without work, collect ends the run and records nothing that publish must close.
   publish:
     needs: [collect, agent]
-    if: always()
+    if: ${{ always() && needs.collect.outputs.run != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions: {}
@@ -148,6 +172,15 @@ jobs:
           client-id: ${{ inputs.app_id }} # the App ID works here too
           private-key: ${{ secrets.app_key }}
           permission-contents: write
+      # Only the push and the new start of flaky jobs of the Steward use this token.
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: push
+        if: inputs.agent == 'steward'
+        with:
+          client-id: ${{ inputs.app_id }} # the App ID works here too
+          private-key: ${{ secrets.app_key }}
+          permission-contents: write
+          permission-actions: write
       - run: node pr-agents/packages/core/src/jobs/publish.ts
         env:
           AGENT: ${{ inputs.agent }}
@@ -157,11 +190,12 @@ jobs:
           APP_SLUG: ${{ steps.app.outputs.app-slug }}
           RUN_ID: ${{ inputs.run_id }}
           PR: ${{ inputs.pr }}
-          HEAD_SHA: ${{ inputs.head_sha }}
+          HEAD_SHA: ${{ needs.collect.outputs.head_sha || inputs.head_sha }}
           CONTEXT_DIR: ${{ github.workspace }}/context
           RESULT_DIR: ${{ github.workspace }}/result
           GITHUB_APP_TOKEN: ${{ steps.app.outputs.token }}
           RESOLVE_TOKEN: ${{ steps.resolve.outputs.token }}
+          SECOND_TOKEN: ${{ steps.push.outputs.token }}
           SUPABASE_URL: ${{ secrets.supabase_url }}
           SUPABASE_SERVICE_KEY: ${{ secrets.supabase_service_key }}
           LANGFUSE_BASE_URL: ${{ secrets.langfuse_base_url }}

@@ -1,11 +1,14 @@
 import { Octokit } from "@octokit/rest";
 import { PERMISSIONS, type Permission, type RunContext } from "./artifacts.ts";
+import type { FilePatch, PrCommit } from "../../steward/src/signals.ts";
 import type { CheckWrite } from "./publish-validate.ts";
 import type { PrFacts } from "./route.ts";
+import { DISPATCH_EVENT } from "./steward.ts";
+import type { RawChecks } from "./checks.ts";
 import { decodeState } from "./state.ts";
 import { AGENTS, type AgentName } from "./types.ts";
 
-export type PrData = PrFacts & Pick<RunContext["pr"], "title" | "baseSha" | "baseRef" | "createdAt"> & { merged: boolean };
+export type PrData = PrFacts & Pick<RunContext["pr"], "title" | "baseSha" | "baseRef" | "headRef" | "createdAt"> & { merged: boolean; labels: string[] };
 export type GitHub = ReturnType<typeof openGitHub>;
 
 /** shortcut: looks for a state on the newest 20 commits; raise it if a PR gets more pushes than that without a run. */
@@ -13,6 +16,41 @@ const STATE_COMMITS = 20;
 /** Newest commits plus the commits that force pushes removed. */
 const STATE_COMMITS_MAX = 50;
 const ANNOTATIONS_MAX = 50;
+const JOB_LOG_TIMEOUT_MS = 30_000;
+export const MERGEABLE_ASKS = 12;
+export const MERGEABLE_WAIT_MS = 5_000;
+
+/** What the list and the get of the API both give. */
+interface PullFields {
+  number: number; state: string; draft?: boolean; title: string; body: string | null; created_at: string;
+  user: { login: string; type: string } | null; labels: { name: string }[];
+  head: { sha: string; ref: string; repo: { full_name: string } | null }; base: { sha: string; ref: string };
+}
+
+function toPrData(data: PullFields, fullName: string, merged: boolean): PrData {
+  return {
+    number: data.number,
+    state: data.state as PrData["state"],
+    isDraft: data.draft ?? false,
+    // The head repo is null when the fork was deleted.
+    isFork: data.head.repo?.full_name !== fullName,
+    title: data.title,
+    body: data.body ?? "",
+    author: { login: data.user!.login, isBot: data.user!.type === "Bot" },
+    headSha: data.head.sha,
+    headRef: data.head.ref,
+    baseSha: data.base.sha,
+    baseRef: data.base.ref,
+    merged,
+    createdAt: data.created_at,
+    labels: data.labels.map((l) => l.name),
+  };
+}
+
+export const contextPr = (pr: PrData): RunContext["pr"] => ({
+  number: pr.number, title: pr.title, body: pr.body, author: pr.author.login, headSha: pr.headSha, headRef: pr.headRef,
+  baseSha: pr.baseSha, baseRef: pr.baseRef, isFork: pr.isFork, isDraft: pr.isDraft, createdAt: pr.createdAt,
+});
 
 export interface Thread {
   threadId: string; commentId: number; path: string; line: number; isResolved: boolean; body: string;
@@ -49,7 +87,7 @@ interface GqlThread {
     reactions: { nodes: { id: string; content: string; user: GqlActor | null }[] } }[] };
 }
 
-export function openGitHub(token: string, fullName: string, appId: number, fetch = globalThis.fetch, resolveToken?: string, appSlug = "") {
+export function openGitHub(token: string, fullName: string, appId: number, fetch = globalThis.fetch, secondToken?: string, appSlug = "") {
   const api = new Octokit({ auth: token, request: { fetch } });
   const [owner, repo] = fullName.split("/") as [string, string];
   const orNull = async <T>(call: Promise<T>): Promise<T | null> => {
@@ -57,6 +95,17 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
       return await call;
     } catch (e) {
       if ((e as { status?: number }).status === 404) return null;
+      throw e;
+    }
+  };
+
+  /** shortcut: the first 300 files of a change, and GitHub gives no patch for a very large file; read more pages when a signal needs them. */
+  const filePatches = async (call: Promise<{ data: { files?: { filename: string; patch?: string }[] } }>): Promise<FilePatch[]> => {
+    try {
+      return ((await call).data.files ?? []).flatMap((f) => (f.patch ? [{ path: f.filename, patch: f.patch }] : []));
+    } catch (e) {
+      // GitHub does not know the commit. The 2 calls have different answers for it.
+      if ([404, 422].includes((e as { status?: number }).status ?? 0)) return [];
       throw e;
     }
   };
@@ -76,21 +125,46 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
 
     async pr(number: number): Promise<PrData> {
       const { data } = await api.rest.pulls.get({ owner, repo, pull_number: number });
-      return {
-        number: data.number,
-        state: data.state,
-        isDraft: data.draft ?? false,
-        // The head repo is null when the fork was deleted.
-        isFork: data.head.repo?.full_name !== fullName,
-        title: data.title,
-        body: data.body ?? "",
-        author: { login: data.user.login, isBot: data.user.type === "Bot" },
-        headSha: data.head.sha,
-        baseSha: data.base.sha,
-        baseRef: data.base.ref,
-        merged: data.merged,
-        createdAt: data.created_at,
-      };
+      return toPrData(data, fullName, data.merged);
+    },
+
+    /** Same repo, base or head is the branch, newest update first. shortcut: reads the newest 100 open PRs, upgrade for a repo with more. */
+    async openPrs(branch: string): Promise<PrData[]> {
+      const { data } = await api.rest.pulls.list({ owner, repo, state: "open", sort: "updated", direction: "desc", per_page: 100 });
+      return data
+        .filter((p) => p.base.ref === branch || (p.head.ref === branch && p.head.repo?.full_name === fullName))
+        .map((p) => toPrData(p, fullName, false));
+    },
+
+    /** The REST field. null: GitHub did not calculate it yet. */
+    async mergeable(pr: number): Promise<boolean | null> {
+      const { data } = await api.rest.pulls.get({ owner, repo, pull_number: pr });
+      return data.mergeable;
+    },
+
+    /** Asks 12 times, 5 s apart. */
+    async waitMergeable(pr: number, wait: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))): Promise<boolean | null> {
+      for (let i = 0; ; i++) {
+        const state = await this.mergeable(pr);
+        if (state !== null || i === MERGEABLE_ASKS - 1) return state;
+        await wait(MERGEABLE_WAIT_MS);
+      }
+    },
+
+    async addLabel(pr: number, label: string): Promise<void> {
+      await api.rest.issues.addLabels({ owner, repo, issue_number: pr, labels: [label] });
+    },
+
+    async removeLabel(pr: number, label: string): Promise<void> {
+      await orNull(api.rest.issues.removeLabel({ owner, repo, issue_number: pr, name: label }));
+    },
+
+    /** Uses the second token: an event from the App token would start no workflow. */
+    async dispatch(payload: { pr: number; push: { before: string; after: string } | null }): Promise<void> {
+      if (!secondToken) throw new Error("dispatch needs the second token, and none was given");
+      await new Octokit({ auth: secondToken, request: { fetch } }).rest.repos.createDispatchEvent({
+        owner, repo, event_type: DISPATCH_EVENT, client_payload: payload,
+      });
     },
 
     async prForSha(sha: string): Promise<number | null> {
@@ -117,6 +191,30 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
     async comment(pr: number, body: string): Promise<void> {
       await api.rest.issues.createComment({ owner, repo, issue_number: pr, body });
     },
+
+    /** Edits the comment, or posts a new one when it is gone. Returns its ID. */
+    async upsertComment(pr: number, id: number | null, body: string): Promise<number> {
+      if (id !== null && await orNull(api.rest.issues.updateComment({ owner, repo, comment_id: id, body }))) return id;
+      return (await api.rest.issues.createComment({ owner, repo, issue_number: pr, body })).data.id;
+    },
+
+    /**
+     * The newest commits up to the head, oldest first. The list of the PR itself would give only its oldest 250.
+     * shortcut: 3 pages, also with commits of the base; read more when 1 push brings more commits than that.
+     */
+    async prCommits(headSha: string): Promise<PrCommit[]> {
+      let pages = 0;
+      const commits = await api.paginate(api.rest.repos.listCommits, { owner, repo, sha: headSha, per_page: 100 }, (r, done) => {
+        if (++pages === 3) done();
+        return r.data;
+      });
+      return commits.reverse().map(({ sha, commit: c }) => ({ sha, message: c.message, authorEmail: c.author?.email ?? "", date: c.committer?.date ?? c.author?.date ?? "" }));
+    },
+
+    /** The changes between 2 commits. [] when GitHub does not know a commit, for example after a force push. */
+    patches: (before: string, after: string) => filePatches(api.rest.repos.compareCommitsWithBasehead({ owner, repo, basehead: `${before}...${after}` })),
+
+    commitPatches: (sha: string) => filePatches(api.rest.repos.getCommit({ owner, repo, ref: sha })),
 
     async checkRun(headSha: string, check: Omit<CheckWrite, "type"> & { annotations?: Annotation[] }): Promise<void> {
       const { name, conclusion, title, summary, text, annotations } = check;
@@ -155,6 +253,87 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
       return threads;
     },
 
+    /** Every page of every source. An error throws: "no permission" must not read as "no checks". */
+    async rawChecks(sha: string): Promise<RawChecks> {
+      const [runs, combined, workflows] = await Promise.all([
+        api.paginate(api.rest.checks.listForRef, { owner, repo, ref: sha, filter: "all", per_page: 100 }),
+        // The answer has other fields than the list, so Octokit does not unwrap it alone.
+        api.paginate(api.rest.repos.getCombinedStatusForRef, { owner, repo, ref: sha, per_page: 100 }, (r) => (r.data as unknown as { statuses: { context: string; state: string; description: string | null; target_url: string | null; updated_at: string }[] }).statuses),
+        api.paginate(api.rest.actions.listWorkflowRunsForRepo, { owner, repo, head_sha: sha, per_page: 100 }),
+      ]);
+      return {
+        checkRuns: runs.map((c) => ({
+          id: c.id, name: c.name, status: c.status, conclusion: c.conclusion, startedAt: c.started_at,
+          appId: c.app?.id ?? 0, appSlug: c.app?.slug ?? "", suiteId: c.check_suite?.id ?? 0,
+          title: c.output.title ?? "", summary: c.output.summary ?? "", url: c.html_url ?? "",
+        })),
+        statuses: combined.map((s) => ({ context: s.context, state: s.state, description: s.description ?? "", url: s.target_url ?? "", updatedAt: s.updated_at })),
+        workflowRuns: workflows.map((w) => ({ id: w.id, name: w.name ?? "", suiteId: w.check_suite_id ?? 0, event: w.event })),
+      };
+    },
+
+    /** The end of the log of a job, whole lines, without timestamps and colour codes. "" when GitHub has no log. Throws on a timeout (30 s) or another error. */
+    async jobLog(jobId: number, maxBytes: number): Promise<string> {
+      const signal = AbortSignal.timeout(JOB_LOG_TIMEOUT_MS);
+      let location: string | undefined;
+      try {
+        // The answer is a redirect to a signed link. We follow it without our token.
+        const r = await api.request("GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs", { owner, repo, job_id: jobId, request: { redirect: "manual", signal } });
+        location = r.headers.location;
+      } catch (e) {
+        if ([404, 410].includes((e as { status?: number }).status ?? 0)) return "";
+        throw e;
+      }
+      if (!location) throw new Error("GitHub gave no location header for the log of a job");
+      const res = await fetch(location, { signal });
+      if (res.status === 404 || res.status === 410) return "";
+      if (!res.ok || !res.body) throw new Error(`GitHub log download failed (HTTP ${res.status})`);
+      // Keeps only the newest raw bytes, so the memory stays below about 8 times maxBytes plus 1 chunk.
+      const keep = maxBytes * 4;
+      let chunks: Buffer[] = [];
+      let size = 0;
+      let cut = false;
+      for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+        chunks.push(Buffer.from(chunk));
+        size += chunk.byteLength;
+        if (size > keep * 2) {
+          const all = Buffer.concat(chunks);
+          chunks = [all.subarray(-keep)];
+          size = keep;
+          cut = true;
+        }
+      }
+      let raw = Buffer.concat(chunks);
+      if (raw.length > keep) { raw = raw.subarray(-keep); cut = true; }
+      let k = 0;
+      while (cut && k < 3 && k < raw.length && (raw[k]! & 0xc0) === 0x80) k++;
+      const lines = raw.subarray(k).toString("utf8").split("\n");
+      // The first line of a cut log is only a part, unless it is the only one.
+      if (cut && lines.length > 1) lines.shift();
+      if (lines.at(-1) === "") lines.pop();
+      const clean = lines.map((l) => l.replace(/\r$/, "").replace(/^\uFEFF/, "").replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z ?/, "").replace(/\u001b\[[0-9;?]*[A-Za-z]/g, ""));
+      const out: string[] = [];
+      let total = 0;
+      for (const line of clean.reverse()) {
+        const bytes = Buffer.byteLength(line) + (out.length ? 1 : 0);
+        if (total + bytes > maxBytes) break;
+        out.unshift(line);
+        total += bytes;
+      }
+      if (out.length) return out.join("\n");
+      // The last line alone is longer than the limit: keep its end, on a character border.
+      const tail = Buffer.from(clean[0] ?? "").subarray(-maxBytes);
+      let j = 0;
+      while (j < 3 && (tail[j]! & 0xc0) === 0x80) j++;
+      return tail.subarray(j).toString("utf8");
+    },
+
+    /** Uses the second token: the App token may not rerun jobs. */
+    async rerunJob(jobId: number): Promise<void> {
+      if (!secondToken) throw new Error("rerunJob needs the second token, and none was given");
+      await new Octokit({ auth: secondToken, request: { fetch } }).rest.actions.reRunJobForWorkflowRun({ owner, repo, job_id: jobId });
+    },
+
     async changedPaths(pr: number): Promise<string[]> {
       const files = await api.paginate(api.rest.pulls.listFiles, { owner, repo, pull_number: pr, per_page: 100 });
       return files.map((f) => f.filename);
@@ -187,8 +366,8 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
 
     /** Uses the second token: the App token may not resolve threads. */
     async resolveThread(threadId: string): Promise<void> {
-      if (!resolveToken) throw new Error("resolveThread needs the second token, and none was given");
-      await new Octokit({ auth: resolveToken, request: { fetch } }).graphql(
+      if (!secondToken) throw new Error("resolveThread needs the second token, and none was given");
+      await new Octokit({ auth: secondToken, request: { fetch } }).graphql(
         "mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { id } } }", { id: threadId });
     },
 

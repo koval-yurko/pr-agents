@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { OPENCODE_CONFIG } from "../src/config.ts";
 import { withOpenCode } from "../src/opencode.ts";
+import { PERMISSIONS } from "../../steward/src/handler.ts";
 
 // The real OpenCode server with a local model, so the security settings are tested without a key.
 
@@ -111,4 +112,28 @@ test("the cap stops a session that does not end", async (t) => {
   const count = requests.length;
   await new Promise((r) => setTimeout(r, 500));
   assert.equal(requests.length, count);
+});
+
+test("the Steward session can run commands and edit, but not push", async (t) => {
+  const replies: Reply[] = [
+    { tool: "shell", args: { command: "echo ran > ran.txt" } },
+    { tool: "write", args: { path: "w.txt", content: "written" } },
+    { tool: "edit", args: { path: "w.txt", oldString: "written", newString: "edited" } },
+    { tool: "shell", args: { command: "git push origin x; touch pushed.txt" } },
+    { tool: "shell", args: { command: "cd . && git push origin x; touch pushed-cd.txt" } },
+    { tool: "shell", args: { command: "gh pr list; touch gh.txt" } },
+    { tool: "shell", args: { command: "git -C . push origin x; touch pushed-c.txt" } },
+    { tool: "shell", args: { command: "true; git push origin x; touch pushed-after.txt" } },
+    { text: "done" },
+  ];
+  const { requests, configFile } = await fakeModel(t, (n) => replies[n - 1]!);
+  const dir = hostileCheckout();
+  const run = await withOpenCode({ directory: dir, capUsd: 1, modelApiKey: "key", configFile, onUsage: () => {} },
+    (oc) => oc.ask({ ...ask, permissions: PERMISSIONS }));
+  assert.equal(run.value, "done");
+  assert.equal(readFileSync(join(dir, "ran.txt"), "utf8"), "ran\n");
+  assert.equal(readFileSync(join(dir, "w.txt"), "utf8"), "edited");
+  // "edit" also turns on opencode_worktree_remove, and no permission action turns it off. The shell can do more anyway.
+  assert.deepEqual(requests[0].tools.map((x: any) => x.function.name).sort(), ["edit", "glob", "grep", "opencode_worktree_remove", "read", "shell", "write"]);
+  for (const file of ["pushed.txt", "pushed-cd.txt", "gh.txt", "pushed-c.txt", "pushed-after.txt"]) assert.ok(!existsSync(join(dir, file)), `${file}: the command ran`);
 });

@@ -18,7 +18,7 @@ Sources: the requirement names come from the [PRD](PRD-opencode-pr-agents.md). T
 | Platform | none | done on 13 Dec 2026; the live fork test was dropped by decision |
 | Reviewer MVP | Platform | done |
 | Reviewer complete | Reviewer MVP | not started |
-| Steward MVP | Reviewer MVP | not started |
+| Steward MVP | Reviewer MVP | done on 15 Dec 2026; the live tests are in README "Proven mechanics" |
 | Steward complete | Steward MVP | not started |
 | Approvals MVP | Reviewer MVP | not started |
 | Approvals complete | Approvals MVP | not started |
@@ -92,7 +92,8 @@ Epics Reviewer complete, Steward MVP and Approvals MVP can run in parallel after
 - Auto-start, repo mode, labels, commands (`@pr-agents fix`, `@pr-agents stop`), opt-out marker.
 - Failing and flaky checks, merge conflicts, lockfiles and generated files.
 - Reviewer findings, the Approvals check.
-- Approach, first comment, progress comments with undo, commits (design: Steward).
+- Approach, 1 edited status comment, 1 new comment with undo for each push, commits (design: Steward).
+- The check for merge conflicts after each push to a branch.
 - Push scope, sandbox, comment intake, loop guard.
 - Steward signals.
 
@@ -108,6 +109,7 @@ Epics Reviewer complete, Steward MVP and Approvals MVP can run in parallel after
 - Human review comments: small, specific requests get a push, a reply and a resolved thread; large requests get a reply only.
 - Comment steering with `@pr-agents fix <instruction>`, repo instructions in `.pr-agents/steward.md`, priority, toggles.
 - The workflow-file opt-in and local mode `/steward`.
+- The branch update modes and automatic runs on drafts.
 
 **Done when:**
 - The Steward makes a small change that a human review comment asks for, and only replies to a large request.

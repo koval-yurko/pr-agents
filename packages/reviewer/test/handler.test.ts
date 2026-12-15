@@ -453,7 +453,7 @@ test("core has the handlers of the Reviewer, and each one gives its kind of resu
   for (const [key, kind] of [["reviewer:pr_opened", "review"], ["reviewer:pr_pushed", "review"], ["command:review", "review"], ["reviewer:pr_closed", "final"], ["command:feedback", "feedback"]] as const) {
     assert.equal(handlers[key], reviewerHandlers[key]);
     const { oc, asks } = runner();
-    const { actions, review } = await handlers[key]!.run(context(), oc, dir);
+    const { actions, review } = await handlers[key]!.run(context(), oc, dir, "/result");
     assert.deepEqual([actions, review!.kind], [[], kind]);
     assert.equal(handlers[key]!.collect === undefined, kind === "feedback");
     if (kind === "feedback") assert.equal(asks.length, 0);
@@ -470,8 +470,8 @@ test("collect of the handlers reads the PR with the name of the App", async () =
     appSlug: "our-app", readState: async () => null, reviewThreads: async (_: number, slug: string) => { slugs.push(slug); return []; },
     pr: async () => ({ merged: true }), changedPaths: async () => [], defaultBranchPaths: async () => [],
   };
-  const input = await reviewerHandlers["reviewer:pr_closed"]!.collect!(context(), gh as never);
-  assert.deepEqual(input, sampleInput({ merged: true }));
+  const out = await reviewerHandlers["reviewer:pr_closed"]!.collect!(context(), gh as never, {} as never);
+  assert.deepEqual(out, { input: sampleInput({ merged: true }) });
   assert.deepEqual(slugs, ["our-app"]);
 });
 
@@ -484,7 +484,7 @@ function wholeRun() {
   const checks: { id: number; sha: string; title: string; text: string }[] = [];
   const removed: string[] = [];
   const answer = (method: string, path: string, body: any): unknown => {
-    if (path.endsWith("/pulls/7")) return { number: 7, user: { login: "ann" }, head: { sha: "h", repo: null }, base: { sha: "b", ref: "main" }, merged: false };
+    if (path.endsWith("/pulls/7")) return { number: 7, user: { login: "ann" }, labels: [], head: { sha: "h", ref: "feat", repo: null }, base: { sha: "b", ref: "main" }, merged: false };
     if (path.endsWith("/pulls/7/commits")) return git(dir, "rev-list", "--reverse", "main..HEAD").split("\n").map((sha) => ({ sha }));
     if (path.endsWith("/pulls/7/files")) return [];
     if (path.endsWith("/permission")) return { permission: "write" };

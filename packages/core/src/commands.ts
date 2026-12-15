@@ -17,7 +17,7 @@ export const COMMAND_LIST: { name: Command["name"]; help: string }[] = [
   { name: "review always", help: "review each push to this PR" },
   { name: "review once", help: "review this PR once" },
   { name: "review stop", help: "stop the reviews of each push" },
-  { name: "fix", help: "start Steward on this PR; add text to give it an instruction" },
+  { name: "fix", help: "start Steward on this PR" },
   { name: "stop", help: "stop Steward on this PR" },
   { name: "approve", help: "ask Approvals for a decision" },
   { name: "rerun approvals", help: "check the approval policy again" },
@@ -39,6 +39,8 @@ const SYNONYMS = new Map<string, [Command["name"], Command["agent"]]>([
   ["review stop", ["review stop", "reviewer"]],
   ["rerun approvals", ["rerun approvals", "approvals"]],
   ["resolve", ["resolve", "approvals"]],
+  ["steward", ["fix", "steward"]],
+  ["watch", ["fix", "steward"]],
 ]);
 
 /** null: the comment is not for us. "unknown": it is for us, but only a suggestion may follow. */

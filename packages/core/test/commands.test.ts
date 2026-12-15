@@ -9,6 +9,8 @@ const table: [string, unknown][] = [
   ["@pr-agents approve", cmd("approve", "approvals")],
   ["@PR-Agents STOP", cmd("stop", "steward")],
   ["@pr-agents fix", cmd("fix", "steward")],
+  ["@pr-agents watch", cmd("fix", "steward")],
+  ["@pr-agents steward", cmd("fix", "steward")],
   ["@pr-agents fix Rename the Cart class", cmd("fix", "steward", "Rename the Cart class")],
   ["@pr-agents review", cmd("review", "reviewer")],
   ["@pr-agents do review", cmd("review", "reviewer")],
@@ -46,4 +48,8 @@ for (const [body, expected] of table) {
 
 test("each listed command is one that the parser knows", () => {
   for (const { name } of COMMAND_LIST) assert.equal(parseComment(`@pr-agents ${name}`)?.name, name);
+});
+
+test("the help of fix promises no instruction, because no text of a person reaches the model", () => {
+  assert.doesNotMatch(COMMAND_LIST.find((c) => c.name === "fix")!.help, /instruction|text/);
 });

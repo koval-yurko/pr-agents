@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { SessionUsage } from "../src/artifacts.ts";
-import { CapReached, type Client, redact, runSessions } from "../src/opencode.ts";
+import { CapReached, type Client, redact, runSessions, TimeReached } from "../src/opencode.ts";
 
-interface Plan { costs: number[]; outcome?: "succeeded" | "failed"; text?: string; noAnswer?: boolean }
+interface Plan { costs: number[]; outcome?: "succeeded" | "failed"; text?: string; noAnswer?: boolean; getFailsAt?: number }
 
 /** Each session.get moves a session 1 step through its costs. The last cost ends it. */
 function fakeClient(plans: Record<string, Plan>) {
@@ -24,6 +24,7 @@ function fakeClient(plans: Record<string, Plan>) {
       async get({ sessionID }: any) {
         const s = sessions.get(sessionID)!;
         if (!s.interrupted) s.step = Math.min(s.step + 1, s.plan.costs.length - 1);
+        if (s.step === s.plan.getFailsAt) throw new Error("the server does not answer");
         const ended = s.interrupted || s.step === s.plan.costs.length - 1;
         return {
           cost: s.plan.costs[Math.max(s.step, 0)]!,
@@ -92,6 +93,25 @@ test("after the cap no session starts, also when the handler catches the error",
     }
   });
   assert.deepEqual([run.status, run.value, log.created.length], ["cap_reached", "partial", 1]);
+});
+
+test("ask interrupts the session at its deadline and throws TimeReached", async () => {
+  const { client, log } = fakeClient({ a: { costs: Array(1000).fill(0.01) }, b: { costs: [0.01] } });
+  const run = await runSessions(client, options(), async (oc) => {
+    await assert.rejects(oc.ask({ ...ask("a"), deadline: Date.now() + 30 }), TimeReached);
+    // After the deadline no new session starts.
+    await assert.rejects(oc.ask({ ...ask("b"), deadline: Date.now() - 1 }), TimeReached);
+    return "kept";
+  });
+  assert.deepEqual([run.status, run.value, log.interrupted, log.created.length], ["done", "kept", ["a"], 1]);
+});
+
+test("an error of the runner interrupts the open session before it leaves ask", async () => {
+  const { client, log } = fakeClient({ a: { costs: Array(1000).fill(0.01), getFailsAt: 2 } });
+  await runSessions(client, options(), async (oc) => {
+    await assert.rejects(oc.ask(ask("a")), /the server does not answer/);
+    assert.deepEqual(log.interrupted, ["a"]);
+  });
 });
 
 test("a cap of 0 starts nothing", async () => {

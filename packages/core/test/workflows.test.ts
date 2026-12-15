@@ -35,29 +35,62 @@ const names = (value: unknown) => [...JSON.stringify(value).matchAll(/secrets\.(
 const tokens = (job: any) => (job.steps ?? []).filter((s: any) => s.uses?.startsWith("actions/create-github-app-token"));
 const asked = (step: any) => Object.fromEntries(Object.entries(step.with).filter(([k]) => k.startsWith("permission-")));
 
-test("the collect job has only read permissions and no model or Langfuse key", () => {
+test("the Reviewer collect token only reads, and the Steward one writes only labels and comments", () => {
   const { collect } = execute.jobs;
   assert.deepEqual(collect.permissions, {});
-  assert.deepEqual(names(collect), ["app_key"]);
-  assert.deepEqual(tokens(collect).map(asked), [
-    { "permission-contents": "read", "permission-pull-requests": "read", "permission-issues": "read", "permission-checks": "read" },
+  assert.deepEqual([...new Set(names(collect))].sort(), ["app_key", "supabase_service_key", "supabase_url"]);
+  assert.deepEqual(tokens(collect).map((s: any) => [s.if, asked(s)]), [
+    ["inputs.agent != 'steward'", { "permission-contents": "read", "permission-pull-requests": "read", "permission-issues": "read", "permission-checks": "read" }],
+    ["inputs.agent == 'steward'", {
+      "permission-contents": "read", "permission-checks": "read", "permission-statuses": "read", "permission-actions": "read",
+      "permission-issues": "write", "permission-pull-requests": "write",
+    }],
   ]);
 });
 
-test("only the resolve token asks for contents: write, and only in publish", () => {
+test("contents: write is asked for 3 times: resolve, push and dispatch, each alone in its step", () => {
   const writers = jobs.flatMap((job) => tokens(job).filter((s: any) => s.with["permission-contents"] === "write").map((step: any) => ({ job, step })));
-  assert.equal(writers.length, 1);
-  const { job, step } = writers[0]!;
-  assert.equal(job, execute.jobs.publish);
-  assert.equal(step.id, "resolve");
-  assert.deepEqual(asked(step), { "permission-contents": "write" });
-  assert.equal(step.if, "inputs.agent == 'reviewer'");
+  assert.deepEqual(writers.map(({ job, step }) => [job === run.jobs.prepare ? "prepare" : job === execute.jobs.publish ? "publish" : "other", step.id, step.if, asked(step)]), [
+    ["prepare", "dispatch", "inputs.agent == 'steward' && github.event_name == 'push'", { "permission-contents": "write" }],
+    ["publish", "resolve", "inputs.agent == 'reviewer'", { "permission-contents": "write" }],
+    ["publish", "push", "inputs.agent == 'steward'", { "permission-contents": "write", "permission-actions": "write" }],
+  ]);
   // An installation without the new permission must not stop the review.
-  assert.equal(step["continue-on-error"], true);
-  const users = jobs.flatMap((j) => j.steps ?? []).filter((s) => JSON.stringify(s).includes("steps.resolve."));
-  assert.deepEqual(users.map((s) => s.env?.RESOLVE_TOKEN), ["${{ steps.resolve.outputs.token }}"]);
+  assert.equal(writers[1]!.step["continue-on-error"], true);
+  const users = (id: string) => jobs.flatMap((j) => j.steps ?? []).filter((s) => JSON.stringify(s).includes(`steps.${id}.`)).map((s) => s.env);
+  assert.deepEqual(users("resolve").map((e) => e.RESOLVE_TOKEN), ["${{ steps.resolve.outputs.token }}"]);
+  assert.deepEqual(users("push").map((e) => [e.SECOND_TOKEN, e.RESOLVE_TOKEN]), [["${{ steps.push.outputs.token }}", "${{ steps.resolve.outputs.token }}"]]);
   // A token without a list of permissions gets all permissions of the App.
   for (const token of jobs.flatMap(tokens)) assert.notDeepEqual(asked(token), {});
+});
+
+test("the dispatch token exists only for a push event of the Steward", () => {
+  const users = run.jobs.prepare.steps.filter((s: any) => JSON.stringify(s).includes("steps.dispatch."));
+  assert.deepEqual(users.map((s: any) => [s.id, s.env.SECOND_TOKEN]), [["prepare", "${{ steps.dispatch.outputs.token }}"]]);
+  assert.equal(run.jobs.execute.with.own_app_ids, "${{ inputs.own_app_ids }}");
+});
+
+test("agent and publish do not start when collect found no work", () => {
+  const { collect, agent, publish } = execute.jobs;
+  assert.deepEqual(collect.outputs, {
+    context_artifact_id: "${{ steps.context.outputs.artifact-id }}", run: "${{ steps.collect.outputs.run }}", head_sha: "${{ steps.collect.outputs.head_sha }}",
+  });
+  const step = collect.steps.find((s: any) => s.id === "collect");
+  assert.equal(step.env.RUN_ID, "${{ inputs.run_id }}");
+  assert.equal(step.env.OWN_APP_IDS, "${{ inputs.own_app_ids }}");
+  assert.equal(step.env.SUPABASE_URL, "${{ secrets.supabase_url }}");
+  assert.equal(step.env.SUPABASE_SERVICE_KEY, "${{ secrets.supabase_service_key }}");
+  for (const job of [agent, publish]) assert.match(job.if, /needs\.collect\.outputs\.run != 'false'/);
+  // The plan uses the head commit of collect. Without collect, the commit of prepare.
+  const head = "${{ needs.collect.outputs.head_sha || inputs.head_sha }}";
+  assert.equal(agent.steps.find((s: any) => s.with?.path === "pr").with.ref, head);
+  assert.equal(publish.steps.find((s: any) => s.env?.HEAD_SHA).env.HEAD_SHA, head);
+});
+
+test("the result artifact holds the whole result folder, with commits.bundle", () => {
+  const upload = execute.jobs.agent.steps.find((s: any) => s.id === "result");
+  assert.equal(upload.with.path, "result/");
+  assert.equal(upload.if, "always()");
 });
 
 test("only the agent job checks out the PR, and it has no token", () => {
@@ -79,9 +112,9 @@ test("collect runs inside the concurrency group, and agent only after a good or 
   const { collect, agent, publish } = execute.jobs;
   assert.equal(collect.if, "inputs.collect == 'true'");
   assert.equal(agent.needs, "collect");
-  assert.equal(agent.if, "${{ !cancelled() && (needs.collect.result == 'success' || needs.collect.result == 'skipped') }}");
+  assert.equal(agent.if, "${{ !cancelled() && (needs.collect.result == 'success' || needs.collect.result == 'skipped') && needs.collect.outputs.run != 'false' }}");
   assert.deepEqual(publish.needs, ["collect", "agent"]);
-  assert.equal(publish.if, "always()");
+  assert.equal(publish.if, "${{ always() && needs.collect.outputs.run != 'false' }}");
 });
 
 test("agent and publish use the full context, or the context of prepare when there is none", () => {
@@ -94,6 +127,9 @@ test("agent and publish use the full context, or the context of prepare when the
 test("a slow step of collect or agent fails before its job reaches the time limit", () => {
   // A job at its limit counts as cancelled, and then publish writes no check.
   const SCRIPT_LIMIT = 25; // agent.ts stops itself
+  // The Steward collect waits up to 60 s for the merge state and 2 minutes for a review, and it reads the logs.
+  assert.equal(execute.jobs.collect.steps.find((s: any) => s.id === "collect")["timeout-minutes"], 8);
+  assert.equal(execute.jobs.collect["timeout-minutes"], 12);
   for (const [job, ownLimit] of [[execute.jobs.collect, 0], [execute.jobs.agent, SCRIPT_LIMIT]]) {
     const slow = job.steps.filter((s: any) => s.run?.includes("npm ci") || s.run?.includes("collect.ts") || s.with?.path === "pr");
     assert.equal(slow.length, 2);
@@ -114,4 +150,43 @@ test("bot and fork PRs start no job, because GitHub gives them no secrets", () =
     assert.match(job.if, /github\.event\.pull_request\.user\.type != 'Bot'/);
     assert.match(job.if, /github\.event\.pull_request\.head\.repo\.full_name == github\.repository/);
   }
+});
+
+// Evaluates the `if` of a template job like GitHub: a missing property is null, and text comparisons ignore case.
+const starts = (job: string, github: any) => {
+  const get = (path: string) => path.split(".").slice(1).reduce((v: any, k) => v?.[k], github) ?? null;
+  const lower = (v: unknown) => (typeof v === "string" ? v.toLowerCase() : v);
+  const code = thin.jobs[job].if
+    .replace(/github(\.[\w-]+)+/g, (m: string) => `lower(get(${JSON.stringify(m)}))`)
+    .replace(/'([^']*)'/g, (_: string, t: string) => JSON.stringify(t.toLowerCase()));
+  return Boolean(new Function("get", "lower", "startsWith", `return (${code});`)(get, lower, (a: unknown, b: string) => String(a ?? "").startsWith(b)));
+};
+const pr = { head: { repo: { full_name: "o/r" } }, user: { type: "User" } };
+const person = { type: "User" };
+const event = (event_name: string, ev: object) => ({ event_name, repository: "o/r", event: { sender: person, ...ev } });
+
+test("a push, a dispatch and a label start only the steward job", () => {
+  assert.deepEqual(thin.on.push, { branches: ["**"] });
+  assert.deepEqual(thin.on.repository_dispatch, { types: ["pr-agents-steward"] });
+  assert.ok(thin.on.pull_request.types.includes("labeled") && thin.on.pull_request.types.includes("unlabeled"));
+  const label = { name: "pr-agents-steward-watching" };
+  for (const github of [
+    event("push", { ref: "refs/heads/main" }),
+    event("repository_dispatch", { action: "pr-agents-steward", client_payload: { pr: 1 }, sender: { type: "Bot" } }),
+    event("pull_request", { action: "labeled", label, pull_request: pr }),
+    event("pull_request", { action: "unlabeled", label, pull_request: pr }),
+  ]) {
+    assert.deepEqual(Object.keys(thin.jobs).filter((job) => starts(job, github)), ["steward"], JSON.stringify(github));
+  }
+  const opened = event("pull_request", { action: "opened", pull_request: pr });
+  assert.deepEqual(Object.keys(thin.jobs).filter((job) => starts(job, opened)), ["reviewer", "steward", "approvals"]);
+});
+
+test("only the watching label from a person starts the steward job", () => {
+  const labeled = (action: string, name: string, sender: object) => event("pull_request", { action, label: { name }, sender, pull_request: pr });
+  assert.ok(starts("steward", labeled("labeled", "pr-agents-steward-watching", person)));
+  assert.ok(starts("steward", labeled("unlabeled", "pr-agents-steward-watching", person)));
+  assert.ok(!starts("steward", labeled("labeled", "pr-agents-steward-working", person)));
+  assert.ok(!starts("steward", labeled("unlabeled", "bug", person)));
+  assert.ok(!starts("steward", labeled("unlabeled", "pr-agents-steward-watching", { type: "Bot" })));
 });

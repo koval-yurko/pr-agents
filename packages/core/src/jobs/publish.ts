@@ -8,6 +8,9 @@ import { checkReviewResult, type CheckWrite, InvalidResult, planWrites, type Wri
 import { type Published, publishReview, type ReviewGitHub } from "../review-publish.ts";
 import { closeScores, sendScores as realSendScores } from "../scores.ts";
 import { type FeedbackRow, type FindingRow, openStore, type RunEnd, type Store } from "../store.ts";
+import { type Remote } from "../steward-git.ts";
+import { publishSteward, type StewardPublishGitHub } from "../steward-publish.ts";
+import { stewardPlanSchema, type StewardResult, WORK_LABEL } from "../steward.ts";
 import { sendTrace as realSendTrace } from "../traces.ts";
 import { type AgentName, AGENTS } from "../types.ts";
 
@@ -20,8 +23,10 @@ export interface PublishInput {
   runUrl: string;
   /** The outputs of prepare. The agent job cannot change them. */
   expected: { agent: string; runId: string; pr: number; headSha: string };
-  gh: Pick<GitHub, "comment"> & ReviewGitHub;
+  gh: Pick<GitHub, "comment"> & ReviewGitHub & StewardPublishGitHub;
   store: Omit<Store, "monthCost" | "startRun">;
+  /** The Steward pushes here. */
+  remote: Remote;
   sendTrace?: typeof realSendTrace;
   sendScores?: typeof realSendScores;
 }
@@ -85,11 +90,20 @@ export async function publish(input: PublishInput): Promise<void> {
     throw new Error("the context does not match the outputs of prepare");
   }
 
+  /** The Steward removes its working label also after a failure or a cancel. A failed collect made no plan, so it reports nothing. */
+  const steward = async (result: StewardResult | null, cancelled: boolean): Promise<{ status: "done" | "invalid_result"; githubError: unknown }> => {
+    const plan = stewardPlanSchema.safeParse(context.input).data;
+    if (plan) return publishSteward({ context, plan, result, cancelled, resultDir: input.resultDir, runUrl: input.runUrl, gh, store, remote: input.remote });
+    return { status: "done", githubError: await gh.removeLabel(context.pr.number, WORK_LABEL).then(() => undefined, (e: unknown) => e) };
+  };
+
   // The first step of the agent job writes a result, so a cancelled job without one never started.
   const neverStarted = input.agentJob === "skipped" || (input.agentJob === "cancelled" && !existsSync(join(input.resultDir, "result.json")));
   // Only a failed collect or a cancel skips the agent job.
   if (neverStarted && input.collectJob !== "failure") {
+    const { githubError } = context.agent === "steward" ? await steward(null, true) : { githubError: undefined };
     await store.finishRun(context.runId, { status: "cancelled", cost_usd: 0, cost_estimated: true });
+    if (githubError) throw githubError;
     return;
   }
 
@@ -123,6 +137,14 @@ export async function publish(input: PublishInput): Promise<void> {
   }
 
   let githubError: unknown;
+  if (context.agent === "steward") {
+    // A run that stopped at the cap still has its complete fixes.
+    const out = await steward(status === "done" || status === "cap_reached" ? result!.steward ?? null : null, status === "cancelled");
+    if (out.status === "invalid_result") status = out.status;
+    githubError = out.githubError;
+    // publishSteward writes its own failure comment.
+    writes = [];
+  }
   let posted: Published["findings"] = [];
   try {
     for (const write of writes) {
@@ -176,8 +198,10 @@ if (import.meta.main) {
     agentJob: env.AGENT_JOB!,
     runUrl: `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`,
     expected: { agent: env.AGENT as AgentName, runId: env.RUN_ID!, pr: Number(env.PR), headSha: env.HEAD_SHA! },
-    gh: openGitHub(env.GITHUB_APP_TOKEN!, env.GITHUB_REPOSITORY!, Number(env.APP_ID), undefined, env.RESOLVE_TOKEN, env.APP_SLUG),
+    // The second token: the Reviewer resolves threads with it, the Steward pushes and starts jobs again.
+    gh: openGitHub(env.GITHUB_APP_TOKEN!, env.GITHUB_REPOSITORY!, Number(env.APP_ID), undefined, env.RESOLVE_TOKEN || env.SECOND_TOKEN, env.APP_SLUG),
     store: openStore(env.SUPABASE_URL ?? "", env.SUPABASE_SERVICE_KEY ?? ""),
+    remote: { url: `https://github.com/${env.GITHUB_REPOSITORY}.git`, token: env.SECOND_TOKEN || null },
   });
   // The Langfuse exporter can keep a timer alive after an error.
   process.exit(0);

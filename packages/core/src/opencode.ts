@@ -17,8 +17,11 @@ export type Usage = AgentResult["usage"];
 export interface PermissionRule { action: string; resource: string; effect: "allow" | "deny" }
 
 export interface Runner {
-  /** Runs 1 session and returns its last answer. Safe to call in parallel. Throws CapReached at the cost cap. */
-  ask(input: { name: string; model: ModelChoice; prompt: string; permissions?: PermissionRule[] }): Promise<string>;
+  /**
+   * Runs 1 session and returns its last answer. Safe to call in parallel. Throws CapReached at the cost cap.
+   * `deadline` is in ms since 1970: then the session is interrupted and ask throws TimeReached.
+   */
+  ask(input: { name: string; model: ModelChoice; prompt: string; permissions?: PermissionRule[]; deadline?: number }): Promise<string>;
   /** The cost of the run until now. */
   costUsd(): number;
 }
@@ -42,6 +45,12 @@ export interface RunOutcome<T> {
 export class CapReached extends Error {
   constructor(capUsd: number) {
     super(`the run reached its cost cap of $${capUsd}`);
+  }
+}
+
+export class TimeReached extends Error {
+  constructor() {
+    super("the session reached its deadline");
   }
 }
 
@@ -125,8 +134,9 @@ export async function runSessions<T>(client: Client, options: SessionOptions, fn
     return new CapReached(capUsd);
   };
 
-  const run: Runner["ask"] = async ({ name, model, prompt, permissions }) => {
+  const run: Runner["ask"] = async ({ name, model, prompt, permissions, deadline = Infinity }) => {
     if (usage().costUsd >= capUsd) throw reachCap();
+    if (Date.now() >= deadline) throw new TimeReached();
     const { id: sessionID } = await client.session.create({
       title: name,
       location: { directory },
@@ -140,30 +150,43 @@ export async function runSessions<T>(client: Client, options: SessionOptions, fn
     sessions.push(entry);
     unpriced.add(sessionID);
     report();
-    await client.session.prompt({ sessionID, text: prompt });
+    let ended = false;
+    try {
+      await client.session.prompt({ sessionID, text: prompt });
 
-    // shortcut: the cap is checked between model steps, so each open session can pass it by 1 step;
-    // a hard stop needs a limit at the model provider.
-    let interrupted = false;
-    for (;;) {
-      await sleep(pollMs);
-      const info = await client.session.get({ sessionID });
-      Object.assign(entry, {
-        costUsd: info.cost, endedAt: info.time.updated,
-        inputTokens: info.tokens.input, outputTokens: info.tokens.output, cacheReadTokens: info.tokens.cache.read,
-      });
-      if (info.cost > 0 || info.outcome) unpriced.delete(sessionID);
-      // No usage from the provider or no price: the cap cannot work, so count the full cap.
-      if (info.cost === 0 && (info.outcome === "succeeded" || (await hasFreeStep(client, sessionID)))) noUsage = true;
-      if (info.outcome) entry.output = await lastAnswer(client, sessionID);
-      report();
+      // shortcut: the cap is checked between model steps, so each open session can pass it by 1 step;
+      // a hard stop needs a limit at the model provider.
+      let interrupted: "cap" | "time" | null = null;
+      for (;;) {
+        await sleep(pollMs);
+        const info = await client.session.get({ sessionID });
+        Object.assign(entry, {
+          costUsd: info.cost, endedAt: info.time.updated,
+          inputTokens: info.tokens.input, outputTokens: info.tokens.output, cacheReadTokens: info.tokens.cache.read,
+        });
+        if (info.cost > 0 || info.outcome) unpriced.delete(sessionID);
+        // No usage from the provider or no price: the cap cannot work, so count the full cap.
+        if (info.cost === 0 && (info.outcome === "succeeded" || (await hasFreeStep(client, sessionID)))) noUsage = true;
+        if (info.outcome) {
+          ended = true;
+          entry.output = await lastAnswer(client, sessionID);
+        }
+        report();
 
-      if (info.outcome === "succeeded") return entry.output;
-      if (info.outcome) throw interrupted && !stopped ? reachCap() : new Error(`the session "${name}" ended as ${info.outcome}`);
-      if (!interrupted && (stopped || usage().costUsd >= capUsd)) {
-        interrupted = true;
-        await client.session.interrupt({ sessionID });
+        if (info.outcome === "succeeded") return entry.output;
+        if (info.outcome) {
+          if (interrupted === "time" && !stopped) throw new TimeReached();
+          throw interrupted === "cap" && !stopped ? reachCap() : new Error(`the session "${name}" ended as ${info.outcome}`);
+        }
+        if (!interrupted && (stopped || usage().costUsd >= capUsd || Date.now() >= deadline)) {
+          interrupted = stopped || usage().costUsd >= capUsd ? "cap" : "time";
+          await client.session.interrupt({ sessionID });
+        }
       }
+    } catch (e) {
+      // An error of the runner itself: the session must not change files after ask ends.
+      if (!ended) await client.session.interrupt({ sessionID }).catch(() => {});
+      throw e;
     }
   };
   const ask: Runner["ask"] = (input) => {

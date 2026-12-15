@@ -1,6 +1,8 @@
 import { createClient } from "@supabase/supabase-js";
-import type { Permission, Trigger } from "./artifacts.ts";
+import type { Permission, RunContext, Trigger } from "./artifacts.ts";
+import type { Stage } from "./config.ts";
 import type { Category, Severity } from "./findings.ts";
+import type { AttemptRow, SignalRow, Watch } from "./steward.ts";
 import type { AgentName } from "./types.ts";
 
 export interface RunStart {
@@ -17,6 +19,12 @@ export interface RunStart {
   cap_usd: number;
   trace_id: string;
 }
+
+/** The row of a run that starts now. */
+export const runStart = (c: RunContext, stage: Stage): RunStart => ({
+  id: c.runId, repo: c.repo, pr: c.pr.number, agent: c.agent, trigger: c.trigger, head_sha: c.pr.headSha, agent_version: c.agentVersion,
+  model: c.config.models[stage].model, level: null, review_md_hash: null, cap_usd: c.config.capsUsd[c.agent], trace_id: c.traceId,
+});
 
 export interface RunEnd {
   status: "done" | "cap_reached" | "failed" | "cancelled" | "invalid_result";
@@ -72,7 +80,8 @@ export interface FeedbackRow {
 export interface Store {
   /** Cost of the repo in this UTC month. null: Supabase did not answer. */
   monthCost(repo: string): Promise<number | null>;
-  startRun(run: RunStart): Promise<void>;
+  /** false: not saved. */
+  startRun(run: RunStart): Promise<boolean>;
   finishRun(id: string, end: RunEnd): Promise<void>;
   /** Does not change existing rows. false, here and below: not saved. */
   saveFindings(rows: FindingRow[]): Promise<boolean>;
@@ -82,7 +91,20 @@ export interface Store {
   saveFeedback(rows: FeedbackRow[]): Promise<boolean>;
   /** Cost of all finished Reviewer runs of the PR without `exceptRun`. null: Supabase did not answer. */
   prCost(repo: string, pr: number, exceptRun: string): Promise<number | null>;
+  /** "none": Supabase answered and has no row. null: Supabase did not answer. */
+  watch(repo: string, pr: number): Promise<Watch | "none" | null>;
+  /** Creates the row, or changes only the given fields. With `unlessStopped`, a row with the status `stopped` stays as it is. */
+  saveWatch(repo: string, pr: number, change: Partial<Watch>, unlessStopped?: true): Promise<boolean>;
+  /** The newest 1000 rows of each table, oldest first. */
+  history(repo: string, pr: number): Promise<{ attempts: AttemptRow[]; signals: SignalRow[] } | null>;
+  /** Replaces the rows with the same run and key. */
+  saveAttempts(rows: AttemptRow[]): Promise<boolean>;
+  /** Keeps existing rows, so `at` stays the first time. */
+  saveSignals(rows: SignalRow[]): Promise<boolean>;
 }
+
+/** The default limit of PostgREST. Without an order, it could cut the newest rows. */
+const HISTORY_ROWS = 1000;
 
 /** No method throws: without Supabase the agents still run, and the caps per run and per key stay. */
 export function openStore(url: string, key: string, timeoutMs = 5_000): Store {
@@ -113,7 +135,10 @@ export function openStore(url: string, key: string, timeoutMs = 5_000): Store {
       return typeof cost === "number" ? cost : null;
     },
     async startRun(run) {
-      await call("run start", (db) => db.from("runs").insert(run));
+      return await call("run start", async (db) => {
+        const { error } = await db.from("runs").insert(run);
+        return { data: true, error };
+      }) ?? false;
     },
     async finishRun(id, end) {
       await call("run end", (db) => db.from("runs").update({ ...end, finished_at: new Date().toISOString() }).eq("id", id));
@@ -126,6 +151,29 @@ export function openStore(url: string, key: string, timeoutMs = 5_000): Store {
         .eq("repo", repo).eq("pr", pr).eq("agent", "reviewer").neq("id", exceptRun).not("cost_usd", "is", null));
       return rows && rows.reduce((sum, r) => sum + r.cost_usd, 0);
     },
+    async watch(repo, pr) {
+      const rows = await call<Watch[]>("watch read", (db) => db.from("steward_watches")
+        .select("status,by_person,person_at,person_sha,fix_at,comment_id").eq("repo", repo).eq("pr", pr) as PromiseLike<{ data: Watch[]; error: unknown }>);
+      return rows && (rows[0] ?? "none");
+    },
+    // A merge upsert writes only the given columns, so the other fields of an existing row stay.
+    async saveWatch(repo, pr, change, unlessStopped) {
+      if (!unlessStopped) return save("steward_watches", [{ repo, pr, ...change }], "repo,pr");
+      // The database decides, so a stop that another job saved a moment ago cannot be overwritten.
+      const inserted = await save("steward_watches", [{ repo, pr, ...change }], "repo,pr", true);
+      return inserted && await call("watch update", async (db) => {
+        const { error } = await db.from("steward_watches").update(storable(change)).eq("repo", repo).eq("pr", pr).neq("status", "stopped");
+        return { data: true, error };
+      }) === true;
+    },
+    async history(repo, pr) {
+      const read = <T>(table: string, time: string) => call<T[]>(`${table} read`, (db) => db.from(table).select("*").eq("repo", repo).eq("pr", pr)
+        .order(time, { ascending: false }).limit(HISTORY_ROWS) as PromiseLike<{ data: T[]; error: unknown }>);
+      const [attempts, signals] = await Promise.all([read<AttemptRow>("steward_attempts", "created_at"), read<SignalRow>("steward_signals", "at")]);
+      return attempts && signals && { attempts: attempts.reverse(), signals: signals.reverse() };
+    },
+    saveAttempts: (rows) => save("steward_attempts", rows, "repo,pr,run_id,key"),
+    saveSignals: (rows) => save("steward_signals", rows, "repo,pr,commit_sha,kind", true),
   };
 }
 

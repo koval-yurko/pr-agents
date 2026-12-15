@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { type AgentResult, readArtifact, type RunContext, writeArtifact } from "../src/artifacts.ts";
 import { ConfigError } from "../src/config.ts";
 import { type GitHub, InvalidReviewComment, type PrData } from "../src/github.ts";
-import type { Handler } from "../src/handlers.ts";
+import type { Collected, CollectTools, Handler } from "../src/handlers.ts";
 import { runAgent } from "../src/jobs/agent.ts";
 import { collect } from "../src/jobs/collect.ts";
 import { prepare, type PrepareInput } from "../src/jobs/prepare.ts";
@@ -14,7 +14,8 @@ import { publish, type PublishInput } from "../src/jobs/publish.ts";
 import type { withOpenCode } from "../src/opencode.ts";
 import type { CloseScores } from "../src/scores.ts";
 import type { FeedbackRow, FindingRow, OutcomeRow, Store } from "../src/store.ts";
-import { reviewContext, sampleContext, sampleFinding, sampleKnown, sampleResult, sampleReview } from "./samples.ts";
+import { WATCH_LABEL, WORK_LABEL } from "../src/steward.ts";
+import { reviewContext, sampleContext, sampleFinding, sampleKnown, samplePlan, sampleResult, sampleReview } from "./samples.ts";
 
 const dir = () => mkdtempSync(join(tmpdir(), "job-"));
 
@@ -26,7 +27,7 @@ function recorder() {
 }
 const prData = (over: Partial<PrData> = {}): PrData => ({
   number: 7, state: "open", isDraft: false, isFork: false, title: "T", body: "", author: { login: "ann", isBot: false },
-  headSha: "h", baseSha: "b", baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", ...over,
+  headSha: "h", headRef: "feat", baseSha: "b", baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", labels: [], ...over,
 });
 
 function setup(over: Partial<PrepareInput> = {}, gh: Partial<GitHub> = {}, store: Partial<Store> = {}) {
@@ -42,7 +43,7 @@ function setup(over: Partial<PrepareInput> = {}, gh: Partial<GitHub> = {}, store
       pr: async () => prData(), prForSha: async () => 7, permission: async () => "write", defaultBranchFile: async () => null,
       readState: async () => ({ last: "x" }), react: r.add("react"), comment: r.add("comment"), checkRun: r.add("checkRun"), ...gh,
     },
-    store: { monthCost: async () => 0, startRun: r.add("startRun"), ...store },
+    store: { monthCost: async () => 0, startRun: async (run) => { await r.add("startRun")(run); return true; }, ...store },
     ...over,
   };
   return { r, input };
@@ -76,7 +77,7 @@ test("an automatic run gets the state and no reaction", async () => {
 });
 
 test("prepare says if the run needs collect, and then does not read the state", async () => {
-  const collecting: Handler = { ...noop, collect: async () => ({}) };
+  const collecting: Handler = { ...noop, collect: async () => ({ input: {} }) };
   const { input } = setup({ ...pushEvent, handlers: { "reviewer:pr_pushed": collecting } }, { readState: () => assert.fail("readState") });
   assert.equal((await prepare(input)).collect, "true");
   assert.equal(readArtifact(input.contextDir, "context").state, null);
@@ -125,17 +126,6 @@ test("the budget notice of Approvals does not open the merge gate", async () => 
   assert.equal((r.log[0]![2] as any).conclusion, "action_required");
 });
 
-test("Steward has no check, so it comments about the budget only when a PR opens", async () => {
-  const full = { monthCost: async () => 40 };
-  const handlers = { "steward:pr_opened": noop, "steward:pr_pushed": noop };
-  const opened = setup({ ...pushEvent, agent: "steward", handlers, payload: { ...pushEvent.payload, action: "opened" } }, {}, full);
-  await prepare(opened.input);
-  assert.deepEqual(opened.r.names(), ["comment"]);
-  const pushed = setup({ ...pushEvent, agent: "steward", handlers }, {}, full);
-  await prepare(pushed.input);
-  assert.deepEqual(pushed.r.names(), []);
-});
-
 test("a config error stops prepare", async () => {
   const { input } = setup({}, { defaultBranchFile: async () => "capUsd: 1" });
   await assert.rejects(prepare(input), ConfigError);
@@ -168,10 +158,16 @@ test("agent passes the review result on, also at the cap", async () => {
   assert.deepEqual((await agentJob(async () => ({ actions: [] }), capped)).result.review, review);
 });
 
-test("agent gives the handler the folder of the PR checkout", async () => {
-  let seen = "";
-  await agentJob(async (_context, _oc, prDir) => { seen = prDir; return { actions: [] }; });
-  assert.equal(seen, "/pr");
+test("agent gives the handler the folder of the PR checkout and the result folder", async () => {
+  let seen: string[] = [];
+  await agentJob(async (_context, _oc, prDir, resultDir) => { seen = [prDir, resultDir]; return { actions: [] }; });
+  assert.equal(seen[0], "/pr");
+  assert.ok(existsSync(join(seen[1]!, "result.json")));
+});
+
+test("agent passes the Steward result on", async () => {
+  const steward = { problems: [{ key: "check:test", answer: "fixed" as const, commit: "a".repeat(40), subject: "fix: x", text: "t" }] };
+  assert.deepEqual((await agentJob(async () => ({ actions: [], steward }))).result.steward, steward);
 });
 
 test("agent reports the cap when the handler has no partial result", async () => {
@@ -220,6 +216,7 @@ test("the first step of the agent job writes a valid failed result with no cost"
 const fakeGh = (add: ReturnType<typeof recorder>["add"]): PublishInput["gh"] => ({
   appSlug: "app", reviewThreads: async () => [], comment: add("comment"), checkRun: add("checkRun"), createReview: add("createReview"),
   createReviewComment: add("createReviewComment"), replyToComment: add("replyToComment"), editReviewComment: add("editReviewComment"), resolveThread: add("resolveThread"),
+  pr: async () => prData({ headSha: "a".repeat(40), labels: [WATCH_LABEL] }), removeLabel: add("removeLabel"), upsertComment: async () => 1, rerunJob: add("rerunJob"),
 });
 
 /** A store that records its rows. A name in `down` is a call that Supabase does not answer. */
@@ -234,6 +231,8 @@ const fakeStore = (r: ReturnType<typeof recorder>, down: (keyof Store)[] = []): 
       r.log.push(["prCost", ...args]);
       return down.includes("prCost") ? null : 1.5;
     },
+    watch: async () => "none", saveWatch: async () => true, history: async () => ({ attempts: [], signals: [] }),
+    saveAttempts: async () => true, saveSignals: async () => true,
   };
 };
 
@@ -248,6 +247,7 @@ function publishJob(result: AgentResult | string | null, over: Partial<PublishIn
     expected: { agent: "reviewer", runId: context.runId, pr: 7, headSha: context.pr.headSha },
     gh: fakeGh(r.add),
     store: fakeStore(r, down),
+    remote: { url: "https://github.com/o/r.git", token: null },
     sendTrace: r.add("sendTrace") as PublishInput["sendTrace"],
     sendScores: r.add("sendScores") as PublishInput["sendScores"],
     ...over,
@@ -407,6 +407,47 @@ test("a GitHub error in a review still gives a check without a state, then fails
   assert.equal((r.log.at(-1)![2] as any).status, "failed");
 });
 
+// --- the Steward ---
+
+const stewardRun = (input?: unknown) => sampleContext({ agent: "steward", trigger: "ci_completed", command: null, commentText: "", commentId: null, input });
+const stewardJob = (result: AgentResult | null, over: Partial<PublishInput> = {}, context = stewardRun(samplePlan())) =>
+  publishJob(result, { expected: { agent: "steward", runId: context.runId, pr: 7, headSha: context.pr.headSha }, ...over }, context);
+const notStarted = { problems: [{ key: "conflict", answer: "not_started" as const, commit: null, subject: "", text: "" }] };
+
+test("a failed collect of the Steward posts nothing, but removes the working label and ends the run", async () => {
+  const { r, done } = stewardJob(null, { collectJob: "failure", agentJob: "skipped" }, stewardRun());
+  await done;
+  assert.deepEqual(r.names(), ["removeLabel", "sendTrace", "finishRun"]);
+  assert.deepEqual(r.log[0], ["removeLabel", 7, WORK_LABEL]);
+  assert.equal((r.log.at(-1)![2] as any).status, "failed");
+});
+
+test("a Steward run that was cancelled before its job started removes the working label", async () => {
+  const { r, done } = stewardJob(null, { agentJob: "cancelled" });
+  await done;
+  assert.deepEqual(r.names(), ["removeLabel", "finishRun"]);
+  assert.deepEqual(r.log.at(-1)![2], { status: "cancelled", cost_usd: 0, cost_estimated: true });
+});
+
+test("the Steward result is published, also at the cap", async () => {
+  const { r, done } = stewardJob(sampleResult({ status: "cap_reached", actions: [], steward: notStarted }));
+  await done;
+  assert.deepEqual(r.names(), ["removeLabel", "sendTrace", "finishRun"]);
+  assert.equal((r.log.at(-1)![2] as any).status, "cap_reached");
+});
+
+test("a Steward part from another agent, or actions in a Steward run, are invalid", async () => {
+  const other = publishJob(sampleResult({ steward: notStarted }));
+  await other.done;
+  assert.equal((other.r.log.at(-1)![2] as any).status, "invalid_result");
+  const { r, done } = stewardJob(sampleResult({ steward: notStarted }));
+  await done;
+  // The failure comment of the Steward, not the one of the other agents.
+  assert.deepEqual(r.names(), ["comment", "removeLabel", "sendTrace", "finishRun"]);
+  assert.match(String(r.log[0]![2]), /^The Steward run failed\. Nothing was pushed\./);
+  assert.equal((r.log.at(-1)![2] as any).status, "invalid_result");
+});
+
 // --- outcomes, feedback and scores ---
 
 const scoresOf = (r: ReturnType<typeof recorder>) => (r.log.find((l) => l[0] === "sendScores")![1] as CloseScores);
@@ -559,18 +600,36 @@ test("a feedback reply that GitHub refuses does not write a check over the revie
   assert.equal((r.log.at(-1)![2] as any).status, "failed");
 });
 
+const tools: CollectTools = { store: {} as Store, ownAppIds: [], as: () => assert.fail("as") };
+
 test("the collect job keeps all other fields of the context", async () => {
   const contextDir = dir();
   const before = sampleContext({ command: null, trigger: "pr_opened", state: { keep: 1 } });
   writeArtifact(contextDir, "context", before);
   const gh = { appSlug: "app" } as GitHub;
-  const handlers = { "reviewer:pr_opened": { stage: "reviewer.find", collect: async (c, g) => ({ slug: g.appSlug, repo: c.repo }), run: noop.run } satisfies Handler };
-  await collect({ contextDir, gh, handlers });
+  const handlers = { "reviewer:pr_opened": { stage: "reviewer.find", collect: async (c, g) => ({ input: { slug: g.appSlug, repo: c.repo } }), run: noop.run } satisfies Handler };
+  assert.deepEqual(await collect({ contextDir, gh, tools, handlers }), { run: "true", head_sha: before.pr.headSha });
   assert.deepEqual(readArtifact(contextDir, "context"), { ...before, input: { slug: "app", repo: "o/r" } });
 });
 
-test("the collect job fails without a collect handler", async () => {
+test("collect says run=false for null and gives the head commit of the plan", async () => {
+  const contextDir = dir();
+  const before = sampleContext({ agent: "steward", command: null, trigger: "ci_completed" });
+  writeArtifact(contextDir, "context", before);
+  const pr = { ...before.pr, headSha: "9".repeat(40) };
+  const go = (answer: Collected) => collect({
+    contextDir, gh: {} as GitHub, tools, runId: before.runId,
+    handlers: { "steward:ci_completed": { ...noop, plans: true, collect: async (_c, _gh, t) => (assert.equal(t, tools), answer) } },
+  });
+  assert.deepEqual(await go(null), { run: "false", head_sha: before.pr.headSha });
+  assert.deepEqual(readArtifact(contextDir, "context"), before);
+  assert.deepEqual(await go({ input: { a: 1 }, pr }), { run: "true", head_sha: pr.headSha });
+  assert.deepEqual(readArtifact(contextDir, "context"), { ...before, pr, input: { a: 1 } });
+});
+
+test("the collect job fails without a collect handler, and for the context of another run", async () => {
   const contextDir = dir();
   writeArtifact(contextDir, "context", sampleContext());
-  await assert.rejects(collect({ contextDir, gh: {} as GitHub, handlers: {} }), /no collect/);
+  await assert.rejects(collect({ contextDir, gh: {} as GitHub, tools, handlers: {} }), /no collect/);
+  await assert.rejects(collect({ contextDir, gh: {} as GitHub, tools, handlers: {}, runId: "other" }), /does not match/);
 });

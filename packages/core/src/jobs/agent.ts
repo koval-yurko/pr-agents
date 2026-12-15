@@ -35,13 +35,14 @@ export async function runAgent(input: AgentInput): Promise<void> {
   const capUsd = context.config.capsUsd[context.agent];
   const { value, status, usage } = await withOpenCode(
     { directory: input.prDir, capUsd, modelApiKey: input.modelApiKey, onUsage: saveFailed },
-    (oc) => handler.run(context, oc, input.prDir),
+    (oc) => handler.run(context, oc, input.prDir, input.resultDir),
   );
   save({
     status,
     actions: value?.actions ?? [{ type: "comment", body: `The run stopped at its cost cap of $${capUsd} and has no result.` }],
     ...(value?.state === undefined ? {} : { state: value.state }),
     ...(value?.review === undefined ? {} : { review: value.review }),
+    ...(value?.steward === undefined ? {} : { steward: value.steward }),
     usage,
   });
 }

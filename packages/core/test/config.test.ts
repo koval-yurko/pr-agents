@@ -18,7 +18,14 @@ test("the defaults are the model table and the caps of the PRD", () => {
     capsUsd: { reviewer: 3, steward: 6, approvals: 1 },
     monthlyCapUsd: 40,
     reviewer: { mode: "every_push" },
+    steward: { mode: "auto" },
   });
+});
+
+test("steward.mode has a default and an override, and refuses other values", () => {
+  assert.equal(loadConfig(null, null).config.steward.mode, "auto");
+  assert.equal(loadConfig("steward: { mode: manual }", null).config.steward.mode, "manual");
+  assert.throws(() => loadConfig("steward: { mode: on }", null), ConfigError);
 });
 
 test("the repo variable wins over the file, key by key", () => {

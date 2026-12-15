@@ -4,12 +4,13 @@ import { z } from "zod";
 import { commandSchema } from "./commands.ts";
 import { configSchema } from "./config.ts";
 import { reviewResultSchema } from "./findings.ts";
+import { stewardResultSchema } from "./steward.ts";
 
 const MAX_BYTES = 5_000_000;
 
 export const TRIGGERS = [
   "pr_opened", "pr_pushed", "pr_edited", "pr_closed", "review", "review_comment",
-  "ci_completed", "reviewer_result", "command", "suggest",
+  "ci_completed", "reviewer_result", "command", "suggest", "conflict", "label_added", "label_removed",
 ] as const;
 export type Trigger = (typeof TRIGGERS)[number];
 
@@ -35,6 +36,7 @@ export const contextSchema = z.strictObject({
     body: z.string(),
     author: z.string(),
     headSha: z.string(),
+    headRef: z.string(),
     baseSha: z.string(),
     baseRef: z.string(),
     isFork: z.boolean(),
@@ -46,6 +48,8 @@ export const contextSchema = z.strictObject({
   agentVersion: z.string(),
   traceId: z.string(),
   state: z.unknown(),
+  /** A push by a person started this run. */
+  push: z.strictObject({ before: z.string(), after: z.string() }).optional(),
   /** The output of the handler `collect`. Untrusted text may be in it. */
   input: z.unknown().optional(),
 });
@@ -84,6 +88,7 @@ const resultSchema = z.strictObject({
   actions: z.array(actionSchema).max(20),
   state: z.unknown().optional(),
   review: reviewResultSchema.optional(),
+  steward: stewardResultSchema.optional(),
   usage: z.strictObject({ costUsd: count, estimated: z.boolean(), sessions: z.array(sessionSchema) }),
 });
 export type AgentResult = z.infer<typeof resultSchema>;

@@ -61,6 +61,14 @@ printenv SUPABASE_URL | tr -d '\n' | gh secret set SUPABASE_URL -R koval-yurko/p
 - **No repeated review.** Push an empty commit. Expect "Review not repeated" and the cost 0 in `runs`.
 - **Fast pushes.** Push 2 times in 30 seconds. Expect 1 `cancelled` run and no double comment.
 - **Close.** Add a 👎 to a finding and close the PR. Expect rows in `finding_outcomes` and `feedback_events`, and scores in `GET $LANGFUSE_BASE_URL/api/public/v3/scores`. First check that `gh api repos/<repo>/pulls/<number> --jq .mergeable` is `true`: without it, GitHub starts no run.
+- **Steward tests.** Use the steps in "Test a branch of this repo" for the `steward` job. The README section "Proven mechanics" lists the 12 tests and their runs. Make each set-up fail in the way you want:
+  - Check that the test really fails with your change. For example, `2*3 + 1*1` and `2+3+1+1` both give 7.
+  - Check the YAML of a changed CI workflow with `ruby -ryaml -e "YAML.load_file('<file>')"`. An invalid workflow gives no check. A `: ` in a plain `run:` line and `${{ }}` in a `{ }` map make the YAML invalid.
+  - A matrix cancels the other jobs when 1 job fails. Set `fail-fast: false` for the test "same cause".
+  - The Reviewer often finds the same bug first, and then the Steward fixes the finding, not the check. To test only the check, put `<!-- pr-agents-disable: reviewer -->` in the PR description.
+  - For the test "workflow file", make an error that only a change of the workflow file can fix, for example `node-version: 99`. A missing `npm` script is not enough: the Steward adds the script.
+  - For the test "loop limit", add 3 rows with `result: failed` for the key of the check (for example `check:15368:test`) to `steward_attempts`. Their `created_at` must be after `person_at` of the watch.
+  - To act while `agent` runs, poll `gh api repos/<repo>/actions/runs/<id>/jobs` until the job `steward / execute / agent` is `in_progress`.
 
 Supabase problems do not stop a run. Look for `##[warning]Supabase` in the log of `prepare` and `publish`.
 
