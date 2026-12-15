@@ -119,8 +119,10 @@ function decide(i: EvalInput): Outcome {
   function fact(c: Exclude<Cond, boolean | { join: unknown }>, x: Ctx): Value {
     const is = (r: boolean) => (c.cmp === "=" ? r : !r);
     const list = (accounts: Account[]) => {
-      const ok = (a: Account) => inList(a, c.value as string[], people(false));
-      return is(c.quant === "ALL" ? accounts.length > 0 && accounts.every(ok) : accounts.some(ok));
+      // != is element-wise: ANY != X is true when 1 account is not in X, ALL != X when none is; an empty list gives false with =, true with !=
+      if (!accounts.length) return c.cmp === "!=";
+      const ok = (a: Account) => is(inList(a, c.value as string[], people(false)));
+      return c.quant === "ALL" ? accounts.every(ok) : accounts.some(ok);
     };
     const [scope, name] = c.fact.split("/");
     switch (c.fact) {
