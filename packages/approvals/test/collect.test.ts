@@ -236,3 +236,18 @@ test("the 6 handlers, and a close collects nothing yet", async () => {
   const closed = sampleContext({ agent: "approvals", trigger: "pr_closed", command: null });
   assert.equal(await handlers["approvals:pr_closed"]!.collect!(closed, {} as GitHub, {} as CollectTools), null);
 });
+
+test("an approval whose compare was cut never matches the head, and its reuse question gets different with no model", async () => {
+  const cut = Array.from({ length: 300 }, (_, i) => file(`f${i}.ts`));
+  const input = await setup({ policy: REUSE, files: cut, reviews: [review("bob", "APPROVED", "c1")], compare: { c1: cut } }).run();
+  assert.equal(input.eval.fingerprint, fingerprint(cut));
+  assert.deepEqual(input.eval.approvals, [{ by: "bob", fingerprint: "cut:c1" }]);
+  assert.deepEqual(input.questions, []);
+  assert.equal(input.state.diffs[`cut:c1:${input.eval.fingerprint}`]!.value, "different");
+});
+
+test("a commit list at the cap of 250 adds unknown to the authors", async () => {
+  const commits = Array.from({ length: 250 }, () => ({ authorLogin: "ann", committerLogin: "web-flow", authorEmail: "ann@x" }));
+  assert.deepEqual((await setup({ commits }).run()).eval.authors.sort(), ["ann", "unknown"]);
+  assert.deepEqual((await setup({ commits: commits.slice(1) }).run()).eval.authors, ["ann"]);
+});

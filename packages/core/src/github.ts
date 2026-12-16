@@ -351,7 +351,7 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
       return (await api.paginate(api.rest.pulls.listFiles, { owner, repo, pull_number: pr, per_page: 100 })).map(toFile);
     },
 
-    /** shortcut: the first 300 files of the compare; read more pages when an approved diff has more. [] when GitHub does not know a commit. */
+    /** shortcut: the first 300 files of the compare (collect then counts the approval as for another diff); read more pages when that blocks real PRs. [] when GitHub does not know a commit. */
     async compareFiles(base: string, head: string): Promise<ChangedFileData[]> {
       try {
         const { data } = await api.rest.repos.compareCommitsWithBasehead({ owner, repo, basehead: `${base}...${head}` });
@@ -369,7 +369,7 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
       return new Map(data.tree.flatMap((t) => (t.path && t.mode && want.has(t.path) ? [[t.path, t.mode] as const] : [])));
     },
 
-    /** shortcut: GitHub lists at most 250 commits of a PR. */
+    /** shortcut: GitHub lists at most 250 commits of a PR (collect then adds unknown to pr/authors); read the commits another way when that blocks real PRs. */
     async prCommitInfo(pr: number): Promise<CommitInfo[]> {
       const commits = await api.paginate(api.rest.pulls.listCommits, { owner, repo, pull_number: pr, per_page: 100 });
       return commits.map((c) => ({ authorLogin: c.author?.login ?? null, committerLogin: c.committer?.login ?? null, authorEmail: c.commit.author?.email ?? "" }));

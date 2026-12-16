@@ -12,6 +12,9 @@ const PROTECTED = [/^\.pr-agents\//, /^REVIEW\.md$/, /^\.gitmodules$/, /(^|\/)\.
 const STATUS: Record<string, ChangedFile["status"]> = { added: "added", removed: "removed", renamed: "renamed", copied: "added" };
 /** Only these reviews change the state of a person: a comment keeps an approval. */
 const DECIDES = ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"];
+/** GitHub limits: a compare gives at most 300 files, the commit list of a PR at most 250 commits. */
+const MAX_COMPARE = 300;
+const MAX_PR_COMMITS = 250;
 const severitySchema = z.object({ important: z.int().min(0), nit: z.int().min(0), pre_existing: z.int().min(0) });
 
 /** A symlink, a submodule pointer and a file whose mode is not known are protected too. */
@@ -81,6 +84,8 @@ export async function collectApprovals(context: RunContext, gh: GitHub, tools: C
   });
 
   const authors = prAuthors({ openedBy: pr.author.login, commits, record: state.record, headSha: pr.headSha });
+  // A cut commit list can hide an author, so nobody can name them all.
+  if (commits.length >= MAX_PR_COMMITS && !authors.includes(UNKNOWN)) authors.push(UNKNOWN);
   const openedBy = account(pr.author.login);
   const latest = new Map<Account, { state: string; commitId: string }>();
   for (const r of reviews) if (!r.isBot && DECIDES.includes(r.state)) latest.set(account(r.login), r);
@@ -96,7 +101,8 @@ export async function collectApprovals(context: RunContext, gh: GitHub, tools: C
   for (const [by, r] of writers.filter(([, r]) => r.state === "APPROVED")) {
     if (!prints.has(r.commitId)) {
       const old = await gh.compareFiles(pr.baseRef, r.commitId);
-      const print = fingerprint(old);
+      // A cut compare could equal a head diff of only those files, so it gets a value that matches nothing.
+      const print = old.length >= MAX_COMPARE ? `cut:${r.commitId}` : fingerprint(old);
       prints.set(r.commitId, print);
       texts.set(print, diffText(old));
     }
@@ -117,7 +123,7 @@ export async function collectApprovals(context: RunContext, gh: GitHub, tools: C
     for (const q of evaluate({ ...input.eval, policy, canWrite: (a) => canWrite.includes(a), now }).questions) {
       const [fromDiff, toDiff] = [texts.get(q.from)!, texts.get(q.to)!];
       // state.diffs is input.eval.diffs too
-      if (fromDiff.length > MAX_DIFF || toDiff.length > MAX_DIFF) state.diffs[q.key] = { value: "different", at: now.toISOString() };
+      if (q.from.startsWith("cut:") || fromDiff.length > MAX_DIFF || toDiff.length > MAX_DIFF) state.diffs[q.key] = { value: "different", at: now.toISOString() };
       else input.questions.push({ ...q, fromDiff, toDiff });
     }
   }
