@@ -184,6 +184,12 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
       return data.find((p) => p.state === "open" && p.head.sha === sha && p.base.repo.full_name === fullName)?.number ?? null;
     },
 
+    /** The merged PR of this repo that has the commit. */
+    async mergedPrForSha(sha: string): Promise<number | null> {
+      const { data } = await api.rest.repos.listPullRequestsAssociatedWithCommit({ owner, repo, commit_sha: sha });
+      return data.find((p) => p.merged_at && p.base.repo.full_name === fullName)?.number ?? null;
+    },
+
     async permission(login: string): Promise<Permission> {
       const reply = await orNull(api.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username: login }));
       return PERMISSIONS.find((p) => p === reply?.data.permission) ?? "none";

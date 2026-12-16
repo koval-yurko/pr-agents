@@ -27,6 +27,19 @@ const pull = (over: object = {}) => ({
   labels: [{ name: "bug" }], head: { sha: "h", ref: "feat", repo: { full_name: "o/r" } }, base: { sha: "b", ref: "main" }, ...over,
 });
 
+test("mergedPrForSha finds the merged PR of this repo that has the commit", async () => {
+  const { gh } = fake({
+    "GET /repos/o/r/commits/h/pulls": { body: [
+      { number: 1, state: "closed", merged_at: null, base: { repo: { full_name: "o/r" } } },
+      { number: 2, state: "closed", merged_at: "2026-12-01T10:00:00Z", base: { repo: { full_name: "other/r" } } },
+      { number: 3, state: "closed", merged_at: "2026-12-01T10:00:00Z", base: { repo: { full_name: "o/r" } } },
+    ] },
+    "GET /repos/o/r/commits/x/pulls": { body: [] },
+  });
+  assert.equal(await gh.mergedPrForSha("h"), 3);
+  assert.equal(await gh.mergedPrForSha("x"), null);
+});
+
 test("pr reads the facts, with an empty body for null", async () => {
   const { gh } = fake({ "GET /repos/o/r/pulls/7": { body: pull() } });
   assert.deepEqual(await gh.pr(7), {

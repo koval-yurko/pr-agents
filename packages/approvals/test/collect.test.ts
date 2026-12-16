@@ -227,14 +227,12 @@ test("a rename from a protected path is protected", async () => {
   assert.equal(input.eval.files[0]!.protected, true);
 });
 
-test("the 6 handlers, and a close collects nothing yet", async () => {
+test("the 6 handlers", async () => {
   const keys = ["pr_opened", "pr_pushed", "pr_edited", "review", "reviewer_result", "pr_closed"].map((t) => `approvals:${t}`);
   for (const key of keys) assert.ok(handlers[key]?.collect, key);
   assert.equal(handlers["approvals:pr_opened"]!.collect, collectApprovals);
   assert.equal(handlers["approvals:pr_opened"]!.stage, "approvals.classify");
   assert.equal(handlers["approvals:pr_closed"]!.plans, true);
-  const closed = sampleContext({ agent: "approvals", trigger: "pr_closed", command: null });
-  assert.equal(await handlers["approvals:pr_closed"]!.collect!(closed, {} as GitHub, {} as CollectTools), null);
 });
 
 test("an approval whose compare was cut never matches the head, and its reuse question gets different with no model", async () => {

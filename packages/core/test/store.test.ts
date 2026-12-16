@@ -18,6 +18,30 @@ async function fakeSupabase(t: TestContext, handler: (req: IncomingMessage, body
 const json = (res: ServerResponse, status: number, value: unknown) =>
   res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
 
+test("markReverted sets reverted_at on the newest success row only", async (t) => {
+  const seen: unknown[] = [];
+  const url = await fakeSupabase(t, (req, body, res) => {
+    seen.push([req.method, decodeURIComponent(req.url!), body]);
+    if (req.method === "GET") return json(res, 200, [{ run_id: "r2" }]);
+    res.writeHead(204).end();
+  });
+  assert.equal(await openStore(url, "key").markReverted("o/r", 7), true);
+  assert.equal(seen.length, 2);
+  const [read, write] = seen as [string, string, string][];
+  assert.match(read[1], /approvals_decisions\?select=run_id&repo=eq\.o\/r&pr=eq\.7&conclusion=eq\.success&order=created_at\.desc&limit=1/);
+  assert.equal(write[0], "PATCH");
+  assert.match(write[1], /approvals_decisions\?run_id=eq\.r2/);
+  assert.match(JSON.parse(write[2]).reverted_at, /^\d{4}-/);
+});
+
+test("markReverted gives false without a success row or without Supabase", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const none = await fakeSupabase(t, (_req, _body, res) => json(res, 200, []));
+  assert.equal(await openStore(none, "key").markReverted("o/r", 7), false);
+  const down = await fakeSupabase(t, (_req, _body, res) => json(res, 500, { message: "x" }));
+  assert.equal(await openStore(down, "key").markReverted("o/r", 7), false);
+});
+
 const run: RunStart = {
   id: "0b6f3c9e-5f0e-4b51-9a55-6d1f5c0a1b2c", repo: "o/r", pr: 7, agent: "reviewer", trigger: "command", head_sha: "a",
   agent_version: "c", model: "claude-haiku-5-5", level: null, review_md_hash: null, cap_usd: 3, trace_id: "d",

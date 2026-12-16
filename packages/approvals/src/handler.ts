@@ -1,6 +1,7 @@
 import type { Handler } from "../../core/src/handlers.ts";
 import { answerQuestions } from "./diff.ts";
 import { collectApprovals } from "./collect.ts";
+import { revertedPrs } from "./signals.ts";
 
 // The agent job answers the reviewer/diff questions of collect. No questions: no model call.
 const classify: Handler = { stage: "approvals.classify", collect: collectApprovals, run: async (context, oc) => ({ actions: [], approvals: await answerQuestions(context, oc) }) };
@@ -12,6 +13,18 @@ export const approvalsHandlers: Record<string, Handler> = {
   "approvals:pr_edited": classify,
   "approvals:review": classify,
   "approvals:reviewer_result": classify,
-  // The signals of a closed PR come in a later task; until then a close has no work.
-  "approvals:pr_closed": { plans: true, stage: "approvals.classify", collect: async () => null, run: async () => ({ actions: [] }) },
+  // A merged PR that reverts earlier PRs marks their last passing decision. There is no work for the agent or the publish job.
+  "approvals:pr_closed": {
+    plans: true, stage: "approvals.classify", run: async () => ({ actions: [] }),
+    async collect(context, gh, { store }) {
+      const pr = await gh.pr(context.pr.number);
+      if (!pr.merged) return null;
+      const prs = await revertedPrs({
+        body: pr.body, repo: context.repo, mergedShasToPr: (sha) => gh.mergedPrForSha(sha),
+        commitMessages: (await gh.prCommits(pr.headSha)).map((c) => c.message),
+      });
+      for (const n of prs) if (n !== pr.number) await store.markReverted(context.repo, n);
+      return null;
+    },
+  },
 };

@@ -279,7 +279,7 @@ const fakeStore = (r: ReturnType<typeof recorder>, down: (keyof Store)[] = []): 
       return down.includes("prCost") ? null : 1.5;
     },
     watch: async () => "none", saveWatch: async () => true, history: async () => ({ attempts: [], signals: [] }),
-    saveAttempts: async () => true, saveSignals: async () => true, saveDecision: async (row) => (r.log.push(["saveDecision", row]), true),
+    saveAttempts: async () => true, saveSignals: async () => true, markReverted: async () => true, saveDecision: async (row) => (r.log.push(["saveDecision", row]), true),
   };
 };
 

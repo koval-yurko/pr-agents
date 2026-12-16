@@ -120,6 +120,8 @@ export interface Store {
   saveSignals(rows: SignalRow[]): Promise<boolean>;
   /** Replaces the row of the same run. */
   saveDecision(row: DecisionRow): Promise<boolean>;
+  /** Sets `reverted_at` on the newest decision of the PR with the conclusion `success`. false: no such row, or not saved. */
+  markReverted(repo: string, pr: number): Promise<boolean>;
 }
 
 /** The default limit of PostgREST. Without an order, it could cut the newest rows. */
@@ -194,6 +196,15 @@ export function openStore(url: string, key: string, timeoutMs = 5_000): Store {
     saveAttempts: (rows) => save("steward_attempts", rows, "repo,pr,run_id,key"),
     saveSignals: (rows) => save("steward_signals", rows, "repo,pr,commit_sha,kind", true),
     saveDecision: (row) => save("approvals_decisions", [row], "run_id"),
+    async markReverted(repo, pr) {
+      const rows = await call<{ run_id: string }[]>("decision read", (db) => db.from("approvals_decisions").select("run_id")
+        .eq("repo", repo).eq("pr", pr).eq("conclusion", "success").order("created_at", { ascending: false }).limit(1) as PromiseLike<{ data: { run_id: string }[]; error: unknown }>);
+      if (!rows?.[0]) return false;
+      return await call("decision update", async (db) => {
+        const { error } = await db.from("approvals_decisions").update({ reverted_at: new Date().toISOString() }).eq("run_id", rows[0]!.run_id);
+        return { data: true, error };
+      }) === true;
+    },
   };
 }
 
