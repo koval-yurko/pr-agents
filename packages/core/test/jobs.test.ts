@@ -157,6 +157,21 @@ test("reopened adds no push, so it cannot wipe a gap", async () => {
   assert.equal(context.push, undefined);
 });
 
+test("a bot edit before its push run starts no Approvals run; a person's edit and a bot edit at the record head do", async () => {
+  const [old, head] = ["a".repeat(40), "c".repeat(40)];
+  const edit = async (sender: { login: string; type: string }, recordHead: string) => {
+    const payload = { action: "edited", sender, pull_request: { number: 7, head: { sha: head } }, changes: { title: { from: "x" } } };
+    const { r, input } = setup({ eventName: "pull_request", payload, agent: "approvals", handlers: { "approvals:pr_edited": { ...noop, collect: async () => null } } },
+      { pr: async () => prData({ headSha: head }), readState: async () => ({ v: 1, record: { head: recordHead, pushers: ["bot:dependabot"], gap: false }, diffs: {}, commentId: null }) });
+    return { out: await prepare(input), r };
+  };
+  // A Dependabot rebase also renames the PR: the edit run would see `unknown` and give a wrong failure.
+  const race = await edit({ login: "dependabot[bot]", type: "Bot" }, old);
+  assert.deepEqual([race.out, race.r.log], [{ run: "false" }, []]);
+  assert.equal((await edit({ login: "bob", type: "User" }, old)).out.run, "true");
+  assert.equal((await edit({ login: "dependabot[bot]", type: "Bot" }, head)).out.run, "true");
+});
+
 test("a config error stops prepare", async () => {
   const { input } = setup({}, { defaultBranchFile: async () => "capUsd: 1" });
   await assert.rejects(prepare(input), ConfigError);

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
 import { createTraceId } from "@langfuse/tracing";
 import { ZERO_SHA } from "../../../approvals/src/people.ts";
+import { approvalsStateSchema } from "../approvals.ts";
 import { type RunContext, writeArtifact } from "../artifacts.ts";
 import { OPT_OUT_CHECK } from "../approvals-render.ts";
 import { loadConfig } from "../config.ts";
@@ -69,6 +70,12 @@ export async function prepare(input: PrepareInput): Promise<Record<string, strin
   // A stop, a removed label and a close need no config, so a broken file cannot block them.
   const config = stewardPath && ends ? null : await readConfig();
 
+  // A bot that pushes and renames at once (a Dependabot rebase) starts an edit run next to the push run. When the edit run goes first,
+  // the push record does not reach the new head, so it sees `unknown` and gives a wrong verdict. The push run gives the verdict.
+  if (agent === "approvals" && trigger === "pr_edited" && payload.sender.type === "Bot") {
+    const record = approvalsStateSchema.safeParse(await gh.readState("approvals", pr.number)).data?.record;
+    if (record && !record.gap && record.head !== pr.headSha) return skip("the run of the new push gives the verdict");
+  }
   const actor: string = payload.sender.login;
   const actorPermission = await gh.permission(actor);
   const authorPermission = byComment ? "none" : await gh.permission(pr.author.login);
