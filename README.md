@@ -2,7 +2,7 @@
 
 Shared code and reusable workflows for 3 GitHub pull request agents that run on OpenCode: Reviewer, Steward and Approvals.
 
-**Status:** the Reviewer works. The Steward fixes failing checks, merge conflicts and Important review findings; its 12 live tests on the sandbox pass. The code of Approvals is built: the check `PR Agents Approvals` decides if a PR can merge, based on `.pr-agents/approvals.yml`. Its live tests on the sandbox pass, except the Dependabot test: the sandbox Dependabot secret `APPROVALS_APP_KEY` is empty, so a run that Dependabot starts posts no check. So the check is not required on the sandbox yet, and the merge tests with the required check are still to do. `@pr-agents ping` tests the set-up, and an unknown command gets a suggestion.
+**Status:** the Reviewer works. The Steward fixes failing checks, merge conflicts and Important review findings; its 12 live tests on the sandbox pass. The code of Approvals is built: the check `PR Agents Approvals` decides if a PR can merge, based on `.pr-agents/approvals.yml`. Its live tests on the sandbox pass, also the Dependabot test, and a ruleset on the sandbox requires the check. `@pr-agents ping` tests the set-up, and an unknown command gets a suggestion.
 
 ## How a run works
 
@@ -246,7 +246,7 @@ To keep an agent off a PR, put `<!-- pr-agents-disable: reviewer|steward|approva
 
 ## Proven mechanics
 
-The first 4 facts were tested on 13 Dec 2026 in [pr-agents-sandbox](https://github.com/koval-yurko/pr-agents-sandbox), on PR 6. The Reviewer facts were tested on 14 Dec 2026. The next 6 facts were tested on 14 and 15 Dec 2026 for the Steward. The last 12 facts are the live tests of the Steward MVP on 15 Dec 2026, on PRs 6 and 71 to 79. All 18 Steward runs with model work cost $0.67 together. The last 15 facts are the live tests of the Approvals MVP on 16 Dec 2026, on PRs 82 to 92. Only 1 Approvals run asked the model, for $0.0005.
+The first 4 facts were tested on 13 Dec 2026 in [pr-agents-sandbox](https://github.com/koval-yurko/pr-agents-sandbox), on PR 6. The Reviewer facts were tested on 14 Dec 2026. The next 6 facts were tested on 14 and 15 Dec 2026 for the Steward. The last 12 facts are the live tests of the Steward MVP on 15 Dec 2026, on PRs 6 and 71 to 79. All 18 Steward runs with model work cost $0.67 together. The last 23 facts are the live tests of the Approvals MVP on 16 Dec 2026, on PRs 82 to 96. Only 1 Approvals run asked the model, for $0.0005.
 
 | Fact | Run |
 | --- | --- |
@@ -302,6 +302,14 @@ The first 4 facts were tested on 13 Dec 2026 in [pr-agents-sandbox](https://gith
 | **Small change with `reuse`.** Under `reuse: "reviewer/diff <= same_intent"`, a change of `6.0.3` to `^6.0.3` gets the model answer `same_intent` (Haiku 5.5), and the approval is kept. The answer is stored in the state marker. Cost $0.0005 (PR 92) | [49793737380](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49793737380) |
 | **Change without `reuse`.** The same kind of change under a rule without `reuse` drops the approval: `failure` "Waiting on human review from any person (0/1)" (PR 92) | [49794266695](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49794266695) |
 | **Decision rows.** Each evaluation writes 1 row to `approvals_decisions` with the mode, conclusion, title, rules and seats. A run of the opt-out marker writes no row | [49792560276](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49792560276) |
+| **Dependabot PR, `seats: 0`.** A new Dependabot PR that only changes the lockfile gets the check with no command: `success` "Approved: 0 of 0 seats filled" from the README Dependabot rule. Its push record holds only `bot:dependabot` (PRs 94 and 95) | [PR 94](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49802622182), [PR 95](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49802638190) |
+| **Dependabot rebase.** After Dependabot rebases its PR, the check arrives again. With `seats: 1` on the Dependabot rule, it is `failure` "Waiting on human review from any person (0/1)" (PR 94) | [49805543547](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49805543547) |
+| **Approval of a Dependabot PR.** Under the Dependabot rule with `seats: 1`, the approval of a person with write access turns the check `success` "Approved: 1 of 1 seats filled" (PR 95) | [approval](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49806077796), [check](https://github.com/koval-yurko/pr-agents-sandbox/runs/153451423553) |
+| **Push to a Dependabot branch.** A person pushes a commit to a Dependabot PR. The push record then holds the person, the `"**"` rule applies, and the check is `failure` "Waiting on human review from any person (0/1)" (PR 94) | [49806710380](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49806710380) |
+| **Required check.** With the ruleset of the README (the check `PR Agents Approvals` from the Approvals App), a PR that waits on a person is `BLOCKED`, and `gh pr merge` is refused. After the approval, the check is `success`, the PR is `CLEAN`, and it merges (PR 94) | [49807292892](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49807292892) |
+| **Opt-out marker with the required check.** With the marker, the check is `action_required`, the PR is `BLOCKED`, and `gh pr merge` is refused. Without it, the check is `success` and the PR is `CLEAN`. The marker comes back, and the PR is `BLOCKED` again (PR 96) | [marker](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49809289172), [removed](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49809849586), [back](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49810319879) |
+| **Dependabot rewrites the description.** When Dependabot rebases its PR, it writes the PR description again, so an opt-out marker that a person added there is lost (PR 95) | [49808263996](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49808263996) |
+| **Edit before push.** A Dependabot rebase also renames the PR, so an `edited` run and a push run start together. When the `edited` run decides first, the push record does not reach the new head, `pr/authors` holds `unknown` for that run, and the check is `failure` for about 1 minute. The push run then writes the push and decides again (PR 95) | [check](https://github.com/koval-yurko/pr-agents-sandbox/runs/153450254330) |
 
 ## Develop
 
