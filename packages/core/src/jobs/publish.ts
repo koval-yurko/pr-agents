@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { type ApprovalsPublishGitHub, publishApprovals } from "../approvals-publish.ts";
 import { type AgentResult, readArtifact, type RunContext } from "../artifacts.ts";
 import { type GitHub, openGitHub } from "../github.ts";
 import { isWriter, type Person, type ReviewInput, reviewInputSchema, type ReviewResult } from "../findings.ts";
@@ -23,7 +24,7 @@ export interface PublishInput {
   runUrl: string;
   /** The outputs of prepare. The agent job cannot change them. */
   expected: { agent: string; runId: string; pr: number; headSha: string };
-  gh: Pick<GitHub, "comment"> & ReviewGitHub & StewardPublishGitHub;
+  gh: Pick<GitHub, "comment"> & ReviewGitHub & StewardPublishGitHub & ApprovalsPublishGitHub;
   store: Omit<Store, "monthCost" | "startRun">;
   /** The Steward pushes here. */
   remote: Remote;
@@ -143,6 +144,16 @@ export async function publish(input: PublishInput): Promise<void> {
     if (out.status === "invalid_result") status = out.status;
     githubError = out.githubError;
     // publishSteward writes its own failure comment.
+    writes = [];
+  }
+  if (context.agent === "approvals") {
+    // A cancelled run has a newer one, and a close run writes no check.
+    if (status !== "cancelled" && context.trigger !== "pr_closed") {
+      const out = await publishApprovals({ context, result: status === "done" || status === "cap_reached" ? result : null, runUrl: input.runUrl, gh, store });
+      if (out.status === "invalid_result") status = out.status;
+      githubError = out.githubError;
+    }
+    // Only publishApprovals writes: the check of the untrusted job must not reach GitHub.
     writes = [];
   }
   let posted: Published["findings"] = [];

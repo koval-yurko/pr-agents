@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { test, type TestContext } from "node:test";
 import type { SignalRow } from "../src/steward.ts";
 import { sampleAttempt, sampleWatch } from "./samples.ts";
-import { type FeedbackRow, type FindingRow, openStore, type OutcomeRow, type RunStart } from "../src/store.ts";
+import { type DecisionRow, type FeedbackRow, type FindingRow, openStore, type OutcomeRow, type RunStart } from "../src/store.ts";
 
 async function fakeSupabase(t: TestContext, handler: (req: IncomingMessage, body: string, res: ServerResponse) => void) {
   const server = createServer((req, res) => {
@@ -196,4 +196,19 @@ test("each Steward store call gives null or false when Supabase fails", async (t
   assert.deepEqual(
     [await store.watch("o/r", 7), await store.saveWatch("o/r", 7, {}), await store.history("o/r", 7), await store.saveAttempts([attempt]), await store.saveSignals([signal])],
     [null, false, null, false, false]);
+});
+
+test("saveDecision writes 1 row for each run", async (t) => {
+  const seen: unknown[] = [];
+  const url = await fakeSupabase(t, (req, body, res) => {
+    const to = new URL(req.url!, "http://x");
+    seen.push([to.pathname, to.searchParams.get("on_conflict"), /resolution=([a-z-]+)/.exec(String(req.headers.prefer))?.[1], JSON.parse(body)]);
+    res.writeHead(201).end();
+  });
+  const row: DecisionRow = {
+    run_id: run.id, repo: "o/r", pr: 7, head_sha: "a", mode: "enforce", conclusion: "success", title: "Approved: 1 of 1 seats filled",
+    rules: ["Any change"], seats_asked: 1, seats_filled: 1, reviewer: "pass",
+  };
+  assert.equal(await openStore(url, "key").saveDecision(row), true);
+  assert.deepEqual(seen, [["/rest/v1/approvals_decisions", "run_id", "merge-duplicates", [row]]]);
 });

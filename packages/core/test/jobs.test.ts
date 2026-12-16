@@ -263,6 +263,7 @@ const fakeGh = (add: ReturnType<typeof recorder>["add"]): PublishInput["gh"] => 
   appSlug: "app", reviewThreads: async () => [], comment: add("comment"), checkRun: add("checkRun"), createReview: add("createReview"),
   createReviewComment: add("createReviewComment"), replyToComment: add("replyToComment"), editReviewComment: add("editReviewComment"), resolveThread: add("resolveThread"),
   pr: async () => prData({ headSha: "a".repeat(40), labels: [WATCH_LABEL] }), removeLabel: add("removeLabel"), upsertComment: async () => 1, rerunJob: add("rerunJob"),
+  readState: add("readState"),
 });
 
 /** A store that records its rows. A name in `down` is a call that Supabase does not answer. */
@@ -278,7 +279,7 @@ const fakeStore = (r: ReturnType<typeof recorder>, down: (keyof Store)[] = []): 
       return down.includes("prCost") ? null : 1.5;
     },
     watch: async () => "none", saveWatch: async () => true, history: async () => ({ attempts: [], signals: [] }),
-    saveAttempts: async () => true, saveSignals: async () => true,
+    saveAttempts: async () => true, saveSignals: async () => true, saveDecision: async (row) => (r.log.push(["saveDecision", row]), true),
   };
 };
 
@@ -417,8 +418,46 @@ test("a review from another agent is invalid", async () => {
   const context = reviewContext({}, { agent: "approvals" });
   const { r, done } = publishJob(reviewed(sampleReview()), { expected: { agent: "approvals", runId: context.runId, pr: 7, headSha: context.pr.headSha } }, context);
   await done;
-  assert.deepEqual(r.names(), ["comment", "sendTrace", "finishRun"]);
+  assert.deepEqual(r.names(), ["readState", "checkRun", "sendTrace", "finishRun"]);
+  assert.equal((r.log[1]![2] as any).title, "Approvals did not finish: the run failed");
   assert.equal((r.log.at(-1)![2] as any).status, "invalid_result");
+});
+
+const approvalsRun = (over: Partial<RunContext> = {}) => sampleContext({
+  agent: "approvals", trigger: "pr_pushed", command: null, commentText: "", commentId: null,
+  input: {
+    eval: {
+      files: [], authors: ["ann"], openedBy: "ann", openerCanWrite: true, canWrite: ["ann"], base: "main", visibility: "private", fingerprint: "f",
+      approvals: [], changesRequested: [], reviewer: { state: "none", severity: null, at: null }, diffs: {},
+    },
+    policy: null, headPolicyErrors: null, state: { v: 1, record: null, diffs: {}, commentId: null }, questions: [],
+  },
+  ...over,
+});
+const approvalsJob = (result: AgentResult | null, over: Partial<PublishInput> = {}, context = approvalsRun()) =>
+  publishJob(result, { expected: { agent: "approvals", runId: context.runId, pr: 7, headSha: context.pr.headSha }, ...over }, context);
+
+test("an Approvals run writes its own check and the decision, and never a check of the untrusted job", async () => {
+  const { r, done } = approvalsJob(sampleResult({ actions: [], approvals: { answers: [] } }));
+  await done;
+  assert.deepEqual(r.names(), ["checkRun", "saveDecision", "sendTrace", "finishRun"]);
+  assert.deepEqual([(r.log[0]![2] as any).conclusion, (r.log[0]![2] as any).title], ["neutral", "No policy file"]);
+
+  const forged = approvalsJob(sampleResult({ actions: [{ type: "check_run", title: "ok", summary: "ok", conclusion: "success" }] }));
+  await forged.done;
+  assert.deepEqual(forged.r.names(), ["checkRun", "sendTrace", "finishRun"]);
+  assert.deepEqual([(forged.r.log[0]![2] as any).conclusion, (forged.r.log[0]![2] as any).title], ["failure", "Approvals did not finish: the run failed"]);
+  assert.equal((forged.r.log.at(-1)![2] as any).status, "invalid_result");
+});
+
+test("an Approvals run writes nothing when cancelled, and a failed one writes the failure check", async () => {
+  const cancelled = approvalsJob(sampleResult({ actions: [] }), { agentJob: "cancelled" });
+  await cancelled.done;
+  assert.deepEqual(cancelled.r.names(), ["sendTrace", "finishRun"]);
+  const failed = approvalsJob(sampleResult({ status: "failed", actions: [] }), { agentJob: "failure" });
+  await failed.done;
+  assert.deepEqual(failed.r.names(), ["checkRun", "sendTrace", "finishRun"]);
+  assert.equal((failed.r.log[0]![2] as any).conclusion, "failure");
 });
 
 test("a Reviewer result without a review, or with extra actions or a state, is invalid", async () => {

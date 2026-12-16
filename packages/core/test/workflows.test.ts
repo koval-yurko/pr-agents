@@ -211,3 +211,10 @@ test("the approvals job runs on bot PRs of the same repo, and not on review comm
   assert.ok(ifOf("approvals").includes("pull_request_review_comment"));
   for (const job of ["reviewer", "steward"]) assert.ok(ifOf(job).includes("github.event.pull_request.user.type != 'Bot'"));
 });
+
+test("the publish token of Approvals writes checks, comments and reads the PR, with no new permission", () => {
+  const app = execute.jobs.publish.steps.find((s: any) => s.id === "app");
+  assert.deepEqual(asked(app), {
+    "permission-issues": "write", "permission-pull-requests": "write", "permission-checks": "${{ inputs.agent != 'steward' && 'write' || 'read' }}",
+  });
+});

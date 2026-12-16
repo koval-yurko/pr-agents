@@ -4,6 +4,7 @@ import { createTraceId } from "@langfuse/tracing";
 import { ZERO_SHA } from "../../../approvals/src/people.ts";
 import { type RunContext, writeArtifact } from "../artifacts.ts";
 import { carryState } from "../approvals.ts";
+import { OPT_OUT_CHECK } from "../approvals-render.ts";
 import { loadConfig } from "../config.ts";
 import { contextPr, type GitHub, openGitHub } from "../github.ts";
 import { agentTitle, handlers as allHandlers, handlerKey, type Handler } from "../handlers.ts";
@@ -109,7 +110,7 @@ export async function prepare(input: PrepareInput): Promise<Record<string, strin
       else if (d.notice !== "none" && checkName) {
         // The Approvals check is the merge gate, and GitHub accepts "neutral" as passed. A draft keeps its head commit when it is made ready, so it blocks too.
         const row = agent === "approvals" && d.notice === "opt_out"
-          ? { title: "Turned off by the PR description", summary: "The PR description holds `<!-- pr-agents-disable: approvals -->`. Remove it to turn Approvals on.", conclusion: "action_required" as const }
+          ? OPT_OUT_CHECK
           : d.notice === "draft"
             ? { title: "Draft: not evaluated yet", summary: text, conclusion: "action_required" as const }
             : { title: "Skipped for budget", summary: text, conclusion: agent === "approvals" ? "action_required" as const : "neutral" as const };
