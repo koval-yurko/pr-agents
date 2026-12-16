@@ -1,8 +1,9 @@
 import type { Handler } from "../../core/src/handlers.ts";
+import { answerQuestions } from "./diff.ts";
 import { collectApprovals } from "./collect.ts";
 
-// The agent job answers the reviewer/diff questions in a later task. Until then it answers none.
-const classify: Handler = { stage: "approvals.classify", collect: collectApprovals, run: async () => ({ actions: [] }) };
+// The agent job answers the reviewer/diff questions of collect. No questions: no model call.
+const classify: Handler = { stage: "approvals.classify", collect: collectApprovals, run: async (context, oc) => ({ actions: [], approvals: await answerQuestions(context, oc) }) };
 
 export const approvalsHandlers: Record<string, Handler> = {
   "approvals:pr_opened": classify,

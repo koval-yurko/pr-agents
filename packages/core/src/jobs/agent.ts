@@ -43,6 +43,7 @@ export async function runAgent(input: AgentInput): Promise<void> {
     ...(value?.state === undefined ? {} : { state: value.state }),
     ...(value?.review === undefined ? {} : { review: value.review }),
     ...(value?.steward === undefined ? {} : { steward: value.steward }),
+    ...(value?.approvals === undefined ? {} : { approvals: value.approvals }),
     usage,
   });
 }

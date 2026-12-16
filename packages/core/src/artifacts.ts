@@ -4,6 +4,7 @@ import { z } from "zod";
 import { commandSchema } from "./commands.ts";
 import { configSchema } from "./config.ts";
 import { reviewResultSchema } from "./findings.ts";
+import { approvalsResultSchema } from "./approvals.ts";
 import { stewardResultSchema } from "./steward.ts";
 
 const MAX_BYTES = 5_000_000;
@@ -89,6 +90,7 @@ const resultSchema = z.strictObject({
   state: z.unknown().optional(),
   review: reviewResultSchema.optional(),
   steward: stewardResultSchema.optional(),
+  approvals: approvalsResultSchema.optional(),
   usage: z.strictObject({ costUsd: count, estimated: z.boolean(), sessions: z.array(sessionSchema) }),
 });
 export type AgentResult = z.infer<typeof resultSchema>;

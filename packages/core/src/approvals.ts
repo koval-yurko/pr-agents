@@ -59,3 +59,9 @@ export const approvalsInputSchema = z.strictObject({
   questions: z.array(z.strictObject({ key: z.string(), from: z.string(), to: z.string(), fromDiff: z.string().max(MAX_DIFF), toDiff: z.string().max(MAX_DIFF) })),
 });
 export type ApprovalsInput = z.infer<typeof approvalsInputSchema>;
+
+/** What the agent job writes for Approvals: 1 answer for each question of collect. publish checks the keys and the words. */
+export const approvalsResultSchema = z.strictObject({
+  answers: z.array(z.strictObject({ key: z.string().max(200), value: z.string().max(50) })).max(20),
+});
+export type ApprovalsResult = z.infer<typeof approvalsResultSchema>;
