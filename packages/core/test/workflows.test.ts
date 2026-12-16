@@ -195,6 +195,12 @@ test("a push, a dispatch and a label start only the steward job", () => {
   assert.deepEqual(Object.keys(thin.jobs).filter((job) => starts(job, opened)), ["reviewer", "steward", "approvals"]);
 });
 
+test("a Dependabot push starts no job, because a Dependabot run reads only Dependabot secrets", () => {
+  const push = event("push", { ref: "refs/heads/dependabot/npm_and_yarn/x" });
+  assert.deepEqual(Object.keys(thin.jobs).filter((job) => starts(job, { ...push, actor: "dependabot[bot]" })), []);
+  assert.deepEqual(Object.keys(thin.jobs).filter((job) => starts(job, { ...push, actor: "someone" })), ["steward"]);
+});
+
 test("only the watching label from a person starts the steward job", () => {
   const labeled = (action: string, name: string, sender: object) => event("pull_request", { action, label: { name }, sender, pull_request: pr });
   assert.ok(starts("steward", labeled("labeled", "pr-agents-steward-watching", person)));

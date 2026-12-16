@@ -43,11 +43,13 @@ jobs:
   steward:
     # Ordinary comments start no runner. Fork and Dependabot PRs get no secrets on pull request events, so only commands work on fork and bot PRs.
     # Only the watching label, set or removed by a person, starts or stops it. The Steward sets labels itself.
+    # A Dependabot push run reads only Dependabot secrets, which do not include the Steward key.
     if: >-
       (github.event_name != 'issue_comment' || (github.event.issue.pull_request
         && github.event.comment.user.type != 'Bot' && startsWith(github.event.comment.body, '@pr-agents')))
       && (!github.event.pull_request || (github.event.pull_request.head.repo.full_name == github.repository
         && github.event.pull_request.user.type != 'Bot'))
+      && (github.event_name != 'push' || github.actor != 'dependabot[bot]')
       && ((github.event.action != 'labeled' && github.event.action != 'unlabeled')
         || (github.event.label.name == 'pr-agents-steward-watching' && github.event.sender.type != 'Bot'))
     uses: koval-yurko/pr-agents/.github/workflows/run-agent.yml@master
