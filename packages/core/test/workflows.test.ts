@@ -218,3 +218,27 @@ test("the publish token of Approvals writes checks, comments and reads the PR, w
     "permission-issues": "write", "permission-pull-requests": "write", "permission-checks": "${{ inputs.agent != 'steward' && 'write' || 'read' }}",
   });
 });
+
+test("an empty App key stops prepare before the token step, with an error that names the secret", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtempSync, readFileSync: read } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const steps: any[] = run.jobs.prepare.steps;
+  const at = steps.findIndex((s) => s.id === "key");
+  assert.ok(at >= 0 && at < steps.findIndex((s) => s.id === "app"));
+  assert.equal(steps[at].env.APP_KEY, "${{ secrets.app_key }}");
+  const summary = `${mkdtempSync(`${tmpdir()}/key-`)}/summary.md`;
+  const check = (APP_KEY: string, DEPENDABOT: string) => {
+    try {
+      return { code: 0, out: execFileSync("bash", ["-c", steps[at].run], { env: { APP_KEY, AGENT: "approvals", DEPENDABOT, GITHUB_STEP_SUMMARY: summary }, encoding: "utf8" }) };
+    } catch (e: any) {
+      return { code: e.status as number, out: String(e.stdout) };
+    }
+  };
+  assert.equal(check("-----BEGIN KEY-----", "true").code, 0);
+  const empty = check("", "true");
+  assert.equal(empty.code, 1);
+  assert.match(empty.out, /^::error title=APPROVALS_APP_KEY is empty::.*Dependabot secrets/m);
+  assert.match(read(summary, "utf8"), /APPROVALS_APP_KEY/);
+  assert.doesNotMatch(check("", "false").out, /Dependabot/);
+});

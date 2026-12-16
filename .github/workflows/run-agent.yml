@@ -40,6 +40,20 @@ jobs:
         with: { node-version: 24 }
       - run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
         working-directory: pr-agents
+      # Without the key there is no token, so the agent cannot write its check. This red job names the secret instead.
+      - id: key
+        env:
+          APP_KEY: ${{ secrets.app_key }}
+          AGENT: ${{ inputs.agent }}
+          DEPENDABOT: ${{ github.actor == 'dependabot[bot]' }}
+        run: |
+          [ -n "$APP_KEY" ] && exit 0
+          name="$(printf '%s' "$AGENT" | tr '[:lower:]' '[:upper:]')_APP_KEY"
+          text="The secret $name is empty, so $AGENT gets no GitHub App token and writes no check."
+          [ "$DEPENDABOT" = true ] && text="$text A run that Dependabot starts reads only Dependabot secrets: add $name in Settings, Secrets and variables, Dependabot."
+          echo "::error title=$name is empty::$text"
+          echo "**$AGENT did not start.** $text" >> "$GITHUB_STEP_SUMMARY"
+          exit 1
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: app
         with:
