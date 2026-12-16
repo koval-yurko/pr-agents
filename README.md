@@ -155,6 +155,7 @@ The check is on the head commit. Its summary lists what is still needed and the 
 | The PR description has `<!-- pr-agents-disable: approvals -->` | `action_required` | "Turned off by the PR description" |
 | The PR is a draft | `action_required` | "Draft: not evaluated yet" |
 | The monthly budget is used | `action_required` | "Skipped for budget" |
+| A newer push came during the run (on the old head commit) | `action_required` | "Superseded by a newer push" |
 
 GitHub accepts `neutral` as passed and `action_required` as not passed. So only the 3 `neutral` cases let a required check pass without seats. The opt-out marker, a draft and the budget skip block a required check, also in observe mode. To merge a PR with the marker, remove the marker.
 
@@ -211,7 +212,7 @@ Dependabot runs need the Dependabot secrets (see [Set up a target repo](#set-up-
 
 **Known limits.**
 - **Large changes fail closed.** With more than 300 files between an approved commit and the head, the approval cannot match the diff of now: only `reuse` can keep it, and the answer is `different`. With 250 or more commits in the PR, `pr/authors` gets `unknown`. A diff over 40,000 characters gets `different` without a model. More than 2,000 changed files give "Change too large to evaluate".
-- **A gap in the push record** (a push while the PR had a conflict, a failed run, or a PR that was open before Approvals was turned on) adds `unknown` to `pr/authors` for the life of the PR. A set with `"!pr/authors"` then cannot be filled. The way out is a new PR from the same branch.
+- **A gap in the push record** adds `unknown` to `pr/authors` for the life of the PR. A gap comes from a push that Approvals did not see: a push while the PR had a conflict or an unknown merge state (GitHub sends no event then), a PR that was open before Approvals was turned on, a cancelled run, or a run of the `opened` event that came after the run of a later push. A failed run and a run whose head moved keep their push. A set with `"!pr/authors"` then cannot be filled. The way out is a new PR from the same branch.
 - **`max_age` has no clock trigger.** A check whose result became too old turns red only at the next run. No approval of a person expires by age.
 - **Fork PRs** get no Approvals run, because they get no secrets. When the check is required, the owner merges such a PR past the ruleset.
 - **A PR with a merge conflict** starts no workflow, so its check can be old. GitHub does not merge a PR with a conflict, so this blocks nothing wrongly.

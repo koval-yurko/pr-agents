@@ -81,7 +81,7 @@ Runs queue: the concurrency group is `agent-approvals-pr-<n>`, as today. A queue
 - **`templates/pr-agents.yml`:** the `approvals` job no longer skips PRs with a bot author. It still skips forks. The `reviewer` and `steward` jobs do not change.
 - **`decide` in `packages/core/src/route.ts`:** for Approvals, an automatic run skips neither a bot author nor a bot without write access. GitHub reports the permission `none` for App bots, so the write-access test applies only to persons. It still skips drafts, forks and closed PRs.
 - **Opt-out:** for an automatic Approvals run on a PR with `<!-- pr-agents-disable: approvals -->`, `decide` returns a new notice `opt_out` in place of `none`. The Reviewer and the Steward stay silent, as today.
-- **`prepare`:** for the notice `opt_out`, it writes the check with the conclusion `action_required`, the title "Turned off by the PR description", and a summary that names the marker and says how to remove it. The budget case is the model for this code. `neutral` is never used, because GitHub accepts it as passed.
+- **`prepare`:** for the notice `opt_out`, the check has the conclusion `action_required`, the title "Turned off by the PR description", and a summary that names the marker and says how to remove it. The draft and budget notices also give `action_required`. `neutral` is never used, because GitHub accepts it as passed. For Approvals, `prepare` does not write these checks: it puts the notice in `context.json` and starts the run in the concurrency group. `collect` adds the push to the state and asks no questions, the `agent` job uses no model, and `publish` writes the notice check with the state. So only the concurrency group writes the push record.
 
 A trial with a stub handler proved the opt-out flow on 14 Dec 2026 (sandbox PR 7).
 
@@ -115,7 +115,7 @@ The evaluator is pure code with no input or output. It takes the policy, the fac
 
 The decision is code in `collect` and `publish`. The model can only answer the `reviewer/diff` question, and only for an approval that a policy rule lets `reuse` keep.
 
-**Before it writes, `publish` reads the PR again.** If the head commit changed, it writes nothing, because a newer run comes. If the PR body now has the opt-out marker, it writes the opt-out check of `prepare`, not the verdict. Without this step a run that started before a person added the marker could write `success` after the `action_required` check of `prepare`, and the newest check with the name decides.
+**Before it writes, `publish` reads the PR again.** If the head commit changed, it writes no verdict, because a newer run comes. It writes the check "Superseded by a newer push" with the conclusion `action_required` on the old head commit, with the state, so the push of this run stays in the push record. It writes no comment and no decision row. If the PR body now has the opt-out marker, it writes the opt-out check, not the verdict. Without this step a run that started before a person added the marker could write `success` after the `action_required` check of an earlier run, and the newest check with the name decides.
 
 If the run fails, `publish` writes the check with the conclusion `failure` and the title "Approvals did not finish: the run failed", with a link to the log. A missing Approvals check would block a required PR without a reason.
 
@@ -229,7 +229,7 @@ Commit data alone is not enough. A person with write access can make a commit th
 - `bot:steward` for each commit with the author `PR Agents Steward <bot@kovalchuk.win>`;
 - `unknown` when the push record has a gap.
 
-**The push record.** The state marker keeps 1 entry for each push that Approvals saw: the commit before, the commit after, and the `sender` of the event. The `opened` event gives the first entry: the opener and the first head commit. `prepare` reads the sender from the event payload, which is trusted, and `publish` adds the entry to the marker. The record has a gap when the entries do not form a chain from the first head commit to the current head commit. Examples: a push while the PR had a conflict, a failed run, or a PR that was open before Approvals was turned on. The gap stays for the life of the PR, because nobody can tell who made the push that was not seen.
+**The push record.** The state marker keeps 1 entry for each push that Approvals saw: the commit before, the commit after, and the `sender` of the event. The `opened` event gives the first entry: the opener and the first head commit. `prepare` reads the sender and the commits from the event payload, which is trusted. `collect` adds the entry to the state, inside the concurrency group, and `publish` writes it into the marker, also when the run failed or the head moved. Only `opened` starts a record. The record has a gap when the entries do not form a chain from the first head commit to the current head commit. Examples: a push while the PR had a conflict or an unknown merge state, a PR that was open before Approvals was turned on, a cancelled run, or a run of `opened` that came after the run of a later push. The gap stays for the life of the PR, because nobody can tell who made the push that was not seen.
 
 So a person who pushes a commit to a Dependabot branch adds their own login, also when the commit has a false bot name. `ALL pr/authors = bot:dependabot` then turns false. A Steward commit that the Steward App pushed adds `bot:steward` and `bot:steward` as the pusher, and no `unknown`.
 
@@ -300,7 +300,7 @@ The file mode comes from the Git tree of the head commit, and of the base commit
 
 ## Modes
 
-`mode: observe` at the top of the file holds for every rule. The check is then always `neutral`, and its title starts with "(observe mode)", for example "(observe mode) Would wait on human review from any person (0/1)". Observe mode enforces nothing. Exceptions: the opt-out marker, a draft and the budget skip still give `action_required`, because `prepare` writes them before it reads the policy.
+`mode: observe` at the top of the file holds for every rule. The check is then always `neutral`, and its title starts with "(observe mode)", for example "(observe mode) Would wait on human review from any person (0/1)". Observe mode enforces nothing. Exceptions: the opt-out marker, a draft and the budget skip still give `action_required`, because these runs do not read the policy.
 
 `mode: observe` on 1 rule takes that rule out: it neither applies nor covers a file.
 
