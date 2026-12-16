@@ -244,6 +244,8 @@ The model stages are `reviewer.find`, `reviewer.verify`, `reviewer.rank`, `stewa
 
 To keep an agent off a PR, put `<!-- pr-agents-disable: reviewer|steward|approvals -->` in the PR description, with the agents that you want to stop. For example, `<!-- pr-agents-disable: steward -->` stops the Steward. The marker also stops a watch that runs, because each run and each push of the Steward checks it. `<!-- pr-agents-disable: approvals -->` does not let a PR through: the check `PR Agents Approvals` becomes `action_required`, and a required check then blocks the merge (see [The check and the comment](#the-check-and-the-comment)).
 
+The marker does not stay on a Dependabot PR. When Dependabot rebases or updates its PR, it writes the PR description again and removes the marker. Without the marker, the agents run again, and Approvals decides the PR from the policy. To keep an agent off a Dependabot PR, add the marker again after each rebase (see the row "Dependabot rewrites the description" in [Proven mechanics](#proven-mechanics)).
+
 ## Proven mechanics
 
 The first 4 facts were tested on 13 Dec 2026 in [pr-agents-sandbox](https://github.com/koval-yurko/pr-agents-sandbox), on PR 6. The Reviewer facts were tested on 14 Dec 2026. The next 6 facts were tested on 14 and 15 Dec 2026 for the Steward. The last 12 facts are the live tests of the Steward MVP on 15 Dec 2026, on PRs 6 and 71 to 79. All 18 Steward runs with model work cost $0.67 together. The last 25 facts are the live tests of the Approvals MVP on 16 Dec 2026, on PRs 82 to 104. Only 1 Approvals run asked the model, for $0.0005.
