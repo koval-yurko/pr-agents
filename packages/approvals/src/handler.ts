@@ -21,7 +21,7 @@ export const approvalsHandlers: Record<string, Handler> = {
       if (!pr.merged) return null;
       const prs = await revertedPrs({
         body: pr.body, repo: context.repo, mergedShasToPr: (sha) => gh.mergedPrForSha(sha),
-        commitMessages: (await gh.prCommits(pr.headSha)).map((c) => c.message),
+        commitMessages: await gh.prCommitMessages(pr.number),
       });
       for (const n of prs) if (n !== pr.number) await store.markReverted(context.repo, n);
       return null;

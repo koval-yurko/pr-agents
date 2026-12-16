@@ -1,6 +1,6 @@
 /**
  * The merged PRs that a PR reverts. The body and the messages are untrusted text: only anchored patterns read them, and nothing of them is logged.
- * shortcut: the commits are the newest of the head, also with commits of the base; an old revert there marks its PR again, which changes nothing.
+ * The commit messages are those of the PR itself, so the history of the base is not read.
  */
 export async function revertedPrs(i: { body: string; commitMessages: string[]; repo: string; mergedShasToPr: (sha: string) => Promise<number | null> }): Promise<number[]> {
   const found = new Set<number>();

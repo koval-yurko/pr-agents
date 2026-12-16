@@ -40,6 +40,12 @@ test("mergedPrForSha finds the merged PR of this repo that has the commit", asyn
   assert.equal(await gh.mergedPrForSha("x"), null);
 });
 
+test("prCommitMessages reads the commits of the PR only", async () => {
+  const { gh, calls } = fake({ "GET /repos/o/r/pulls/7/commits?per_page=100": { body: [{ sha: "a", commit: { message: "m1" } }, { sha: "b", commit: { message: "m2" } }] } });
+  assert.deepEqual(await gh.prCommitMessages(7), ["m1", "m2"]);
+  assert.equal(calls.length, 1);
+});
+
 test("pr reads the facts, with an empty body for null", async () => {
   const { gh } = fake({ "GET /repos/o/r/pulls/7": { body: pull() } });
   assert.deepEqual(await gh.pr(7), {

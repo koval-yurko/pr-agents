@@ -33,7 +33,7 @@ test("the same PR from the body and a commit is listed once", async () => {
 const collect = approvalsHandlers["approvals:pr_closed"]!.collect!;
 const tools = (log: unknown[], ok = true) => ({ store: { markReverted: async (...a: unknown[]) => (log.push(a), ok) } }) as any;
 const gh = (merged: boolean) => ({
-  pr: async () => ({ merged, body: "Reverts o/r#6", number: 7, headSha: sha("h") }), prCommits: async () => [{ message: `This reverts commit ${sha("a")}.` }],
+  pr: async () => ({ merged, body: "Reverts o/r#6", number: 7, headSha: sha("h") }), prCommitMessages: async (n: number) => (n === 7 ? [`This reverts commit ${sha("a")}.`] : [`This reverts commit ${sha("z")}.`]),
   mergedPrForSha: async (s: string) => (s === sha("a") ? 5 : null),
 }) as any;
 const context = sampleContext({ agent: "approvals", trigger: "pr_closed", pr: { ...sampleContext().pr, body: "Reverts o/r#6" } });
@@ -51,5 +51,7 @@ test("a PR closed without a merge makes no store call", async () => {
 });
 
 test("a store that does not save does not fail the job", async () => {
-  assert.equal(await collect(context, gh(true), tools([], false)), null);
+  const log: unknown[] = [];
+  assert.equal(await collect(context, gh(true), tools(log, false)), null);
+  assert.deepEqual(log, [["o/r", 6], ["o/r", 5]]);
 });

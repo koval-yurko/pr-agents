@@ -381,6 +381,12 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
       return commits.map((c) => ({ authorLogin: c.author?.login ?? null, committerLogin: c.committer?.login ?? null, authorEmail: c.commit.author?.email ?? "" }));
     },
 
+    /** The messages of the commits of the PR itself, not of the base history. Same limit of 250 as above. */
+    async prCommitMessages(pr: number): Promise<string[]> {
+      const commits = await api.paginate(api.rest.pulls.listCommits, { owner, repo, pull_number: pr, per_page: 100 });
+      return commits.map((c) => c.commit.message);
+    },
+
     /** An internal repo counts as private. */
     async visibility(): Promise<"public" | "private"> {
       return (await api.rest.repos.get({ owner, repo })).data.private ? "private" : "public";

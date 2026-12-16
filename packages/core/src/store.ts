@@ -120,7 +120,7 @@ export interface Store {
   saveSignals(rows: SignalRow[]): Promise<boolean>;
   /** Replaces the row of the same run. */
   saveDecision(row: DecisionRow): Promise<boolean>;
-  /** Sets `reverted_at` on the newest decision of the PR with the conclusion `success`. false: no such row, or not saved. */
+  /** Sets `reverted_at` on the newest decision of the PR with the conclusion `success`, once. false: no such row, an already marked row, or not saved. */
   markReverted(repo: string, pr: number): Promise<boolean>;
 }
 
@@ -198,7 +198,7 @@ export function openStore(url: string, key: string, timeoutMs = 5_000): Store {
     saveDecision: (row) => save("approvals_decisions", [row], "run_id"),
     async markReverted(repo, pr) {
       const rows = await call<{ run_id: string }[]>("decision read", (db) => db.from("approvals_decisions").select("run_id")
-        .eq("repo", repo).eq("pr", pr).eq("conclusion", "success").order("created_at", { ascending: false }).limit(1) as PromiseLike<{ data: { run_id: string }[]; error: unknown }>);
+        .eq("repo", repo).eq("pr", pr).eq("conclusion", "success").is("reverted_at", null).order("created_at", { ascending: false }).limit(1) as PromiseLike<{ data: { run_id: string }[]; error: unknown }>);
       if (!rows?.[0]) return false;
       return await call("decision update", async (db) => {
         const { error } = await db.from("approvals_decisions").update({ reverted_at: new Date().toISOString() }).eq("run_id", rows[0]!.run_id);

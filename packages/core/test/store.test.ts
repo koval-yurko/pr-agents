@@ -28,7 +28,7 @@ test("markReverted sets reverted_at on the newest success row only", async (t) =
   assert.equal(await openStore(url, "key").markReverted("o/r", 7), true);
   assert.equal(seen.length, 2);
   const [read, write] = seen as [string, string, string][];
-  assert.match(read[1], /approvals_decisions\?select=run_id&repo=eq\.o\/r&pr=eq\.7&conclusion=eq\.success&order=created_at\.desc&limit=1/);
+  assert.match(read[1], /approvals_decisions\?select=run_id&repo=eq\.o\/r&pr=eq\.7&conclusion=eq\.success&reverted_at=is\.null&order=created_at\.desc&limit=1/);
   assert.equal(write[0], "PATCH");
   assert.match(write[1], /approvals_decisions\?run_id=eq\.r2/);
   assert.match(JSON.parse(write[2]).reverted_at, /^\d{4}-/);
@@ -36,8 +36,11 @@ test("markReverted sets reverted_at on the newest success row only", async (t) =
 
 test("markReverted gives false without a success row or without Supabase", async (t) => {
   t.mock.method(console, "warn", () => {});
-  const none = await fakeSupabase(t, (_req, _body, res) => json(res, 200, []));
+  // An already marked row is filtered out by the read, so nothing is patched.
+  const methods: string[] = [];
+  const none = await fakeSupabase(t, (req, _body, res) => (methods.push(req.method!), json(res, 200, [])));
   assert.equal(await openStore(none, "key").markReverted("o/r", 7), false);
+  assert.deepEqual(methods, ["GET"]);
   const down = await fakeSupabase(t, (_req, _body, res) => json(res, 500, { message: "x" }));
   assert.equal(await openStore(down, "key").markReverted("o/r", 7), false);
 });
