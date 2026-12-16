@@ -236,7 +236,7 @@ For the notices `opt_out`, `budget` and `draft` of Approvals, `prepare` writes t
 | --- | --- | --- |
 | `opt_out` | `action_required` | `Turned off by the PR description` (summary names `<!-- pr-agents-disable: approvals -->` and says to remove it) |
 | `budget` | `action_required` | `Skipped for budget` (as today) |
-| `draft` | `neutral` | `Draft: not evaluated yet` |
+| `draft` | `action_required` | `Draft: not evaluated yet` |
 
 The thin workflow `approvals` job: remove `github.event.pull_request.user.type != 'Bot'`, keep the fork test, and add `github.event_name != 'pull_request_review_comment'`. The `reviewer` and `steward` jobs do not change.
 

@@ -140,6 +140,38 @@ test("the opt-out marker of Approvals writes a failing check with the pusher in 
   assert.deepEqual((decodeState(check.text) as any).record, { head: after, pushers: ["bob"], gap: true });
 });
 
+const approvalsNotice = async (action: string, over: object, gh: Partial<GitHub> = {}, store: Partial<Store> = {}) => {
+  const [before, after] = ["a".repeat(40), "b".repeat(40)];
+  const payload = { action, sender: { login: "Bob" }, pull_request: { number: 7 }, before, after };
+  const { r, input } = setup({ eventName: "pull_request", payload, agent: "approvals", handlers: { "approvals:pr_opened": noop, "approvals:pr_pushed": noop } },
+    { pr: async () => prData({ headSha: after, ...over }), readState: async () => null, ...gh }, store);
+  await prepare(input);
+  assert.equal(r.log.length, 1);
+  const check = r.log[0]![2] as { text: string; conclusion: string };
+  return { check, state: decodeState(check.text) as any, before, after };
+};
+
+test("a draft check of Approvals blocks and starts the push record on opened", async () => {
+  const { check, state, after } = await approvalsNotice("opened", { isDraft: true });
+  assert.equal(check.conclusion, "action_required");
+  assert.deepEqual(state.record, { head: after, pushers: ["bob"], gap: false });
+});
+
+test("reopened keeps the old record, so a gap is not wiped", async () => {
+  const record = { head: "c".repeat(40), pushers: ["ann"], gap: true };
+  const { state } = await approvalsNotice("reopened", { isDraft: true }, { readState: async () => ({ v: 1, record, diffs: {}, commentId: null }) });
+  assert.deepEqual(state.record, record);
+});
+
+test("the budget check of a push adds the pusher to the record", async () => {
+  const { check, state, before, after } = await approvalsNotice("synchronize", {}, {
+    readState: async () => ({ v: 1, record: { head: "a".repeat(40), pushers: ["ann"], gap: false }, diffs: {}, commentId: null }),
+  }, { monthCost: async () => 40 });
+  assert.equal(check.conclusion, "action_required");
+  assert.deepEqual(state.record, { head: after, pushers: ["ann", "bob"], gap: false });
+  assert.notEqual(before, after);
+});
+
 test("a config error stops prepare", async () => {
   const { input } = setup({}, { defaultBranchFile: async () => "capUsd: 1" });
   await assert.rejects(prepare(input), ConfigError);

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
 import { createTraceId } from "@langfuse/tracing";
-import { addPush, ZERO_SHA } from "../../../approvals/src/people.ts";
+import { ZERO_SHA } from "../../../approvals/src/people.ts";
 import { type RunContext, writeArtifact } from "../artifacts.ts";
 import { carryState } from "../approvals.ts";
 import { loadConfig } from "../config.ts";
@@ -107,11 +107,11 @@ export async function prepare(input: PrepareInput): Promise<Record<string, strin
       const { checkName } = AGENTS[agent];
       if (d.notice === "reply" || (d.notice === "budget" && byComment)) await gh.comment(pr.number, text);
       else if (d.notice !== "none" && checkName) {
-        // The Approvals check is the merge gate, and GitHub accepts "neutral" as passed.
+        // The Approvals check is the merge gate, and GitHub accepts "neutral" as passed. A draft keeps its head commit when it is made ready, so it blocks too.
         const row = agent === "approvals" && d.notice === "opt_out"
           ? { title: "Turned off by the PR description", summary: "The PR description holds `<!-- pr-agents-disable: approvals -->`. Remove it to turn Approvals on.", conclusion: "action_required" as const }
           : d.notice === "draft"
-            ? { title: "Draft: not evaluated yet", summary: text, conclusion: "neutral" as const }
+            ? { title: "Draft: not evaluated yet", summary: text, conclusion: "action_required" as const }
             : { title: "Skipped for budget", summary: text, conclusion: agent === "approvals" ? "action_required" as const : "neutral" as const };
         const state = agent === "approvals" ? encodeState(carryState(await gh.readState("approvals", pr.number), push && { ...push, by: actor })) : "";
         await gh.checkRun(pr.headSha, { name: checkName, ...row, text: state });
