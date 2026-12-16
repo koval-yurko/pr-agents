@@ -77,6 +77,23 @@ export interface FeedbackRow {
   trusted: boolean;
 }
 
+/** 1 completed Approvals evaluation. */
+export interface DecisionRow {
+  run_id: string;
+  repo: string;
+  pr: number;
+  head_sha: string;
+  mode: "enforce" | "observe";
+  conclusion: string;
+  title: string;
+  /** The purposes of the rules that decided. */
+  rules: string[];
+  seats_asked: number;
+  seats_filled: number;
+  /** The result of reviewer/code_review that the evaluation read. */
+  reviewer: string;
+}
+
 export interface Store {
   /** Cost of the repo in this UTC month. null: Supabase did not answer. */
   monthCost(repo: string): Promise<number | null>;
@@ -101,6 +118,10 @@ export interface Store {
   saveAttempts(rows: AttemptRow[]): Promise<boolean>;
   /** Keeps existing rows, so `at` stays the first time. */
   saveSignals(rows: SignalRow[]): Promise<boolean>;
+  /** Replaces the row of the same run. */
+  saveDecision(row: DecisionRow): Promise<boolean>;
+  /** Sets `reverted_at` on the newest decision of the PR with the conclusion `success`, once for the PR. false: no such row, the newest is already marked, or not saved, or not saved. */
+  markReverted(repo: string, pr: number): Promise<boolean>;
 }
 
 /** The default limit of PostgREST. Without an order, it could cut the newest rows. */
@@ -174,6 +195,17 @@ export function openStore(url: string, key: string, timeoutMs = 5_000): Store {
     },
     saveAttempts: (rows) => save("steward_attempts", rows, "repo,pr,run_id,key"),
     saveSignals: (rows) => save("steward_signals", rows, "repo,pr,commit_sha,kind", true),
+    saveDecision: (row) => save("approvals_decisions", [row], "run_id"),
+    async markReverted(repo, pr) {
+      const rows = await call<{ run_id: string; reverted_at: string | null }[]>("decision read", (db) => db.from("approvals_decisions").select("run_id,reverted_at")
+        .eq("repo", repo).eq("pr", pr).eq("conclusion", "success").order("created_at", { ascending: false }).limit(1) as PromiseLike<{ data: { run_id: string; reverted_at: string | null }[]; error: unknown }>);
+      // Only the newest success row counts, and once marked it stays as it is.
+      if (!rows?.[0] || rows[0].reverted_at) return false;
+      return await call("decision update", async (db) => {
+        const { error } = await db.from("approvals_decisions").update({ reverted_at: new Date().toISOString() }).eq("run_id", rows[0]!.run_id);
+        return { data: true, error };
+      }) === true;
+    },
   };
 }
 

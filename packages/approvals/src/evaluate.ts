@@ -1,0 +1,262 @@
+import { type Account, inList, UNKNOWN } from "./people.ts";
+import { type Cmp, type Cond, matchGlob, matchPaths, type Policy, type Rule, type SeatSet, type Verdict } from "./policy.ts";
+
+export interface ChangedFile {
+  path: string;
+  previous: string | null;
+  status: "added" | "removed" | "modified" | "renamed";
+  additions: number;
+  deletions: number;
+  binary: boolean;
+  protected: boolean;
+}
+export type DiffClass = "trivial" | "same_intent" | "different";
+/** `fingerprint` is the diff fingerprint of the approved commit. */
+export interface Approval {
+  by: Account;
+  fingerprint: string;
+}
+export interface ReviewerResult {
+  state: "pass" | "fail" | "incomplete" | "error" | "none" | "wait";
+  severity: "none" | "minimal" | "high" | null;
+  at: string | null;
+}
+export interface EvalInput {
+  policy: Policy;
+  files: ChangedFile[];
+  authors: Account[];
+  openedBy: Account;
+  openerCanWrite: boolean;
+  canWrite: (a: Account) => boolean;
+  base: string;
+  visibility: "public" | "private";
+  fingerprint: string;
+  approvals: Approval[];
+  changesRequested: Account[];
+  reviewer: ReviewerResult;
+  diffs: Record<string, { value: DiffClass; at: string }>;
+  now: Date;
+}
+/** `key` is `${from}:${to}`, the 2 diff fingerprints. */
+export interface DiffQuestion {
+  key: string;
+  from: string;
+  to: string;
+}
+export interface Outcome {
+  conclusion: "success" | "failure" | "neutral" | "in_progress";
+  title: string;
+  lines: string[];
+  rules: string[];
+  seats: { asked: number; filled: number };
+  questions: DiffQuestion[];
+}
+
+const MAX_FILES = 2000;
+const ORDER: Record<string, string[]> = {
+  "reviewer/code_review.severity": ["none", "minimal", "high"],
+  "reviewer/diff": ["trivial", "same_intent", "different"],
+};
+
+type Value = boolean | "none" | "wait";
+interface Ctx {
+  files: ChangedFile[];
+  approval?: Approval;
+  /** times of the classifier results read, for max_age */
+  reads: string[];
+  noResult: string[];
+}
+
+function compare(fact: string, left: number | string, cmp: Cmp, right: number | string): boolean {
+  const ord = ORDER[fact];
+  const [a, b] = ord ? [ord.indexOf(left as string), ord.indexOf(right as string)] : [left, right];
+  switch (cmp) {
+    case "=": return a === b;
+    case "!=": return a !== b;
+    case "<": return a < b;
+    case "<=": return a <= b;
+    case ">": return a > b;
+    case ">=": return a >= b;
+  }
+}
+
+function counts(files: ChangedFile[]) {
+  // a rename counts as 1 added and 1 removed file
+  const renamed = files.filter((f) => f.status === "renamed").length;
+  return {
+    files_changed: files.length + renamed,
+    files_added: files.filter((f) => f.status === "added").length + renamed,
+    files_removed: files.filter((f) => f.status === "removed").length + renamed,
+    diff_lines: files.some((f) => f.binary) ? Infinity : files.reduce((n, f) => n + f.additions + f.deletions, 0),
+  };
+}
+
+export function evaluate(i: EvalInput): Outcome {
+  const out = decide(i);
+  if (i.policy.mode !== "observe") return out;
+  // "Would wait on ..." as the spec example says, not "Would waiting on ..."
+  const title = out.title.replace(/^Waiting /, "wait ").replace(/^Approved:/, "approve:").replace(/^Held /, "be held ");
+  return { ...out, conclusion: "neutral", title: `(observe mode) Would ${title[0].toLowerCase()}${title.slice(1)}` };
+}
+
+function decide(i: EvalInput): Outcome {
+  const questions = new Map<string, DiffQuestion>();
+  let extra: Partial<Outcome> = {};
+  const result = (conclusion: Outcome["conclusion"], title: string, lines: string[] = []): Outcome => ({
+    conclusion, title, lines, rules: [], seats: { asked: 0, filled: 0 }, ...extra, questions: [...questions.values()],
+  });
+
+  if (i.files.length > MAX_FILES) return result("failure", "Change too large to evaluate", [`${i.files.length} files changed; the limit is ${MAX_FILES}.`]);
+  const blockers = [...new Set(i.changesRequested)];
+  if (blockers.length) return result("failure", `Changes requested by ${blockers.join(", ")}`);
+
+  // openerCanWrite is the trusted answer for the opener, who may not be in the reviewer permission list
+  const canWrite = (a: Account) => (a === i.openedBy ? i.openerCanWrite : i.canWrite(a));
+  const people = (forSeat: boolean) => ({ authors: i.authors, openedBy: i.openedBy, canWrite, forSeat });
+  const approvedBy = [...new Set(i.approvals.filter((a) => a.fingerprint === i.fingerprint).map((a) => a.by))].filter((a) => inList(a, ["humans"], people(true)));
+  const prCounts = counts(i.files);
+
+  function fact(c: Exclude<Cond, boolean | { join: unknown }>, x: Ctx): Value {
+    const is = (r: boolean) => (c.cmp === "=" ? r : !r);
+    const list = (accounts: Account[]) => {
+      // != is element-wise: ANY != X is true when 1 account is not in X, ALL != X when none is; an empty list gives false with =, true with !=
+      if (!accounts.length) return c.cmp === "!=";
+      const ok = (a: Account) => is(inList(a, c.value as string[], people(false)));
+      return c.quant === "ALL" ? accounts.every(ok) : accounts.some(ok);
+    };
+    const [scope, name] = c.fact.split("/");
+    switch (c.fact) {
+      case "pr/authors": return list(i.authors);
+      case "pr/opened_by": return list([i.openedBy]);
+      case "pr/approved_by": return c.value === "empty" ? is(approvedBy.length === 0) : list(approvedBy);
+      case "pr/base": return is((c.value as string[]).some((p) => matchGlob(i.base, p)));
+      case "settings/repo_visibility": return compare(c.fact, i.visibility, c.cmp, c.value as string);
+      case "reviewer/code_review":
+      case "reviewer/code_review.severity": {
+        if (i.reviewer.state === "wait") return "wait";
+        const v = c.fact === "reviewer/code_review" ? (i.reviewer.state === "none" ? null : i.reviewer.state) : i.reviewer.severity;
+        if (v === null) {
+          x.noResult.push("reviewer/code_review");
+          return "none";
+        }
+        if (i.reviewer.at) x.reads.push(i.reviewer.at);
+        return compare(c.fact, v, c.cmp, c.value as string);
+      }
+      case "reviewer/diff": {
+        const a = x.approval as Approval;
+        const key = `${a.fingerprint}:${i.fingerprint}`;
+        const d = i.diffs[key];
+        if (!d) {
+          questions.set(key, { key, from: a.fingerprint, to: i.fingerprint });
+          x.noResult.push("reviewer/diff");
+          return "none";
+        }
+        x.reads.push(d.at);
+        return compare(c.fact, d.value, c.cmp, c.value as string);
+      }
+      default: {
+        const n = (scope === "rule" ? counts(x.files) : prCounts)[name as keyof typeof prCounts];
+        return compare(c.fact, n, c.cmp, c.value as number);
+      }
+    }
+  }
+  function ev(c: Cond, x: Ctx): Value {
+    if (typeof c === "boolean") return c;
+    if (!("join" in c)) return fact(c, x);
+    const vs = c.items.map((item) => ev(item, x));
+    const settles = c.join === "OR";
+    if (vs.includes(settles)) return settles;
+    if (vs.includes("wait")) return "wait";
+    if (vs.includes("none")) return "none";
+    return !settles;
+  }
+
+  // the rules of each file
+  const paths = (f: ChangedFile) => (f.previous ? [f.path, f.previous] : [f.path]);
+  const covered = new Set<ChangedFile>();
+  const settled = new Set<ChangedFile>();
+  const applied: { rule: Rule; verdict: Verdict; reuse?: Cond; x: Ctx }[] = [];
+  const noResult: string[] = [];
+  let waits = false;
+  for (const rule of i.policy.rules) {
+    if (rule.mode === "observe") continue;
+    const files = i.files.filter((f) => paths(f).some((p) => matchPaths(p, rule.paths)));
+    if (!files.length) continue;
+    for (const f of files) covered.add(f);
+    const x: Ctx = { files, reads: [], noResult: [] };
+    const own = ev(rule.if, x);
+    if (own === false) continue;
+    for (const f of files) settled.add(f);
+    if (own === "none") noResult.push(...x.noResult);
+    if (own === "wait") waits = true;
+    if (own !== true) continue;
+
+    // overrides: the first true one wins; one with no result stops the reading
+    let verdict = rule.verdict;
+    let reuse = rule.reuse;
+    for (const o of rule.override) {
+      const v = ev(o.if, x);
+      if (v === false) continue;
+      if (v === "wait") waits = true;
+      if (v === true) {
+        verdict = { ...rule.verdict, ...o.verdict };
+        reuse = o.reuse ?? rule.reuse;
+      }
+      break;
+    }
+    applied.push({ rule, verdict, reuse, x });
+  }
+  if (noResult.length) return result("failure", `${noResult[0]} had no result`);
+  const orphans = [...covered].filter((f) => !settled.has(f));
+  if (orphans.length) {
+    const more = orphans.length > 1 ? ` and ${orphans.length - 1} more` : "";
+    return result("failure", `No rule applies to ${orphans[0].path}${more}`, orphans.map((f) => `No rule applies to ${f.path}`));
+  }
+  const anyProtected = i.files.some((f) => f.protected);
+  if (!covered.size && !anyProtected) return result("neutral", "Nothing to check: no rule covers these files");
+  extra = { rules: applied.map((a) => a.rule.purpose) };
+  if (waits) return result("in_progress", "Waiting for the Reviewer");
+
+  // combine
+  const block = applied.find((a) => a.verdict.bot === "blocks");
+  if (block) return result("failure", `Held by the rule '${block.rule.purpose}'`);
+  // blocks is the strictest bot; approves and comments have the same effect in this epic
+
+  // seats
+  const sets: { set: SeatSet; approvers: Account[] }[] = [];
+  for (const a of applied) {
+    // a protected file in the diff drops every approval of another diff, whatever reuse says
+    const approvers = i.approvals
+      .filter((ap) => ap.fingerprint === i.fingerprint || (!anyProtected && a.reuse !== undefined && ev(a.reuse, { ...a.x, approval: ap }) === true))
+      .map((ap) => ap.by);
+    for (const set of a.verdict.seats ?? []) sets.push({ set, approvers });
+  }
+  if (anyProtected) sets.push({ set: { count: 1, from: ["humans"] }, approvers: i.approvals.filter((ap) => ap.fingerprint === i.fingerprint).map((ap) => ap.by) });
+  const unknown = i.authors.includes(UNKNOWN);
+  const filled = sets.map(({ set, approvers }) => {
+    if (unknown && set.from.includes("!pr/authors")) return 0;
+    // the opener holds the author seat; inList refuses a bot opener and one without write access
+    return Math.min(set.count, [...new Set([i.openedBy, ...approvers])].filter((p) => inList(p, set.from, people(true))).length);
+  });
+  const who = (s: SeatSet) => s.from.map((f) => (f === "humans" ? "any person" : f.startsWith("!") ? `not ${f.slice(1)}` : f)).join(", ");
+  const asked = sets.reduce((n, s) => n + s.set.count, 0);
+  const total = filled.reduce((n, f) => n + f, 0);
+  const lines = sets.map(({ set }, k) => `Human review from ${who(set)}: ${filled[k]}/${set.count}`);
+  extra = { ...extra, seats: { asked, filled: total } };
+  const short = sets.map((s, k) => (filled[k] < s.set.count ? k : -1)).filter((k) => k >= 0);
+  if (short.some((k) => unknown && sets[k].set.from.includes("!pr/authors"))) {
+    return result("failure", "Cannot tell who pushed this change", [...lines, "Nobody can tell who made a push to this PR. To clear this, open a new PR from the same branch."]);
+  }
+  if (short.length) {
+    const k = short[0];
+    return result("failure", `Waiting on human review from ${who(sets[k].set)} (${filled[k]}/${sets[k].set.count})`, lines);
+  }
+
+  // max_age: the oldest classifier result read against the shortest max_age
+  const ages = applied.map((a) => a.verdict.maxAgeMs).filter((m) => typeof m === "number");
+  const reads = applied.flatMap((a) => a.x.reads).map((t) => Date.parse(t));
+  if (ages.length && reads.length && i.now.getTime() - Math.min(...reads) > Math.min(...ages)) {
+    return result("failure", "Results are older than the policy allows", [...lines, `The oldest result is from ${new Date(Math.min(...reads)).toISOString()}.`]);
+  }
+  return result("success", `Approved: ${total} of ${asked} seats filled`, lines);
+}

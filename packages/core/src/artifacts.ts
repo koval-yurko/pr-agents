@@ -4,6 +4,7 @@ import { z } from "zod";
 import { commandSchema } from "./commands.ts";
 import { configSchema } from "./config.ts";
 import { reviewResultSchema } from "./findings.ts";
+import { approvalsResultSchema } from "./approvals.ts";
 import { stewardResultSchema } from "./steward.ts";
 
 const MAX_BYTES = 5_000_000;
@@ -50,6 +51,8 @@ export const contextSchema = z.strictObject({
   state: z.unknown(),
   /** A push by a person started this run. */
   push: z.strictObject({ before: z.string(), after: z.string() }).optional(),
+  /** Approvals only: prepare found a draft, the opt-out marker or no budget. The run writes this blocking check, and no verdict. */
+  notice: z.strictObject({ title: z.string(), summary: z.string() }).optional(),
   /** The output of the handler `collect`. Untrusted text may be in it. */
   input: z.unknown().optional(),
 });
@@ -89,6 +92,7 @@ const resultSchema = z.strictObject({
   state: z.unknown().optional(),
   review: reviewResultSchema.optional(),
   steward: stewardResultSchema.optional(),
+  approvals: approvalsResultSchema.optional(),
   usage: z.strictObject({ costUsd: count, estimated: z.boolean(), sessions: z.array(sessionSchema) }),
 });
 export type AgentResult = z.infer<typeof resultSchema>;

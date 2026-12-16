@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { test, type TestContext } from "node:test";
 import type { SignalRow } from "../src/steward.ts";
 import { sampleAttempt, sampleWatch } from "./samples.ts";
-import { type FeedbackRow, type FindingRow, openStore, type OutcomeRow, type RunStart } from "../src/store.ts";
+import { type DecisionRow, type FeedbackRow, type FindingRow, openStore, type OutcomeRow, type RunStart } from "../src/store.ts";
 
 async function fakeSupabase(t: TestContext, handler: (req: IncomingMessage, body: string, res: ServerResponse) => void) {
   const server = createServer((req, res) => {
@@ -17,6 +17,35 @@ async function fakeSupabase(t: TestContext, handler: (req: IncomingMessage, body
 }
 const json = (res: ServerResponse, status: number, value: unknown) =>
   res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
+
+test("markReverted sets reverted_at on the newest success row only", async (t) => {
+  const seen: unknown[] = [];
+  const url = await fakeSupabase(t, (req, body, res) => {
+    seen.push([req.method, decodeURIComponent(req.url!), body]);
+    if (req.method === "GET") return json(res, 200, [{ run_id: "r2" }]);
+    res.writeHead(204).end();
+  });
+  assert.equal(await openStore(url, "key").markReverted("o/r", 7), true);
+  assert.equal(seen.length, 2);
+  const [read, write] = seen as [string, string, string][];
+  assert.match(read[1], /approvals_decisions\?select=run_id,reverted_at&repo=eq\.o\/r&pr=eq\.7&conclusion=eq\.success&order=created_at\.desc&limit=1/);
+  assert.equal(write[0], "PATCH");
+  assert.match(write[1], /approvals_decisions\?run_id=eq\.r2/);
+  assert.match(JSON.parse(write[2]).reverted_at, /^\d{4}-/);
+});
+
+test("markReverted gives false without a success row or without Supabase", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const methods: string[] = [];
+  const none = await fakeSupabase(t, (req, _body, res) => (methods.push(req.method!), json(res, 200, [])));
+  assert.equal(await openStore(none, "key").markReverted("o/r", 7), false);
+  // The newest success row is marked already: nothing is patched, and the limit of 1 keeps the older rows out.
+  const marked = await fakeSupabase(t, (req, _body, res) => (methods.push(req.method!), json(res, 200, [{ run_id: "r2", reverted_at: "2026-12-01T10:00:00Z" }])));
+  assert.equal(await openStore(marked, "key").markReverted("o/r", 7), false);
+  assert.deepEqual(methods, ["GET", "GET"]);
+  const down = await fakeSupabase(t, (_req, _body, res) => json(res, 500, { message: "x" }));
+  assert.equal(await openStore(down, "key").markReverted("o/r", 7), false);
+});
 
 const run: RunStart = {
   id: "0b6f3c9e-5f0e-4b51-9a55-6d1f5c0a1b2c", repo: "o/r", pr: 7, agent: "reviewer", trigger: "command", head_sha: "a",
@@ -196,4 +225,19 @@ test("each Steward store call gives null or false when Supabase fails", async (t
   assert.deepEqual(
     [await store.watch("o/r", 7), await store.saveWatch("o/r", 7, {}), await store.history("o/r", 7), await store.saveAttempts([attempt]), await store.saveSignals([signal])],
     [null, false, null, false, false]);
+});
+
+test("saveDecision writes 1 row for each run", async (t) => {
+  const seen: unknown[] = [];
+  const url = await fakeSupabase(t, (req, body, res) => {
+    const to = new URL(req.url!, "http://x");
+    seen.push([to.pathname, to.searchParams.get("on_conflict"), /resolution=([a-z-]+)/.exec(String(req.headers.prefer))?.[1], JSON.parse(body)]);
+    res.writeHead(201).end();
+  });
+  const row: DecisionRow = {
+    run_id: run.id, repo: "o/r", pr: 7, head_sha: "a", mode: "enforce", conclusion: "success", title: "Approved: 1 of 1 seats filled",
+    rules: ["Any change"], seats_asked: 1, seats_filled: 1, reviewer: "pass",
+  };
+  assert.equal(await openStore(url, "key").saveDecision(row), true);
+  assert.deepEqual(seen, [["/rest/v1/approvals_decisions", "run_id", "merge-duplicates", [row]]]);
 });

@@ -162,15 +162,15 @@ Approvals reads a policy file, decides how many people must approve each PR, rep
 
 **Evaluation**
 
-1. **Policy file** `.pr-agents/approvals.yml`, read from the default branch. Changes in an open PR are only validated, never applied.
-2. **Rules** each have `purpose`, `paths` (globs, `"!"` excludes), and at least one of `verdict`, `advisory`, `findings`. Optional `if`, `override`, `reuse`, `use`, `mode`, `nested`, `run`.
+1. **Policy file** `.pr-agents/approvals.yml`, read from the default branch. Changes in an open PR are only validated, never applied. In epic Approvals MVP only the root file counts. Policy files in subdirectories come in epic Approvals complete.
+2. **Rules** each have `purpose`, `paths` (globs, `"!"` excludes), and at least one of `verdict`, `advisory`, `findings`. Optional `if`, `override`, `reuse`, `use`, `mode`, `run`, and `nested` (epic Approvals complete).
 3. **Verdict:** `bot: approves | comments | blocks`, `seats: 0–16` or a list of up to 8 sets `{count, from}`, optional `max_age`.
 4. **Conditions (`if`)** over facts: `pr/files_changed`, `pr/files_added`, `pr/files_removed`, `pr/diff_lines`, `rule/files_changed`, `pr/authors`, `pr/opened_by`, `pr/approved_by`, `pr/base`, `settings/repo_visibility`; operators `= != < <= > >=`, `AND`/`OR`, `ANY`/`ALL` for lists. Conditions cannot read CI results.
-5. **Combining:** for each changed file pick the nearest enforcing policy file; collect applying rules (plus `nested: inherit` rules above; `nested: bypass` overrides below); take each rule's verdict or first true override; the PR verdict is the strictest (`blocks` > `comments` > `approves`), all seats must be filled, shortest `max_age` wins.
+5. **Combining:** for each changed file collect the applying rules of the root policy file (epic Approvals complete: the nearest enforcing policy file, `nested: inherit` rules above, and `nested: bypass` overrides below); take each rule's verdict or first true override; the PR verdict is the strictest (`blocks` > `comments` > `approves`), all seats must be filled, shortest `max_age` wins.
 6. **Edge cases:** no rule covers any file → neutral "nothing ran"; rules cover a file but none applies → fail "No rule applies to…"; PR over 2,000 files → "Change too large to evaluate".
 7. **People lists:** `humans`, `bots`, `everyone`, `nobody`, a login, `bot:<name>`, `pr/authors`, `pr/opened_by`, and `"!…"` exclusions. Only write-access accounts count.
 8. **Author seat:** on a PR opened by a write-access person, the author fills one seat without approving (so `seats: 1` can be self-met); exclude with `"!pr/authors"`. Steward commits add `bot:steward` to `pr/authors`, but a bot never fills a seat; a policy can test it, for example to ask for a human when Steward changed code.
-9. **Approval counting:** GitHub approving reviews or an `@pr-agents approve` comment (exact word, layer 1), on the latest commit or an earlier one that still counts.
+9. **Approval counting:** GitHub approving reviews or an `@pr-agents approve` comment (exact word, layer 1), on the latest commit or an earlier one that still counts. A request for changes from a person with write access blocks the check (`failure`, for example "Changes requested by octocat") until that person approves or dismisses it.
 10. **After a push:** identical diff text keeps approvals; changed diff drops them unless `reuse` keeps them. The bot dismisses its own approval and re-approves only if the check passes again.
 
 **Bot PRs**
@@ -181,7 +181,7 @@ Decided on 14 Dec 2026. These rules apply to a PR that a bot opened from a branc
 - **Same policy.** The policy file decides, with no special result for bots. There is no author seat, because a bot never fills a seat. So `seats: 1` needs 1 person.
 - **Merge without a person.** Only a policy rule with `seats: 0` allows it. The rule must name the bot and the paths.
 - **Safe condition.** Use `ALL pr/authors = bot:dependabot` in such a rule, not `pr/opened_by` alone. A person can push commits to a branch that a bot opened, and `pr/opened_by` does not show this.
-- **Verified commits.** Anyone can write the name of a bot as the author of a Git commit. So a commit with a bot name that GitHub does not show as verified adds 2 entries to `pr/authors`: the bot name and an unknown author. `ALL pr/authors = bot:dependabot` is then false, so a person is needed. `ANY pr/authors = bot:steward` stays true, although Steward commits are not signed.
+- **Pushers.** Anyone can write the name of a bot as the author of a Git commit, and a person with write access can make such a commit through the API, which GitHub signs as verified. So `pr/authors` also holds each account that pushed to the PR branch. Approvals keeps a push record in the state marker: the `sender` of each push event. A person who pushes to a bot branch adds their own login, so `ALL pr/authors = bot:dependabot` is false and a person is needed. A gap in the record (a push that Approvals did not see) adds `unknown` for the life of the PR. `unknown` matches `humans` and `everyone`, and no login and no bot name. A Steward commit adds `bot:steward`, so `ANY pr/authors = bot:steward` stays true, although Steward commits are not signed.
 - **Names in conditions.** `bot:<name>` in a condition matches a bot without write access, because GitHub reports the permission `none` for App bots. The write-access rule of the people lists applies to seats only.
 - **CI.** Conditions cannot read CI results. A repo that uses `seats: 0` must also require its CI checks in the ruleset.
 - **Dependabot secrets.** GitHub gives a run that Dependabot starts only the [Dependabot secrets](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-on-actions) of the repo, not the Actions secrets. So each repo that uses Dependabot stores the secrets of the Approvals job a second time, as Dependabot secrets with the same names. Change both copies when you rotate a key. Without them the run fails and the PR stays blocked, but a command by a person still works. Other bots get the Actions secrets.
@@ -200,7 +200,7 @@ Rejected: a passing check for each bot PR (a bad dependency update can merge wit
 **Findings, output and commands**
 
 17. **`findings.resolution`** says who may close a classifier's finding (people list, map per classifier, or `{if, from}` sets on `finding/severity`). Until listed, a human resolve does not lower severity.
-18. **Check** `PR Agents Approvals` with a title naming what is still needed, for example "Waiting on human review from any person (1/2)"; in observe mode the title starts "(observe mode)" and it never fails.
+18. **Check** `PR Agents Approvals` with a title naming what is still needed, for example "Waiting on human review from any person (1/2)". The conclusion is `in_progress` while a rule waits for the Reviewer, `failure` when a rule blocks, when a person asked for changes, when seats are missing or when no rule applies to a covered file, `success` when all seats are filled, and `neutral` when no rule covers any file or there is no policy file; in observe mode the title starts "(observe mode)" and it never fails.
 19. **Comment** with the reasons, the matching rules and "Classifier results".
 20. **Approving review** from the bot only when the check passes and every applying rule says `approves`. The spike showed that GitHub does not count an App's approval toward required reviews, so this review is information only; the merge gate is the required `PR Agents Approvals` check (see Approvals: modes).
 21. **Commands:** `@pr-agents approve` (counts as the commenter's approval; exact word only), `@pr-agents rerun approvals`, `@pr-agents resolve` (close a finding, if allowed).
@@ -209,7 +209,7 @@ Rejected: a passing check for each bot PR (a bad dependency update can merge wit
 
 **Protection and scale**
 
-23. **Protected files** always need at least one human: every policy file, `.pr-agents/classifiers/**`, root `REVIEW.md`, `.gitmodules`, `.gitattributes`, symlinks, submodule pointers, `CODEOWNERS`. The bot never approves changes to `.gitattributes`, symlinks or submodules.
+23. **Protected files** always need at least one human with write access, who can be the author: every policy file, everything under `.pr-agents/`, root `REVIEW.md`, `.gitmodules`, `.gitattributes`, symlinks, submodule pointers, `CODEOWNERS`. The bot never approves changes to `.gitattributes`, symlinks or submodules.
 24. **Account policy:** a `pr-agents-config` repo in the personal account whose policy uses `org:<repo-glob>/<path>` patterns; it is the parent of each repo's root policy (`nested` semantics apply); shared locals and classifiers referenced as `org/<name>`.
 25. **`locals` and `use`** for reusable values and verdict blocks.
 26. **Validation:** refuse unknown keys, unquoted globs or `!` items, multi-document YAML; enforce size limits (for example 512 rules, 16 overrides per rule); post errors on the PR that changes the policy.
@@ -227,8 +227,7 @@ rules:
     override:
       - { if: "reviewer/code_review = pass", verdict: { bot: approves, seats: 1 } }
   - purpose: "Review rules always take two people."
-    paths: ["**/.pr-agents/**", "REVIEW.md"]
-    nested: inherit
+    paths: [".pr-agents/**", "REVIEW.md"]
     verdict: { bot: comments, seats: 2 }
 ```
 

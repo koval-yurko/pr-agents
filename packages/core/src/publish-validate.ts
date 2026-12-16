@@ -6,7 +6,7 @@ import { InvalidResult } from "./steward.ts";
 import { AGENTS, type AgentName } from "./types.ts";
 
 type Conclusion = Extract<Action, { type: "check_run" }>["conclusion"];
-export interface CheckWrite { type: "check_run"; name: string; title: string; summary: string; text: string; conclusion: Conclusion }
+export interface CheckWrite { type: "check_run"; name: string; title: string; summary: string; text: string; conclusion: Conclusion | "in_progress" }
 export type Write = { type: "comment"; body: string } | CheckWrite;
 
 // The class is in steward.ts: steward-git.ts needs it, and an import of this module would load the handlers in a loop.

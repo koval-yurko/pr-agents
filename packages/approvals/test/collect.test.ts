@@ -1,0 +1,263 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { approvalsInputSchema, approvalsNoticeSchema } from "../../core/src/approvals.ts";
+import type { GitHub, PrData } from "../../core/src/github.ts";
+import { handlers } from "../../core/src/handlers.ts";
+import type { CollectTools } from "../../core/src/handlers.ts";
+import { sampleContext } from "../../core/test/samples.ts";
+import { collectApprovals, isProtected } from "../src/collect.ts";
+import { fingerprint } from "../src/fingerprint.ts";
+import { ZERO_SHA } from "../src/people.ts";
+import { parsePolicy, POLICY_PATH } from "../src/policy.ts";
+
+const HEAD = "1".repeat(40);
+const BASE = "2".repeat(40);
+const REVIEWER_APP = 10;
+type File = Awaited<ReturnType<GitHub["prFiles"]>>[number];
+const file = (path: string, over: Partial<File> = {}): File => ({
+  path, previous: null, status: "modified", additions: 1, deletions: 0, patch: `@@ -1 +1 @@\n+${path}`, sha: `blob-${path}`, ...over,
+});
+const POLICY = `version: 1
+rules:
+  - purpose: "All"
+    paths: ["**"]
+    verdict: { bot: comments, seats: 1 }
+`;
+const REUSE = `${POLICY}    reuse: { seats: "reviewer/diff <= same_intent" }\n`;
+type Check = NonNullable<Awaited<ReturnType<GitHub["reviewerCheck"]>>>;
+const review = (login: string, state: string, commitId = HEAD) => ({ login, isBot: false, state, commitId });
+
+interface Over {
+  pr?: Partial<PrData>; policy?: string | null; headPolicy?: string | null; files?: File[]; compare?: Record<string, File[]>;
+  modes?: Record<string, string>; baseModes?: Record<string, string>; reviews?: ReturnType<typeof review>[]; permissions?: Record<string, string>;
+  check?: Check | null; running?: boolean; state?: unknown; push?: { before: string; after: string }; actor?: string; commits?: object[];
+  notice?: { title: string; summary: string };
+}
+function setup(over: Over = {}) {
+  const calls: unknown[][] = [];
+  const files = over.files ?? [file("src/a.ts")];
+  const gh = {
+    pr: async (): Promise<PrData> => ({
+      number: 7, state: "open", isDraft: false, isFork: false, title: "T", body: "", author: { login: "ann", isBot: false },
+      headSha: HEAD, headRef: "feat", baseSha: BASE, baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", labels: [], ...over.pr,
+    }),
+    readState: async () => ("state" in over ? over.state : { v: 1, record: { head: HEAD, pushers: ["ann"], gap: false }, diffs: {}, commentId: null }),
+    defaultBranchFile: async (path: string) => (path === POLICY_PATH ? (over.policy === undefined ? POLICY : over.policy) : null),
+    fileAt: async (path: string, ref: string) => { calls.push(["fileAt", path, ref]); return over.headPolicy ?? null; },
+    prFiles: async () => files,
+    compareFiles: async (base: string, head: string) => { calls.push(["compareFiles", base, head]); return over.compare?.[head] ?? []; },
+    fileModes: async (sha: string, paths: string[]) => {
+      const modes = sha === BASE ? over.baseModes ?? {} : over.modes ?? Object.fromEntries(paths.map((p) => [p, "100644"]));
+      return new Map(paths.flatMap((p) => (modes[p] ? [[p, modes[p]] as const] : [])));
+    },
+    prCommitInfo: async () => over.commits ?? [{ authorLogin: "ann", committerLogin: "web-flow", authorEmail: "ann@x" }],
+    visibility: async () => "private" as const,
+    reviews: async () => over.reviews ?? [],
+    permission: async (login: string) => { calls.push(["permission", login]); return over.permissions?.[login] ?? "write"; },
+    reviewerCheck: async (sha: string, appId: number) => { calls.push(["reviewerCheck", sha, appId]); return over.check ?? null; },
+    reviewerRunning: async () => over.running ?? false,
+  } as unknown as GitHub;
+  const tools = { ownAppIds: [REVIEWER_APP, 11, 12] } as CollectTools;
+  const context = sampleContext({
+    agent: "approvals", trigger: "pr_pushed", command: null, commentText: "", commentId: null,
+    actor: { login: over.actor ?? "ann", permission: "write" }, ...(over.push ? { push: over.push } : {}),
+    ...(over.notice ? { notice: over.notice } : {}),
+  });
+  const run = async () => {
+    const out = await collectApprovals(context, gh, tools);
+    assert.equal(out!.pr!.headSha, HEAD);
+    return approvalsInputSchema.parse(out!.input);
+  };
+  return { run, calls, gh, tools, context };
+}
+
+test("no policy file gives policy null", async () => {
+  const input = await setup({ policy: null }).run();
+  assert.equal(input.policy, null);
+  assert.deepEqual(input.questions, []);
+});
+
+test("a broken policy on the default branch gives its errors", async () => {
+  const input = await setup({ policy: "rules: 3" }).run();
+  assert.deepEqual(input.policy, { errors: (parsePolicy("rules: 3") as { errors: string[] }).errors });
+});
+
+test("a PR that breaks its own policy file gives headPolicyErrors, and the default-branch policy still decides", async () => {
+  const s = setup({ files: [file(POLICY_PATH)], headPolicy: "rules: [" });
+  const input = await s.run();
+  const parsed = parsePolicy("rules: [");
+  assert.ok(!parsed.ok);
+  assert.deepEqual(input.headPolicyErrors, parsed.errors);
+  assert.deepEqual(s.calls.find((c) => c[0] === "fileAt"), ["fileAt", POLICY_PATH, HEAD]);
+  assert.ok(input.policy && "rules" in input.policy);
+  assert.equal(input.eval.files[0]!.protected, true);
+});
+
+test("a PR that does not change the policy file reads no head version", async () => {
+  const s = setup();
+  assert.equal((await s.run()).headPolicyErrors, null);
+  assert.ok(!s.calls.some((c) => c[0] === "fileAt"));
+});
+
+test("APPROVED then CHANGES_REQUESTED by Bob gives no approval and a request for changes by bob", async () => {
+  const input = await setup({ reviews: [review("Bob", "APPROVED"), review("Bob", "CHANGES_REQUESTED")] }).run();
+  assert.deepEqual(input.eval.approvals, []);
+  assert.deepEqual(input.eval.changesRequested, ["bob"]);
+});
+
+test("a comment keeps an approval, a dismissal ends it, a bot and a reader do not count", async () => {
+  const input = await setup({
+    reviews: [
+      review("Bob", "APPROVED"), review("Bob", "COMMENTED"), review("cat", "APPROVED"), review("cat", "DISMISSED"),
+      { ...review("dependabot[bot]", "APPROVED"), isBot: true }, review("Reader", "CHANGES_REQUESTED"),
+    ],
+    permissions: { reader: "read" },
+  }).run();
+  assert.deepEqual(input.eval.approvals.map((a) => a.by), ["bob"]);
+  assert.deepEqual(input.eval.changesRequested, []);
+  assert.deepEqual(input.eval.canWrite.sort(), ["ann", "bob", "cat"]);
+});
+
+test("the approval of bob on c1 gets the fingerprint of the compare of the base branch and c1", async () => {
+  const old = [file("src/a.ts", { patch: "@@ -1 +1 @@\n+old" })];
+  const s = setup({ reviews: [review("Bob", "APPROVED", "c1"), review("cat", "APPROVED")], compare: { c1: old } });
+  const input = await s.run();
+  assert.deepEqual(s.calls.filter((c) => c[0] === "compareFiles"), [["compareFiles", "main", "c1"]]);
+  assert.deepEqual(input.eval.approvals, [{ by: "bob", fingerprint: fingerprint(old) }, { by: "cat", fingerprint: input.eval.fingerprint }]);
+  assert.equal(input.eval.fingerprint, fingerprint([file("src/a.ts")]));
+});
+
+test("a reuse rule with an old approval gives 1 question with both diff texts", async () => {
+  const old = [file("src/a.ts", { patch: "@@ -1 +1 @@\n+old" })];
+  const input = await setup({ policy: REUSE, reviews: [review("bob", "APPROVED", "c1")], compare: { c1: old } }).run();
+  assert.equal(input.questions.length, 1);
+  const q = input.questions[0]!;
+  assert.deepEqual([q.key, q.from, q.to], [`${fingerprint(old)}:${input.eval.fingerprint}`, fingerprint(old), input.eval.fingerprint]);
+  assert.match(q.fromDiff, /\+old/);
+  assert.match(q.toDiff, /\+src\/a\.ts/);
+});
+
+test("a question whose diff is over 40,000 characters gets different at once, with no question", async () => {
+  const big = [file("src/a.ts", { patch: `@@ -1 +1 @@\n+${"x".repeat(40_001)}` })];
+  const input = await setup({ policy: REUSE, reviews: [review("bob", "APPROVED", "c1")], compare: { c1: big } }).run();
+  assert.deepEqual(input.questions, []);
+  const key = `${fingerprint(big)}:${input.eval.fingerprint}`;
+  assert.equal(input.state.diffs[key]!.value, "different");
+  assert.equal(input.eval.diffs[key]!.value, "different");
+});
+
+test("the Reviewer result", async () => {
+  const check = (over: Partial<Check> = {}): Check => ({ status: "completed", conclusion: "success", title: "Found no issues", text: "", completedAt: "2026-12-15T10:00:00Z", ...over });
+  const line = (c: object) => `table\n<!-- pr-agents-severity: ${JSON.stringify(c)} -->`;
+  const cases: [Over, object][] = [
+    [{ running: true }, { state: "wait", severity: null, at: null }],
+    [{ running: false }, { state: "none", severity: null, at: null }],
+    [{ check: check({ status: "in_progress", completedAt: null }) }, { state: "wait", severity: null, at: null }],
+    [{ check: check({ text: line({ important: 0, nit: 0, pre_existing: 0 }) }) }, { state: "pass", severity: "none", at: "2026-12-15T10:00:00Z" }],
+    [{ check: check({ text: line({ important: 0, nit: 2, pre_existing: 0 }) }) }, { state: "pass", severity: "minimal", at: "2026-12-15T10:00:00Z" }],
+    [{ check: check({ text: line({ important: 1, nit: 0, pre_existing: 0 }) }) }, { state: "fail", severity: "high", at: "2026-12-15T10:00:00Z" }],
+    [{ check: check({ title: "Review did not finish: the cost cap", text: line({ important: 0, nit: 0, pre_existing: 0 }) }) }, { state: "incomplete", severity: null, at: "2026-12-15T10:00:00Z" }],
+    [{ check: check({ text: "no line" }) }, { state: "error", severity: null, at: "2026-12-15T10:00:00Z" }],
+  ];
+  for (const [over, want] of cases) assert.deepEqual((await setup(over).run()).eval.reviewer, want, JSON.stringify(over));
+  const s = setup();
+  await s.run();
+  assert.deepEqual(s.calls.find((c) => c[0] === "reviewerCheck"), ["reviewerCheck", HEAD, REVIEWER_APP]);
+});
+
+test("the push of this run goes into the record before pr/authors", async () => {
+  const opened = await setup({ state: null, push: { before: ZERO_SHA, after: HEAD } }).run();
+  assert.deepEqual(opened.state.record, { head: HEAD, pushers: ["ann"], gap: false });
+  assert.deepEqual(opened.eval.authors, ["ann"]);
+
+  const pushed = await setup({ push: { before: HEAD.replace("1", "3"), after: HEAD }, actor: "Mallory" }).run();
+  assert.deepEqual(pushed.eval.authors.sort(), ["ann", "mallory", "unknown"]);
+
+  // a broken old state counts as none
+  const broken = await setup({ state: { v: 9 } }).run();
+  assert.equal(broken.state.record, null);
+  assert.ok(broken.eval.authors.includes("unknown"));
+});
+
+test("a notice of prepare carries the push record inside the group, and reads nothing else", async () => {
+  const notice = { title: "Draft: not evaluated yet", summary: "S" };
+  const s = setup({ notice, push: { before: HEAD, after: HEAD.replace("1", "4") }, actor: "Bob" });
+  const out = await collectApprovals(s.context, s.gh, s.tools);
+  const input = approvalsNoticeSchema.parse(out!.input);
+  assert.deepEqual(input, { notice, state: { v: 1, record: { head: HEAD.replace("1", "4"), pushers: ["ann", "bob"], gap: false }, diffs: {}, commentId: null } });
+  assert.equal(out!.pr, undefined);
+  assert.deepEqual(s.calls, []);
+});
+
+test("a bot opener has no write access, and every account is lowercase", async () => {
+  const input = await setup({
+    pr: { author: { login: "Dependabot[bot]", isBot: true } },
+    state: { v: 1, record: { head: HEAD, pushers: ["bot:dependabot"], gap: false }, diffs: {}, commentId: null },
+    commits: [{ authorLogin: "Dependabot[bot]", committerLogin: "Ann", authorEmail: "x@y" }],
+  }).run();
+  assert.equal(input.eval.openedBy, "bot:dependabot");
+  assert.equal(input.eval.openerCanWrite, false);
+  assert.deepEqual(input.eval.authors.sort(), ["ann", "bot:dependabot"]);
+  assert.deepEqual(input.eval.canWrite, ["ann"]);
+});
+
+test("file modes: a symlink, a submodule and an unknown mode are protected, a removed file uses the base mode", async () => {
+  const input = await setup({
+    files: [file("link"), file("sub"), file("lost"), file("gone", { status: "removed" }), file("gone-link", { status: "removed" }), file("img.png", { patch: null, additions: 0, deletions: 0 })],
+    modes: { link: "120000", sub: "160000", "img.png": "100644" },
+    baseModes: { gone: "100644", "gone-link": "120000" },
+  }).run();
+  assert.deepEqual(input.eval.files.map((f) => [f.path, f.protected]), [["link", true], ["sub", true], ["lost", true], ["gone", false], ["gone-link", true], ["img.png", false]]);
+  assert.equal(input.eval.files.at(-1)!.binary, true);
+  assert.equal(input.eval.files[0]!.binary, false);
+});
+
+test("isProtected", () => {
+  const rows: [string, string | undefined, boolean][] = [
+    [".pr-agents/approvals.yml", "100644", true],
+    [".pr-agents/config.yml", "100644", true],
+    ["REVIEW.md", "100644", true],
+    ["docs/REVIEW.md", "100644", false],
+    [".gitmodules", "100644", true],
+    [".gitattributes", "100644", true],
+    ["src/.gitattributes", "100644", true],
+    ["CODEOWNERS", "100644", true],
+    [".github/CODEOWNERS", "100644", true],
+    ["docs/CODEOWNERS", "100644", true],
+    ["src/CODEOWNERS", "100644", false],
+    ["src/a.ts", "120000", true],
+    ["src/a.ts", "160000", true],
+    ["src/a.ts", undefined, true],
+    ["src/a.ts", "100755", false],
+    ["src/a.ts", "100644", false],
+  ];
+  for (const [path, mode, want] of rows) assert.equal(isProtected(path, mode), want, `${path} ${mode}`);
+});
+
+test("a rename from a protected path is protected", async () => {
+  const input = await setup({ files: [file("docs/OWNERS", { status: "renamed", previous: "CODEOWNERS" })] }).run();
+  assert.equal(input.eval.files[0]!.protected, true);
+});
+
+test("the 6 handlers", async () => {
+  const keys = ["pr_opened", "pr_pushed", "pr_edited", "review", "reviewer_result", "pr_closed"].map((t) => `approvals:${t}`);
+  for (const key of keys) assert.ok(handlers[key]?.collect, key);
+  assert.equal(handlers["approvals:pr_opened"]!.collect, collectApprovals);
+  assert.equal(handlers["approvals:pr_opened"]!.stage, "approvals.classify");
+  assert.equal(handlers["approvals:pr_closed"]!.plans, true);
+});
+
+test("an approval whose compare was cut never matches the head, and its reuse question gets different with no model", async () => {
+  const cut = Array.from({ length: 300 }, (_, i) => file(`f${i}.ts`));
+  const input = await setup({ policy: REUSE, files: cut, reviews: [review("bob", "APPROVED", "c1")], compare: { c1: cut } }).run();
+  assert.equal(input.eval.fingerprint, fingerprint(cut));
+  assert.deepEqual(input.eval.approvals, [{ by: "bob", fingerprint: "cut:c1" }]);
+  assert.deepEqual(input.questions, []);
+  assert.equal(input.state.diffs[`cut:c1:${input.eval.fingerprint}`]!.value, "different");
+});
+
+test("a commit list at the cap of 250 adds unknown to the authors", async () => {
+  const commits = Array.from({ length: 250 }, () => ({ authorLogin: "ann", committerLogin: "web-flow", authorEmail: "ann@x" }));
+  assert.deepEqual((await setup({ commits }).run()).eval.authors.sort(), ["ann", "unknown"]);
+  assert.deepEqual((await setup({ commits: commits.slice(1) }).run()).eval.authors, ["ann"]);
+});

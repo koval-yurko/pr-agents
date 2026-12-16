@@ -6,10 +6,16 @@ import type { PrFacts } from "./route.ts";
 import { DISPATCH_EVENT } from "./steward.ts";
 import type { RawChecks } from "./checks.ts";
 import { decodeState } from "./state.ts";
-import { AGENTS, type AgentName } from "./types.ts";
+import { AGENTS, type AgentName, THIN_WORKFLOW_NAME } from "./types.ts";
+import type { CommitInfo } from "../../approvals/src/people.ts";
 
 export type PrData = PrFacts & Pick<RunContext["pr"], "title" | "baseSha" | "baseRef" | "headRef" | "createdAt"> & { merged: boolean; labels: string[] };
 export type GitHub = ReturnType<typeof openGitHub>;
+export interface ChangedFileData { path: string; previous: string | null; status: string; additions: number; deletions: number; patch: string | null; sha: string }
+type ApiFile = { filename: string; previous_filename?: string; status: string; additions: number; deletions: number; patch?: string; sha: string | null };
+const toFile = (f: ApiFile): ChangedFileData => ({
+  path: f.filename, previous: f.previous_filename ?? null, status: f.status, additions: f.additions, deletions: f.deletions, patch: f.patch ?? null, sha: f.sha ?? "",
+});
 
 /** shortcut: looks for a state on the newest 20 commits; raise it if a PR gets more pushes than that without a run. */
 const STATE_COMMITS = 20;
@@ -110,6 +116,12 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
     }
   };
 
+  const fileAt = async (path: string, ref?: string): Promise<string | null> => {
+    const reply = await orNull(api.rest.repos.getContent({ owner, repo, path, ...(ref ? { ref } : {}) }));
+    if (!reply || Array.isArray(reply.data) || reply.data.type !== "file") return null;
+    return Buffer.from(reply.data.content, "base64").toString("utf8");
+  };
+
   const asInvalid = async (call: Promise<unknown>): Promise<void> => {
     try {
       await call;
@@ -172,17 +184,22 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
       return data.find((p) => p.state === "open" && p.head.sha === sha && p.base.repo.full_name === fullName)?.number ?? null;
     },
 
+    /** The merged PR of this repo that has the commit. */
+    async mergedPrForSha(sha: string): Promise<number | null> {
+      const { data } = await api.rest.repos.listPullRequestsAssociatedWithCommit({ owner, repo, commit_sha: sha });
+      return data.find((p) => p.merged_at && p.base.repo.full_name === fullName)?.number ?? null;
+    },
+
     async permission(login: string): Promise<Permission> {
       const reply = await orNull(api.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username: login }));
       return PERMISSIONS.find((p) => p === reply?.data.permission) ?? "none";
     },
 
     /** Sends no ref, so GitHub reads the default branch. A PR cannot change the answer. */
-    async defaultBranchFile(path: string): Promise<string | null> {
-      const reply = await orNull(api.rest.repos.getContent({ owner, repo, path }));
-      if (!reply || Array.isArray(reply.data) || reply.data.type !== "file") return null;
-      return Buffer.from(reply.data.content, "base64").toString("utf8");
-    },
+    defaultBranchFile: (path: string) => fileAt(path),
+
+    /** The file at a commit or branch. Only for a version that decides nothing, such as the policy file of the PR head. */
+    fileAt: (path: string, ref: string) => fileAt(path, ref),
 
     async react(commentId: number): Promise<void> {
       await api.rest.reactions.createForIssueComment({ owner, repo, comment_id: commentId, content: "eyes" });
@@ -221,7 +238,8 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
       const notes = (annotations ?? []).slice(0, ANNOTATIONS_MAX).map((a) => (
         { path: a.path, start_line: a.line, end_line: a.line, annotation_level: a.level, title: a.title, message: a.message }));
       await api.rest.checks.create({
-        owner, repo, name, head_sha: headSha, status: "completed", conclusion,
+        owner, repo, name, head_sha: headSha,
+        ...(conclusion === "in_progress" ? { status: "in_progress" as const } : { status: "completed" as const, conclusion }),
         output: { title, summary, ...(text ? { text } : {}), ...(notes.length ? { annotations: notes } : {}) },
       });
     },
@@ -332,6 +350,66 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
     async rerunJob(jobId: number): Promise<void> {
       if (!secondToken) throw new Error("rerunJob needs the second token, and none was given");
       await new Octokit({ auth: secondToken, request: { fetch } }).rest.actions.reRunJobForWorkflowRun({ owner, repo, job_id: jobId });
+    },
+
+    /** Every page. GitHub itself gives at most 3,000 files. */
+    async prFiles(pr: number): Promise<ChangedFileData[]> {
+      return (await api.paginate(api.rest.pulls.listFiles, { owner, repo, pull_number: pr, per_page: 100 })).map(toFile);
+    },
+
+    /** shortcut: the first 300 files of the compare (collect then counts the approval as for another diff); read more pages when that blocks real PRs. [] when GitHub does not know a commit. */
+    async compareFiles(base: string, head: string): Promise<ChangedFileData[]> {
+      try {
+        const { data } = await api.rest.repos.compareCommitsWithBasehead({ owner, repo, basehead: `${base}...${head}` });
+        return (data.files ?? []).map(toFile);
+      } catch (e) {
+        if ([404, 422].includes((e as { status?: number }).status ?? 0)) return [];
+        throw e;
+      }
+    },
+
+    /** The Git mode of each path that the tree of the commit shows. A path that it does not show is not in the map. shortcut: GitHub cuts a tree at about 100,000 entries. */
+    async fileModes(sha: string, paths: string[]): Promise<Map<string, string>> {
+      const want = new Set(paths);
+      const { data } = await api.rest.git.getTree({ owner, repo, tree_sha: sha, recursive: "1" });
+      return new Map(data.tree.flatMap((t) => (t.path && t.mode && want.has(t.path) ? [[t.path, t.mode] as const] : [])));
+    },
+
+    /** shortcut: GitHub lists at most 250 commits of a PR (collect then adds unknown to pr/authors); read the commits another way when that blocks real PRs. */
+    async prCommitInfo(pr: number): Promise<CommitInfo[]> {
+      const commits = await api.paginate(api.rest.pulls.listCommits, { owner, repo, pull_number: pr, per_page: 100 });
+      return commits.map((c) => ({ authorLogin: c.author?.login ?? null, committerLogin: c.committer?.login ?? null, authorEmail: c.commit.author?.email ?? "" }));
+    },
+
+    /** The messages of the commits of the PR itself, not of the base history. Same limit of 250 as above. */
+    async prCommitMessages(pr: number): Promise<string[]> {
+      const commits = await api.paginate(api.rest.pulls.listCommits, { owner, repo, pull_number: pr, per_page: 100 });
+      return commits.map((c) => c.commit.message);
+    },
+
+    /** An internal repo counts as private. */
+    async visibility(): Promise<"public" | "private"> {
+      return (await api.rest.repos.get({ owner, repo })).data.private ? "private" : "public";
+    },
+
+    /** Oldest first. A review whose author was deleted is left out. */
+    async reviews(pr: number): Promise<{ login: string; isBot: boolean; state: string; commitId: string }[]> {
+      const reviews = await api.paginate(api.rest.pulls.listReviews, { owner, repo, pull_number: pr, per_page: 100 });
+      return reviews.flatMap((r) => (r.user ? [{ login: r.user.login, isBot: r.user.type === "Bot", state: r.state, commitId: r.commit_id ?? "" }] : []));
+    },
+
+    /** The newest check of the Reviewer App on the commit. */
+    async reviewerCheck(sha: string, reviewerAppId: number): Promise<{ status: string; conclusion: string | null; title: string; text: string; completedAt: string | null } | null> {
+      const runs = await api.paginate(api.rest.checks.listForRef, { owner, repo, ref: sha, check_name: AGENTS.reviewer.checkName!, filter: "all", per_page: 100 });
+      const c = runs.filter((r) => r.app?.id === reviewerAppId).sort((a, b) => b.id - a.id)[0];
+      return c ? { status: c.status, conclusion: c.conclusion, title: c.output.title ?? "", text: c.output.text ?? "", completedAt: c.completed_at } : null;
+    },
+
+    /** A Reviewer job of the thin workflow runs on the commit. `reviewer / prepare` alone does not count: it runs on each event and most often skips. */
+    async reviewerRunning(sha: string): Promise<boolean> {
+      const raw = await this.rawChecks(sha);
+      const thin = new Set(raw.workflowRuns.filter((w) => w.name === THIN_WORKFLOW_NAME && w.suiteId !== 0).map((w) => w.suiteId));
+      return raw.checkRuns.some((c) => thin.has(c.suiteId) && c.name.startsWith("reviewer / execute / ") && c.status !== "completed");
     },
 
     async changedPaths(pr: number): Promise<string[]> {

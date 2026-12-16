@@ -15,6 +15,7 @@ import type { withOpenCode } from "../src/opencode.ts";
 import type { CloseScores } from "../src/scores.ts";
 import type { FeedbackRow, FindingRow, OutcomeRow, Store } from "../src/store.ts";
 import { WATCH_LABEL, WORK_LABEL } from "../src/steward.ts";
+import { ZERO_SHA } from "../../approvals/src/people.ts";
 import { reviewContext, sampleContext, sampleFinding, sampleKnown, samplePlan, sampleResult, sampleReview } from "./samples.ts";
 
 const dir = () => mkdtempSync(join(tmpdir(), "job-"));
@@ -120,10 +121,40 @@ test("the budget notice is a comment for commands and a check for automatic runs
   assert.deepEqual([push.r.log[0]![1], (push.r.log[0]![2] as any).title, (push.r.log[0]![2] as any).conclusion], ["h", "Skipped for budget", "neutral"]);
 });
 
-test("the budget notice of Approvals does not open the merge gate", async () => {
-  const { r, input } = setup({ ...pushEvent, agent: "approvals", handlers: { "approvals:pr_pushed": noop } }, {}, { monthCost: async () => 40 });
-  await prepare(input);
-  assert.equal((r.log[0]![2] as any).conclusion, "action_required");
+const approvalsNotice = async (action: string, over: Partial<PrData>, store: Partial<Store> = {}) => {
+  const [before, after] = ["a".repeat(40), "b".repeat(40)];
+  const payload = { action, sender: { login: "Bob" }, pull_request: { number: 7, head: { sha: after } }, before, after };
+  const collecting: Handler = { ...noop, collect: async () => null };
+  const { r, input } = setup({ eventName: "pull_request", payload, agent: "approvals", handlers: { "approvals:pr_opened": collecting, "approvals:pr_pushed": collecting } },
+    // The head of now is newer than the event: a later push has its own run.
+    { pr: async () => prData({ headSha: "c".repeat(40), ...over }), readState: () => assert.fail("readState") }, store);
+  const out = await prepare(input);
+  return { r, out, context: readArtifact(input.contextDir, "context"), before, after };
+};
+
+test("a notice of Approvals writes no check in prepare: it runs in the group, with the push and the notice", async () => {
+  const optOut = await approvalsNotice("synchronize", { body: "<!-- pr-agents-disable: approvals -->" });
+  assert.deepEqual([optOut.out.run, optOut.out.collect, optOut.out.concurrency_group, optOut.out.cancel], ["true", "true", "agent-approvals-pr-7", "false"]);
+  assert.deepEqual(optOut.r.names(), ["startRun"]);
+  assert.deepEqual(optOut.context.push, { before: optOut.before, after: optOut.after });
+  assert.equal(optOut.context.notice!.title, "Turned off by the PR description");
+  assert.match(optOut.context.notice!.summary, /pr-agents-disable: approvals/);
+
+  const budget = await approvalsNotice("synchronize", {}, { monthCost: async () => 40 });
+  assert.deepEqual([budget.out.run, budget.r.names()], ["true", ["startRun"]]);
+  assert.equal(budget.context.notice!.title, "Skipped for budget");
+});
+
+test("a draft is a notice of Approvals, and opened records the head of the event", async () => {
+  const { out, context, after } = await approvalsNotice("opened", { isDraft: true });
+  assert.equal(out.run, "true");
+  assert.deepEqual(context.push, { before: ZERO_SHA, after });
+  assert.deepEqual(context.notice, { title: "Draft: not evaluated yet", summary: "Approvals did not run: the PR is a draft." });
+});
+
+test("reopened adds no push, so it cannot wipe a gap", async () => {
+  const { context } = await approvalsNotice("reopened", { isDraft: true });
+  assert.equal(context.push, undefined);
 });
 
 test("a config error stops prepare", async () => {
@@ -217,6 +248,7 @@ const fakeGh = (add: ReturnType<typeof recorder>["add"]): PublishInput["gh"] => 
   appSlug: "app", reviewThreads: async () => [], comment: add("comment"), checkRun: add("checkRun"), createReview: add("createReview"),
   createReviewComment: add("createReviewComment"), replyToComment: add("replyToComment"), editReviewComment: add("editReviewComment"), resolveThread: add("resolveThread"),
   pr: async () => prData({ headSha: "a".repeat(40), labels: [WATCH_LABEL] }), removeLabel: add("removeLabel"), upsertComment: async () => 1, rerunJob: add("rerunJob"),
+  readState: add("readState"),
 });
 
 /** A store that records its rows. A name in `down` is a call that Supabase does not answer. */
@@ -232,7 +264,7 @@ const fakeStore = (r: ReturnType<typeof recorder>, down: (keyof Store)[] = []): 
       return down.includes("prCost") ? null : 1.5;
     },
     watch: async () => "none", saveWatch: async () => true, history: async () => ({ attempts: [], signals: [] }),
-    saveAttempts: async () => true, saveSignals: async () => true,
+    saveAttempts: async () => true, saveSignals: async () => true, markReverted: async () => true, saveDecision: async (row) => (r.log.push(["saveDecision", row]), true),
   };
 };
 
@@ -371,8 +403,46 @@ test("a review from another agent is invalid", async () => {
   const context = reviewContext({}, { agent: "approvals" });
   const { r, done } = publishJob(reviewed(sampleReview()), { expected: { agent: "approvals", runId: context.runId, pr: 7, headSha: context.pr.headSha } }, context);
   await done;
-  assert.deepEqual(r.names(), ["comment", "sendTrace", "finishRun"]);
+  assert.deepEqual(r.names(), ["readState", "checkRun", "sendTrace", "finishRun"]);
+  assert.equal((r.log[1]![2] as any).title, "Approvals did not finish: the run failed");
   assert.equal((r.log.at(-1)![2] as any).status, "invalid_result");
+});
+
+const approvalsRun = (over: Partial<RunContext> = {}) => sampleContext({
+  agent: "approvals", trigger: "pr_pushed", command: null, commentText: "", commentId: null,
+  input: {
+    eval: {
+      files: [], authors: ["ann"], openedBy: "ann", openerCanWrite: true, canWrite: ["ann"], base: "main", visibility: "private", fingerprint: "f",
+      approvals: [], changesRequested: [], reviewer: { state: "none", severity: null, at: null }, diffs: {},
+    },
+    policy: null, headPolicyErrors: null, state: { v: 1, record: null, diffs: {}, commentId: null }, questions: [],
+  },
+  ...over,
+});
+const approvalsJob = (result: AgentResult | null, over: Partial<PublishInput> = {}, context = approvalsRun()) =>
+  publishJob(result, { expected: { agent: "approvals", runId: context.runId, pr: 7, headSha: context.pr.headSha }, ...over }, context);
+
+test("an Approvals run writes its own check and the decision, and never a check of the untrusted job", async () => {
+  const { r, done } = approvalsJob(sampleResult({ actions: [], approvals: { answers: [] } }));
+  await done;
+  assert.deepEqual(r.names(), ["checkRun", "saveDecision", "sendTrace", "finishRun"]);
+  assert.deepEqual([(r.log[0]![2] as any).conclusion, (r.log[0]![2] as any).title], ["neutral", "No policy file"]);
+
+  const forged = approvalsJob(sampleResult({ actions: [{ type: "check_run", title: "ok", summary: "ok", conclusion: "success" }] }));
+  await forged.done;
+  assert.deepEqual(forged.r.names(), ["checkRun", "sendTrace", "finishRun"]);
+  assert.deepEqual([(forged.r.log[0]![2] as any).conclusion, (forged.r.log[0]![2] as any).title], ["failure", "Approvals did not finish: the run failed"]);
+  assert.equal((forged.r.log.at(-1)![2] as any).status, "invalid_result");
+});
+
+test("an Approvals run writes nothing when cancelled, and a failed one writes the failure check", async () => {
+  const cancelled = approvalsJob(sampleResult({ actions: [] }), { agentJob: "cancelled" });
+  await cancelled.done;
+  assert.deepEqual(cancelled.r.names(), ["sendTrace", "finishRun"]);
+  const failed = approvalsJob(sampleResult({ status: "failed", actions: [] }), { agentJob: "failure" });
+  await failed.done;
+  assert.deepEqual(failed.r.names(), ["checkRun", "sendTrace", "finishRun"]);
+  assert.equal((failed.r.log[0]![2] as any).conclusion, "failure");
 });
 
 test("a Reviewer result without a review, or with extra actions or a state, is invalid", async () => {

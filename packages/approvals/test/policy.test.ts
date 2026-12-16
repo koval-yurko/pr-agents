@@ -1,0 +1,110 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { POLICY_PATH, parsePolicy } from "../src/policy.ts";
+
+const rule = (extra = "", verdict = "{ bot: comments, seats: 1 }") =>
+  `  - purpose: "Docs"\n    paths: ["docs/**"]\n    verdict: ${verdict}\n${extra}`;
+const file = (rules: string, head = "version: 1\n") => `${head}rules:\n${rules}`;
+const errorsOf = (yaml: string) => {
+  const r = parsePolicy(yaml);
+  assert.equal(r.ok, false, "must be refused");
+  return r.ok ? [] : r.errors;
+};
+
+test("valid file", () => {
+  assert.equal(POLICY_PATH, ".pr-agents/approvals.yml");
+  const r = parsePolicy(
+    file(`  - purpose: "Docs"
+    paths: ["**", "!docs/**"]
+    if: "pr/files_changed <= 20"
+    verdict: { bot: comments, seats: 2, max_age: 7d }
+    override:
+      - { if: "reviewer/code_review = pass", verdict: { bot: approves, seats: 1 } }
+    reuse: { seats: "reviewer/diff <= same_intent" }
+    advisory: [reviewer/code_review]
+    nested: inherit
+  - purpose: "Pins"
+    paths: ["a"]
+    mode: observe
+    verdict:
+      bot: approves
+      seats:
+        - { count: 1, from: [ann, bob] }
+        - { count: 1, from: ["!pr/authors"] }
+      max_age: unset
+`, "version: 1\nmode: observe\n"),
+  );
+  assert.ok(r.ok, r.ok ? "" : r.errors.join("\n"));
+  if (!r.ok) return;
+  assert.equal(r.policy.mode, "observe");
+  const [a, b] = r.policy.rules;
+  assert.deepEqual(a.verdict, { bot: "comments", seats: [{ count: 2, from: ["humans"] }], maxAgeMs: 604_800_000 });
+  assert.equal(a.mode, "enforce");
+  assert.deepEqual(a.paths, ["**", "!docs/**"]);
+  assert.deepEqual(a.if, { fact: "pr/files_changed", quant: null, cmp: "<=", value: 20 });
+  assert.deepEqual(a.reuse, { fact: "reviewer/diff", quant: null, cmp: "<=", value: "same_intent" });
+  assert.equal(a.override[0].verdict?.bot, "approves");
+  assert.equal(b.mode, "observe");
+  assert.equal(b.if, true);
+  assert.equal(b.verdict.maxAgeMs, null);
+  assert.deepEqual(b.verdict.seats?.[1], { count: 1, from: ["!pr/authors"] });
+});
+
+test("quoted bang in from is kept", () => {
+  const r = parsePolicy(file(rule("", '{ seats: [{ count: 1, from: [humans, "!pr/authors"] }] }')));
+  assert.ok(r.ok);
+  if (r.ok) assert.deepEqual(r.policy.rules[0].verdict.seats, [{ count: 1, from: ["humans", "!pr/authors"] }]);
+});
+
+test("minimal file and age limits", () => {
+  assert.ok(parsePolicy(file(rule("", "{ bot: blocks }"))).ok);
+  assert.ok(parsePolicy(file(rule("", "{ max_age: 1m }"))).ok);
+  assert.ok(parsePolicy(file(rule("", "{ max_age: 83d }"))).ok);
+  for (const age of ["0m", "84d", "7w", "7", "1.5h", "2000h"]) assert.equal(parsePolicy(file(rule("", `{ max_age: ${age} }`))).ok, false, age);
+});
+
+const refusals: [string, string, RegExp][] = [
+  ["unknown key", file(rule("    surprise: 1\n")), /rule 1.*surprise/s],
+  ["unknown top key", file(rule(), "version: 1\nfoo: 1\n"), /foo/],
+  ["duplicate key", file(rule("    purpose: again\n")), /unique|twice|duplicate/i],
+  ["two documents", `${file(rule())}---\n${file(rule())}`, /1 document|multiple|2 documents|one document/i],
+  ["version string", file(rule(), 'version: "1"\n'), /version/],
+  ["no version", file(rule(), ""), /version/],
+  ["unquoted bang", file("  - purpose: x\n    paths: ['**', !docs]\n    verdict: { bot: comments }\n"), /./],
+  ["unquoted pattern", file("  - purpose: x\n    paths: [docs/**]\n    verdict: { bot: comments }\n"), /rule 1.*quoted/s],
+  ["only bang paths", file("  - purpose: x\n    paths: ['!docs/**']\n    verdict: { bot: comments }\n"), /rule 1.*without/s],
+  ["leading slash", file("  - purpose: x\n    paths: ['/docs']\n    verdict: { bot: comments }\n"), /rule 1/],
+  ["dotdot", file("  - purpose: x\n    paths: ['../docs']\n    verdict: { bot: comments }\n"), /rule 1/],
+  ["seats with blocks", file(rule("", "{ bot: blocks, seats: 1 }")), /rule 1.*seats/s],
+  ["17 overrides", file(rule(`    override:\n${"      - { if: true, verdict: { bot: comments } }\n".repeat(17)}`)), /rule 1.*16/s],
+  ["too many overrides in file", file(Array.from({ length: 9 }, () => rule(`    override:\n${"      - { if: true, verdict: { bot: comments } }\n".repeat(15)}`)).join("")), /128/],
+  ["lock", file(rule("", "{ bot: comments, seats: [{ count: 3, from: [ann, bob] }] }")), /rule 1.*3.*2/s],
+  ["nobody in from", file(rule("", "{ seats: [{ count: 1, from: [nobody] }] }")), /rule 1.*nobody/s],
+  ["9 sets", file(rule("", `{ seats: [${"{ count: 1, from: humans },".repeat(9)}] }`)), /rule 1.*8/s],
+  ["seats 17", file(rule("", "{ seats: 17 }")), /rule 1/],
+  ["set count 0", file(rule("", "{ seats: [{ count: 0, from: humans }] }")), /rule 1/],
+  ["no verdict", file('  - purpose: x\n    paths: ["a"]\n'), /rule 1.*verdict/s],
+  ["purpose too long", file(`  - purpose: "${"x".repeat(1001)}"\n    paths: ["a"]\n    verdict: { bot: comments }\n`), /rule 1.*1,000/s],
+  ["bad condition", file(rule('    if: "pr/nope = 1"\n')), /rule 1.*unknown fact/s],
+  ["bad reuse", file(rule('    reuse: "pr/files_changed ="\n')), /rule 1/],
+  ["diff outside reuse", file(rule('    if: "reviewer/diff = trivial"\n')), /rule 1.*reuse/s],
+  ["override without if", file(rule("    override:\n      - { verdict: { bot: comments } }\n")), /rule 1/],
+  ["override with both", file(rule('    override:\n      - { if: true, verdict: { bot: comments }, reuse: true }\n')), /rule 1/],
+  ["override of blocks needs seats", file(rule("    override:\n      - { if: true, verdict: { bot: approves } }\n", "{ bot: blocks }")), /rule 1.*seats/s],
+  ["unquoted bang in from list", file(rule("", "{ seats: [{ count: 1, from: [humans, !pr/authors] }] }")), /./],
+  ["unquoted bang in from", file(rule("", "{ seats: [{ count: 1, from: !pr/authors }] }")), /./],
+  ["typo in from", file(rule("", '{ seats: [{ count: 1, from: [humans, "!pr/author"] }] }')), /rule 1.*pr\/author/s],
+  ["empty from item", file(rule("", '{ seats: [{ count: 1, from: [""] }] }')), /rule 1/],
+  ["no rules", "version: 1\nrules: []\n", /rules/],
+  ["513 rules", file(rule().repeat(513)), /512/],
+  ["empty file", "", /./],
+  ["not yaml", "a: [", /./],
+];
+for (const [name, yaml, want] of refusals) test(`refuses ${name}`, () => assert.match(errorsOf(yaml).join("\n"), want));
+
+for (const key of ["use", "locals", "findings", "run"]) {
+  test(`refuses ${key} as not available yet`, () => assert.match(errorsOf(file(rule(`    ${key}: x\n`))).join("\n"), /rule 1.*not available yet/s));
+}
+test("refuses a custom classifier", () => assert.match(errorsOf(file(rule('    if: "repo/risk = high"\n'))).join("\n"), /not available yet/));
+
+test("refuses a file over 448 KiB", () => assert.match(errorsOf(`${file(rule())}# ${"x".repeat(448 * 1024)}\n`).join("\n"), /448 KiB/));

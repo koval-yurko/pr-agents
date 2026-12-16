@@ -1,9 +1,11 @@
+import type { ApprovalsResult } from "./approvals.ts";
 import type { Action, RunContext } from "./artifacts.ts";
 import type { GitHub } from "./github.ts";
 import type { ReviewResult } from "./findings.ts";
 import { COMMAND_LIST } from "./commands.ts";
 import type { Stage } from "./config.ts";
 import { CapReached, type Runner } from "./opencode.ts";
+import { approvalsHandlers } from "../../approvals/src/handler.ts";
 import { reviewerHandlers } from "../../reviewer/src/handler.ts";
 import { stewardHandlers } from "../../steward/src/handler.ts";
 import type { StewardResult } from "./steward.ts";
@@ -28,7 +30,7 @@ export interface Handler {
   /** Runs in the trusted job, before the agent. Its output goes to `context.input`. */
   collect?(context: RunContext, gh: GitHub, tools: CollectTools): Promise<Collected>;
   /** Runs in the untrusted job. `dir` is the PR checkout, `resultDir` the folder of the result. The publish job checks the actions. */
-  run(context: RunContext, oc: Runner, dir: string, resultDir: string): Promise<{ actions: Action[]; state?: unknown; review?: ReviewResult; steward?: StewardResult }>;
+  run(context: RunContext, oc: Runner, dir: string, resultDir: string): Promise<{ actions: Action[]; state?: unknown; review?: ReviewResult; steward?: StewardResult; approvals?: ApprovalsResult }>;
 }
 
 export const agentTitle = (agent: AgentName) => agent[0]!.toUpperCase() + agent.slice(1);
@@ -81,4 +83,5 @@ export const handlers: Record<string, Handler> = {
   },
   ...reviewerHandlers,
   ...stewardHandlers,
+  ...approvalsHandlers,
 };
