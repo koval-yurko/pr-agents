@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { type AgentResult, readArtifact, type RunContext, writeArtifact } from "../src/artifacts.ts";
-import { decodeState } from "../src/state.ts";
 import { ConfigError } from "../src/config.ts";
 import { type GitHub, InvalidReviewComment, type PrData } from "../src/github.ts";
 import type { Collected, CollectTools, Handler } from "../src/handlers.ts";
@@ -16,6 +15,7 @@ import type { withOpenCode } from "../src/opencode.ts";
 import type { CloseScores } from "../src/scores.ts";
 import type { FeedbackRow, FindingRow, OutcomeRow, Store } from "../src/store.ts";
 import { WATCH_LABEL, WORK_LABEL } from "../src/steward.ts";
+import { ZERO_SHA } from "../../approvals/src/people.ts";
 import { reviewContext, sampleContext, sampleFinding, sampleKnown, samplePlan, sampleResult, sampleReview } from "./samples.ts";
 
 const dir = () => mkdtempSync(join(tmpdir(), "job-"));
@@ -121,55 +121,40 @@ test("the budget notice is a comment for commands and a check for automatic runs
   assert.deepEqual([push.r.log[0]![1], (push.r.log[0]![2] as any).title, (push.r.log[0]![2] as any).conclusion], ["h", "Skipped for budget", "neutral"]);
 });
 
-test("the budget notice of Approvals does not open the merge gate", async () => {
-  const { r, input } = setup({ ...pushEvent, agent: "approvals", handlers: { "approvals:pr_pushed": noop } }, {}, { monthCost: async () => 40 });
-  await prepare(input);
-  assert.equal((r.log[0]![2] as any).conclusion, "action_required");
-});
-
-test("the opt-out marker of Approvals writes a failing check with the pusher in its state", async () => {
+const approvalsNotice = async (action: string, over: Partial<PrData>, store: Partial<Store> = {}) => {
   const [before, after] = ["a".repeat(40), "b".repeat(40)];
-  const payload = { action: "synchronize", sender: { login: "Bob" }, pull_request: { number: 7 }, before, after };
-  const { r, input } = setup({ eventName: "pull_request", payload, agent: "approvals", handlers: { "approvals:pr_pushed": noop } },
-    { pr: async () => prData({ body: "<!-- pr-agents-disable: approvals -->", headSha: after }), readState: async () => null });
-  assert.deepEqual(await prepare(input), { run: "false" });
-  assert.equal(r.log.length, 1);
-  const check = r.log[0]![2] as { title: string; summary: string; text: string; conclusion: string };
-  assert.deepEqual([r.log[0]![1], check.conclusion, check.title], [after, "action_required", "Turned off by the PR description"]);
-  assert.match(check.summary, /pr-agents-disable: approvals/);
-  assert.deepEqual((decodeState(check.text) as any).record, { head: after, pushers: ["bob"], gap: true });
-});
-
-const approvalsNotice = async (action: string, over: object, gh: Partial<GitHub> = {}, store: Partial<Store> = {}) => {
-  const [before, after] = ["a".repeat(40), "b".repeat(40)];
-  const payload = { action, sender: { login: "Bob" }, pull_request: { number: 7 }, before, after };
-  const { r, input } = setup({ eventName: "pull_request", payload, agent: "approvals", handlers: { "approvals:pr_opened": noop, "approvals:pr_pushed": noop } },
-    { pr: async () => prData({ headSha: after, ...over }), readState: async () => null, ...gh }, store);
-  await prepare(input);
-  assert.equal(r.log.length, 1);
-  const check = r.log[0]![2] as { text: string; conclusion: string };
-  return { check, state: decodeState(check.text) as any, before, after };
+  const payload = { action, sender: { login: "Bob" }, pull_request: { number: 7, head: { sha: after } }, before, after };
+  const collecting: Handler = { ...noop, collect: async () => null };
+  const { r, input } = setup({ eventName: "pull_request", payload, agent: "approvals", handlers: { "approvals:pr_opened": collecting, "approvals:pr_pushed": collecting } },
+    // The head of now is newer than the event: a later push has its own run.
+    { pr: async () => prData({ headSha: "c".repeat(40), ...over }), readState: () => assert.fail("readState") }, store);
+  const out = await prepare(input);
+  return { r, out, context: readArtifact(input.contextDir, "context"), before, after };
 };
 
-test("a draft check of Approvals blocks and starts the push record on opened", async () => {
-  const { check, state, after } = await approvalsNotice("opened", { isDraft: true });
-  assert.equal(check.conclusion, "action_required");
-  assert.deepEqual(state.record, { head: after, pushers: ["bob"], gap: false });
+test("a notice of Approvals writes no check in prepare: it runs in the group, with the push and the notice", async () => {
+  const optOut = await approvalsNotice("synchronize", { body: "<!-- pr-agents-disable: approvals -->" });
+  assert.deepEqual([optOut.out.run, optOut.out.collect, optOut.out.concurrency_group, optOut.out.cancel], ["true", "true", "agent-approvals-pr-7", "false"]);
+  assert.deepEqual(optOut.r.names(), ["startRun"]);
+  assert.deepEqual(optOut.context.push, { before: optOut.before, after: optOut.after });
+  assert.equal(optOut.context.notice!.title, "Turned off by the PR description");
+  assert.match(optOut.context.notice!.summary, /pr-agents-disable: approvals/);
+
+  const budget = await approvalsNotice("synchronize", {}, { monthCost: async () => 40 });
+  assert.deepEqual([budget.out.run, budget.r.names()], ["true", ["startRun"]]);
+  assert.equal(budget.context.notice!.title, "Skipped for budget");
 });
 
-test("reopened keeps the old record, so a gap is not wiped", async () => {
-  const record = { head: "c".repeat(40), pushers: ["ann"], gap: true };
-  const { state } = await approvalsNotice("reopened", { isDraft: true }, { readState: async () => ({ v: 1, record, diffs: {}, commentId: null }) });
-  assert.deepEqual(state.record, record);
+test("a draft is a notice of Approvals, and opened records the head of the event", async () => {
+  const { out, context, after } = await approvalsNotice("opened", { isDraft: true });
+  assert.equal(out.run, "true");
+  assert.deepEqual(context.push, { before: ZERO_SHA, after });
+  assert.deepEqual(context.notice, { title: "Draft: not evaluated yet", summary: "Approvals did not run: the PR is a draft." });
 });
 
-test("the budget check of a push adds the pusher to the record", async () => {
-  const { check, state, before, after } = await approvalsNotice("synchronize", {}, {
-    readState: async () => ({ v: 1, record: { head: "a".repeat(40), pushers: ["ann"], gap: false }, diffs: {}, commentId: null }),
-  }, { monthCost: async () => 40 });
-  assert.equal(check.conclusion, "action_required");
-  assert.deepEqual(state.record, { head: after, pushers: ["ann", "bob"], gap: false });
-  assert.notEqual(before, after);
+test("reopened adds no push, so it cannot wipe a gap", async () => {
+  const { context } = await approvalsNotice("reopened", { isDraft: true });
+  assert.equal(context.push, undefined);
 });
 
 test("a config error stops prepare", async () => {

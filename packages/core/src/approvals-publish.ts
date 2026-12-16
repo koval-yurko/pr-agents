@@ -1,5 +1,5 @@
 import { type DiffClass, evaluate, type Outcome } from "../../approvals/src/evaluate.ts";
-import { type ApprovalsInput, type ApprovalsState, approvalsInputSchema, carryState } from "./approvals.ts";
+import { type ApprovalsInput, approvalsInputSchema, approvalsNoticeSchema, type ApprovalsState, carryState } from "./approvals.ts";
 import { OPT_OUT_CHECK, renderCheck, renderComment } from "./approvals-render.ts";
 import type { AgentResult, RunContext } from "./artifacts.ts";
 import type { GitHub } from "./github.ts";
@@ -12,6 +12,10 @@ export type ApprovalsPublishGitHub = Pick<GitHub, "pr" | "checkRun" | "upsertCom
 
 const NAME = AGENTS.approvals.checkName!;
 const WORDS: string[] = ["trivial", "same_intent", "different"] satisfies DiffClass[];
+/** Blocks: it sits on a commit that is not the head anymore, but a check must never pass by mistake. */
+const SUPERSEDED_CHECK = {
+  conclusion: "action_required", title: "Superseded by a newer push", summary: "The run of the newer head commit gives the verdict.",
+} as const;
 const outcome = (conclusion: Outcome["conclusion"], title: string, lines: string[] = []): Outcome =>
   ({ conclusion, title, lines, rules: [], seats: { asked: 0, filled: 0 }, questions: [] });
 
@@ -30,11 +34,17 @@ export async function publishApprovals(i: {
   const now = (i.now ?? (() => new Date()))();
   // Not there when collect failed.
   const input = approvalsInputSchema.safeParse(context.input).data;
+  const notice = approvalsNoticeSchema.safeParse(context.input).data;
   let status: "done" | "invalid_result" = "done";
-  let commentId = input?.state.commentId ?? null;
+  let commentId = (input ?? notice)?.state.commentId ?? null;
   let githubError: unknown;
 
   try {
+    // The notice of prepare needs no answer, so it does not wait for the agent job.
+    if (notice) {
+      await gh.checkRun(headSha, { name: NAME, conclusion: "action_required", ...notice.notice, text: encodeState(notice.state) });
+      return { status: "skipped", githubError: undefined };
+    }
     const usable = input && result && result.status !== "failed";
     // An Approvals result has only answers: a check of the untrusted job must not reach GitHub.
     if (usable && (result.actions.length || result.state !== undefined)) status = "invalid_result";
@@ -45,8 +55,9 @@ export async function publishApprovals(i: {
 
   // collect already added the push of this run to its state. Without that state, read it as collect does.
   try {
-    const state = input
-      ? carryState(input.state, null)
+    const carried = input ?? notice;
+    const state = carried
+      ? carryState(carried.state, null)
       : carryState(await gh.readState("approvals", number), context.push ? { ...context.push, by: context.actor.login } : null);
     await gh.checkRun(headSha, {
       name: NAME, conclusion: "failure", title: "Approvals did not finish: the run failed", summary: `See the [log](${i.runUrl}).`,
@@ -59,18 +70,21 @@ export async function publishApprovals(i: {
   return { status, githubError };
 
   async function decide(input: ApprovalsInput, result: AgentResult) {
-    // The newest check with the name decides, so a newer push or the marker must win over this run.
-    const pr = await gh.pr(number);
-    if (pr.headSha !== headSha) return { status: "skipped" as const, githubError: undefined };
-    if (optedOut("approvals", pr.body)) {
-      await gh.checkRun(headSha, { name: NAME, ...OPT_OUT_CHECK, text: encodeState(input.state) });
-      return { status: "skipped" as const, githubError: undefined };
-    }
-
     const state: ApprovalsState = structuredClone(input.state);
     const asked = new Set(input.questions.map((q) => q.key));
     for (const a of result.approvals?.answers ?? []) {
       if (asked.has(a.key) && WORDS.includes(a.value)) state.diffs[a.key] = { value: a.value as DiffClass, at: now.toISOString() };
+    }
+    // The newest check with the name decides, so a newer push or the marker must win over this run.
+    const pr = await gh.pr(number);
+    if (pr.headSha !== headSha) {
+      // No verdict for an old head, but its push must reach the record, or the run of the newer push sees a gap.
+      await gh.checkRun(headSha, { name: NAME, ...SUPERSEDED_CHECK, text: encodeState(state) });
+      return { status: "skipped" as const, githubError: undefined };
+    }
+    if (optedOut("approvals", pr.body)) {
+      await gh.checkRun(headSha, { name: NAME, ...OPT_OUT_CHECK, text: encodeState(state) });
+      return { status: "skipped" as const, githubError: undefined };
     }
 
     const { policy, headPolicyErrors } = input;

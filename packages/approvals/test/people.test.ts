@@ -19,6 +19,8 @@ test("addPush", () => {
   assert.equal(addPush(rec("a", []), { before: "x", after: "b", by: "ann" }).gap, true);
   assert.equal(addPush(null, { before: "a", after: "b", by: "ann" }).gap, true);
   assert.equal(addPush(rec("a", ["ann"], true), { before: "a", after: "b", by: "ann" }).gap, true);
+  // A late `opened` after a push keeps the pushers and marks a gap, so it cannot wipe a person.
+  assert.deepEqual(addPush(rec("b", ["bot:dependabot", "ann"]), { before: ZERO_SHA, after: "a", by: "dependabot[bot]" }), rec("a", ["bot:dependabot", "ann"], true));
 });
 
 const base = { openedBy: "ann", commits: [], record: rec("h", []), headSha: "h" };

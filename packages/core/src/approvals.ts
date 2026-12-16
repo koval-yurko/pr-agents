@@ -60,6 +60,13 @@ export const approvalsInputSchema = z.strictObject({
 });
 export type ApprovalsInput = z.infer<typeof approvalsInputSchema>;
 
+/** `context.input` of an Approvals run that only writes the notice of prepare. It asks no questions. */
+export const approvalsNoticeSchema = z.strictObject({
+  notice: z.strictObject({ title: z.string(), summary: z.string() }),
+  state: approvalsStateSchema,
+});
+export type ApprovalsNotice = z.infer<typeof approvalsNoticeSchema>;
+
 /** What the agent job writes for Approvals: 1 answer for each question of collect. publish checks the keys and the words. */
 export const approvalsResultSchema = z.strictObject({
   answers: z.array(z.strictObject({ key: z.string().max(200), value: z.string().max(50) })).max(20),

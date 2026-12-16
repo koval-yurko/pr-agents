@@ -33,6 +33,8 @@ const fake = (steps: (string | Error)[]) => {
 test("no questions: no ask and no answers", async () => {
   const { oc, asked } = fake([]);
   assert.deepEqual(await answerQuestions(context([]), oc), { answers: [] });
+  const notice = { notice: { title: "Draft: not evaluated yet", summary: "S" }, state: input([]).state };
+  assert.deepEqual(await answerQuestions({ ...context([]), input: notice }, oc), { answers: [] });
   assert.equal(asked.length, 0);
 });
 

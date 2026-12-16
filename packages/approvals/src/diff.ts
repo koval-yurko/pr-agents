@@ -1,6 +1,6 @@
 import type { ApprovalsInput, ApprovalsResult } from "../../core/src/approvals.ts";
 import type { RunContext } from "../../core/src/artifacts.ts";
-import { approvalsInputSchema } from "../../core/src/approvals.ts";
+import { approvalsInputSchema, approvalsNoticeSchema } from "../../core/src/approvals.ts";
 import { CapReached, type Runner } from "../../core/src/opencode.ts";
 
 export function diffPrompt(approved: string, now: string): string {
@@ -26,6 +26,7 @@ export function normalizeAnswer(text: string): string {
 
 /** 1 session for each question, in order. At the cap it stops and keeps the answers so far. */
 export async function answerQuestions(context: RunContext, oc: Runner): Promise<ApprovalsResult> {
+  if (approvalsNoticeSchema.safeParse(context.input).success) return { answers: [] };
   const { questions } = approvalsInputSchema.parse(context.input) as ApprovalsInput;
   const answers: ApprovalsResult["answers"] = [];
   try {

@@ -58,10 +58,24 @@ function setup(o: { input?: ApprovalsInput | undefined; result?: AgentResult | n
   return { log, names, checks, state, run };
 }
 
-test("the head moved during the run: nothing is written", async () => {
-  const s = setup({ pr: { headSha: "c".repeat(40) } });
+test("the head moved during the run: a blocking check on the old head keeps the push, with no verdict", async () => {
+  const s = setup({ input: input({}, { commentId: 55 }), pr: { headSha: "c".repeat(40) } });
   assert.deepEqual(await s.run(), { status: "skipped", githubError: undefined });
-  assert.deepEqual(s.names(), []);
+  assert.deepEqual(s.names(), ["checkRun"]);
+  assert.equal(s.log[0]![1], HEAD);
+  assert.deepEqual([s.checks()[0].conclusion, s.checks()[0].title], ["action_required", "Superseded by a newer push"]);
+  assert.deepEqual(s.state(), { v: 1, record, diffs: {}, commentId: 55 });
+});
+
+test("a notice of prepare writes its blocking check with the carried state, also when the agent job failed", async () => {
+  const state: ApprovalsState = { v: 1, record: { head: HEAD, pushers: ["ann", "bob"], gap: false }, diffs: {}, commentId: 55 };
+  for (const result of [answers(), null]) {
+    const s = setup({ input: { notice: { title: "Draft: not evaluated yet", summary: "S" }, state } as any, result });
+    assert.equal((await s.run()).status, "skipped");
+    assert.deepEqual(s.names(), ["checkRun"]);
+    assert.deepEqual([s.log[0]![1], s.checks()[0].conclusion, s.checks()[0].title, s.checks()[0].summary], [HEAD, "action_required", "Draft: not evaluated yet", "S"]);
+    assert.deepEqual(s.state(), state);
+  }
 });
 
 test("the opt-out marker appeared during the run: 1 action_required check and no verdict", async () => {

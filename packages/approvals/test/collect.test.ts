@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { approvalsInputSchema } from "../../core/src/approvals.ts";
+import { approvalsInputSchema, approvalsNoticeSchema } from "../../core/src/approvals.ts";
 import type { GitHub, PrData } from "../../core/src/github.ts";
 import { handlers } from "../../core/src/handlers.ts";
 import type { CollectTools } from "../../core/src/handlers.ts";
@@ -31,6 +31,7 @@ interface Over {
   pr?: Partial<PrData>; policy?: string | null; headPolicy?: string | null; files?: File[]; compare?: Record<string, File[]>;
   modes?: Record<string, string>; baseModes?: Record<string, string>; reviews?: ReturnType<typeof review>[]; permissions?: Record<string, string>;
   check?: Check | null; running?: boolean; state?: unknown; push?: { before: string; after: string }; actor?: string; commits?: object[];
+  notice?: { title: string; summary: string };
 }
 function setup(over: Over = {}) {
   const calls: unknown[][] = [];
@@ -60,13 +61,14 @@ function setup(over: Over = {}) {
   const context = sampleContext({
     agent: "approvals", trigger: "pr_pushed", command: null, commentText: "", commentId: null,
     actor: { login: over.actor ?? "ann", permission: "write" }, ...(over.push ? { push: over.push } : {}),
+    ...(over.notice ? { notice: over.notice } : {}),
   });
   const run = async () => {
     const out = await collectApprovals(context, gh, tools);
     assert.equal(out!.pr!.headSha, HEAD);
     return approvalsInputSchema.parse(out!.input);
   };
-  return { run, calls };
+  return { run, calls, gh, tools, context };
 }
 
 test("no policy file gives policy null", async () => {
@@ -175,6 +177,16 @@ test("the push of this run goes into the record before pr/authors", async () => 
   const broken = await setup({ state: { v: 9 } }).run();
   assert.equal(broken.state.record, null);
   assert.ok(broken.eval.authors.includes("unknown"));
+});
+
+test("a notice of prepare carries the push record inside the group, and reads nothing else", async () => {
+  const notice = { title: "Draft: not evaluated yet", summary: "S" };
+  const s = setup({ notice, push: { before: HEAD, after: HEAD.replace("1", "4") }, actor: "Bob" });
+  const out = await collectApprovals(s.context, s.gh, s.tools);
+  const input = approvalsNoticeSchema.parse(out!.input);
+  assert.deepEqual(input, { notice, state: { v: 1, record: { head: HEAD.replace("1", "4"), pushers: ["ann", "bob"], gap: false }, diffs: {}, commentId: null } });
+  assert.equal(out!.pr, undefined);
+  assert.deepEqual(s.calls, []);
 });
 
 test("a bot opener has no write access, and every account is lowercase", async () => {

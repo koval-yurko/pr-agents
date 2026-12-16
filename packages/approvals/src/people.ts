@@ -26,9 +26,9 @@ export interface PushRecord {
 
 export function addPush(record: PushRecord | null, push: { before: string; after: string; by: string }): PushRecord {
   const by = account(push.by);
-  if (push.before === ZERO_SHA) return { head: push.after, pushers: [by], gap: false };
-  // a missing record means the PR was open before Approvals saw it
-  const r = record ?? { head: null, pushers: [], gap: true };
+  // Only `opened` (before = ZERO_SHA) starts a record. A late `opened` on an existing record is a gap, so it keeps the pushers.
+  // Any other push without a record means the PR was open before Approvals saw it: a gap too.
+  const r = record ?? { head: ZERO_SHA, pushers: [], gap: false };
   const gap = r.gap || r.head !== push.before;
   return { head: push.after, pushers: r.pushers.includes(by) ? r.pushers : [...r.pushers, by], gap };
 }

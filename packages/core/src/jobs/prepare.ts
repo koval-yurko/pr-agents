@@ -3,7 +3,6 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { createTraceId } from "@langfuse/tracing";
 import { ZERO_SHA } from "../../../approvals/src/people.ts";
 import { type RunContext, writeArtifact } from "../artifacts.ts";
-import { carryState } from "../approvals.ts";
 import { OPT_OUT_CHECK } from "../approvals-render.ts";
 import { loadConfig } from "../config.ts";
 import { contextPr, type GitHub, openGitHub } from "../github.ts";
@@ -11,7 +10,6 @@ import { agentTitle, handlers as allHandlers, handlerKey, type Handler } from ".
 import { classify, decide } from "../route.ts";
 import { applySteward, checkConflicts, type StewardPrepareGitHub } from "../steward-prepare.ts";
 import { decideSteward } from "../steward-route.ts";
-import { encodeState } from "../state.ts";
 import { openStore, runStart, type Store } from "../store.ts";
 import { AGENTS, type AgentName } from "../types.ts";
 
@@ -75,12 +73,14 @@ export async function prepare(input: PrepareInput): Promise<Record<string, strin
   const actorPermission = await gh.permission(actor);
   const authorPermission = byComment ? "none" : await gh.permission(pr.author.login);
   let decision: { group: string; cancel: boolean };
+  let notice: RunContext["notice"];
   // A push by a person: the event of the PR, or the payload of the conflict dispatch.
   const push: { before: string; after: string } | null = stewardPath
     ? (trigger === "pr_pushed" ? { before: payload.before, after: payload.after } : commitPair(payload.client_payload?.push))
     // Only `opened` starts a new record; a reused ZERO_SHA would wipe a gap.
     : agent === "approvals"
-      ? (payload.action === "opened" ? { before: ZERO_SHA, after: pr.headSha } : payload.action === "synchronize" ? commitPair(payload) : null)
+      // The head of the event, not of now: a later push has its own run.
+      ? (payload.action === "opened" ? { before: ZERO_SHA, after: payload.pull_request.head.sha } : payload.action === "synchronize" ? commitPair(payload) : null)
       : null;
   if (stewardPath) {
     const watch = await steward.store.watch(input.repo, pr.number);
@@ -114,16 +114,17 @@ export async function prepare(input: PrepareInput): Promise<Record<string, strin
           : d.notice === "draft"
             ? { title: "Draft: not evaluated yet", summary: text, conclusion: "action_required" as const }
             : { title: "Skipped for budget", summary: text, conclusion: agent === "approvals" ? "action_required" as const : "neutral" as const };
-        const state = agent === "approvals" ? encodeState(carryState(await gh.readState("approvals", pr.number), push && { ...push, by: actor })) : "";
-        await gh.checkRun(pr.headSha, { name: checkName, ...row, text: state });
+        // The Approvals check holds the push record, and only the run group writes it. So collect and publish write this notice; the agent asks no model.
+        if (agent === "approvals") notice = { title: row.title, summary: row.summary };
+        else await gh.checkRun(pr.headSha, { name: checkName, ...row, text: "" });
       }
-      return skip(d.reason);
-    }
-    if (!handler) {
+      if (!notice) return skip(d.reason);
+      console.log(`${agent} writes only a notice: ${d.reason}`);
+      decision = { group: `agent-${agent}-pr-${pr.number}`, cancel: false };
+    } else if (!handler) {
       await gh.comment(pr.number, `\`@pr-agents ${command!.name}\` is not available yet.`);
       return skip("the command has no handler yet");
-    }
-    decision = d;
+    } else decision = d;
   }
   // Both paths returned already when there is no handler.
   const run = handler!;
@@ -139,6 +140,7 @@ export async function prepare(input: PrepareInput): Promise<Record<string, strin
     config: config!, agentVersion: input.agentVersion, traceId,
     state: isInfo || run.collect ? null : await gh.readState(agent, pr.number),
     ...(push ? { push } : {}),
+    ...(notice ? { notice } : {}),
   };
   writeArtifact(input.contextDir, "context", context);
   if (byComment) await gh.react(payload.comment.id);

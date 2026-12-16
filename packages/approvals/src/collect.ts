@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { type ApprovalsInput, carryState, MAX_DIFF } from "../../core/src/approvals.ts";
+import { type ApprovalsInput, type ApprovalsNotice, carryState, MAX_DIFF } from "../../core/src/approvals.ts";
 import type { RunContext } from "../../core/src/artifacts.ts";
 import { type ChangedFileData, contextPr, type GitHub } from "../../core/src/github.ts";
 import type { Collected, CollectTools } from "../../core/src/handlers.ts";
@@ -50,8 +50,10 @@ export function reviewerResult(check: Awaited<ReturnType<GitHub["reviewerCheck"]
 /** Trusted job: reads the PR of now into the evaluator input, and lists the reviewer/diff questions for the model. */
 export async function collectApprovals(context: RunContext, gh: GitHub, tools: CollectTools): Promise<Collected> {
   const number = context.pr.number;
-  const pr = await gh.pr(number);
   const state = carryState(await gh.readState("approvals", number), context.push ? { ...context.push, by: context.actor.login } : null);
+  // A draft, the opt-out marker or no budget: only the push record goes on, inside the run group.
+  if (context.notice) return { input: { notice: context.notice, state } satisfies ApprovalsNotice };
+  const pr = await gh.pr(number);
   const [policyText, files, commits, reviews, visibility, check, running] = await Promise.all([
     gh.defaultBranchFile(POLICY_PATH), gh.prFiles(number), gh.prCommitInfo(number), gh.reviews(number), gh.visibility(),
     gh.reviewerCheck(pr.headSha, tools.ownAppIds[0]!), gh.reviewerRunning(pr.headSha),

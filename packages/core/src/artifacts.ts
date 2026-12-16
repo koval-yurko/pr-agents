@@ -51,6 +51,8 @@ export const contextSchema = z.strictObject({
   state: z.unknown(),
   /** A push by a person started this run. */
   push: z.strictObject({ before: z.string(), after: z.string() }).optional(),
+  /** Approvals only: prepare found a draft, the opt-out marker or no budget. The run writes this blocking check, and no verdict. */
+  notice: z.strictObject({ title: z.string(), summary: z.string() }).optional(),
   /** The output of the handler `collect`. Untrusted text may be in it. */
   input: z.unknown().optional(),
 });
