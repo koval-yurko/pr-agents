@@ -30,6 +30,13 @@ test("the same PR from the body and a commit is listed once", async () => {
   assert.deepEqual(out, [5]);
 });
 
+test("at most 20 reverted commits are looked up", async () => {
+  const looked: string[] = [];
+  const commitMessages = Array.from({ length: 30 }, (_, k) => `This reverts commit ${k.toString(16).padStart(40, "0")}.`);
+  await revertedPrs(input({ body: "Reverts o/r#5", commitMessages, mergedShasToPr: async (s) => (looked.push(s), null) }));
+  assert.equal(looked.length, 20);
+});
+
 const collect = approvalsHandlers["approvals:pr_closed"]!.collect!;
 const tools = (log: unknown[], ok = true) => ({ store: { markReverted: async (...a: unknown[]) => (log.push(a), ok) } }) as any;
 const gh = (merged: boolean) => ({
