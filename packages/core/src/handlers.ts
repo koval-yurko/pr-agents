@@ -4,6 +4,7 @@ import type { ReviewResult } from "./findings.ts";
 import { COMMAND_LIST } from "./commands.ts";
 import type { Stage } from "./config.ts";
 import { CapReached, type Runner } from "./opencode.ts";
+import { approvalsHandlers } from "../../approvals/src/handler.ts";
 import { reviewerHandlers } from "../../reviewer/src/handler.ts";
 import { stewardHandlers } from "../../steward/src/handler.ts";
 import type { StewardResult } from "./steward.ts";
@@ -81,4 +82,5 @@ export const handlers: Record<string, Handler> = {
   },
   ...reviewerHandlers,
   ...stewardHandlers,
+  ...approvalsHandlers,
 };

@@ -402,3 +402,45 @@ test("upsertComment edits the comment, and posts a new one when it is gone", asy
   assert.deepEqual(first.calls.map((c) => c.body), [{ body: "b" }]);
   await assert.rejects(fake({ ...post, "PATCH /repos/o/r/issues/comments/5": { status: 403, body: {} } }).gh.upsertComment(7, 5, "b"));
 });
+
+test("fileModes leaves out a path that the tree does not show", async () => {
+  const { gh } = fake({
+    "GET /repos/o/r/git/trees/h?recursive=1": { body: { tree: [{ type: "blob", path: "a.ts", mode: "100644" }, { type: "blob", path: "link", mode: "120000" }, { type: "blob", path: "other", mode: "100644" }] } },
+  });
+  assert.deepEqual([...await gh.fileModes("h", ["a.ts", "link", "gone"])], [["a.ts", "100644"], ["link", "120000"]]);
+});
+
+test("reviewerRunning: a running Reviewer job of the thin workflow counts, a running reviewer / prepare alone does not", async () => {
+  const running = (name: string, suite = 3) => apiCheck(1, { name, status: "in_progress", conclusion: null, check_suite: { id: suite } });
+  const at = (...runs: object[]) => fake({
+    "GET /repos/o/r/commits/h/check-runs?filter=all&per_page=100": { body: { total_count: runs.length, check_runs: runs } },
+    "GET /repos/o/r/commits/h/status?per_page=100": { body: { statuses: [] } },
+    "GET /repos/o/r/actions/runs?head_sha=h&per_page=100": { body: { total_count: 2, workflow_runs: [{ id: 9, name: "PR Agents", check_suite_id: 3, event: "pull_request" }, { id: 8, name: "CI", check_suite_id: 4, event: "push" }] } },
+  }).gh.reviewerRunning("h");
+  assert.equal(await at(running("reviewer / execute / agent")), true);
+  assert.equal(await at(running("reviewer / prepare")), false);
+  assert.equal(await at(running("reviewer / execute / agent", 4)), false);
+  assert.equal(await at(apiCheck(1, { name: "reviewer / execute / agent", check_suite: { id: 3 } })), false);
+});
+
+test("reviewerCheck reads the newest check of the Reviewer App", async () => {
+  const run = (id: number, appId: number) => ({ id, status: "completed", conclusion: "success", completed_at: `t${id}`, app: { id: appId }, output: { title: `T${id}`, text: `x${id}` } });
+  const { gh } = fake({ [checks("h")]: { body: { total_count: 3, check_runs: [run(1, 10), run(3, 99), run(2, 10)] } }, [checks("n")]: { body: { total_count: 0, check_runs: [] } } });
+  assert.deepEqual(await gh.reviewerCheck("h", 10), { status: "completed", conclusion: "success", title: "T2", text: "x2", completedAt: "t2" });
+  assert.equal(await gh.reviewerCheck("n", 10), null);
+});
+
+test("prFiles, compareFiles and reviews map the API, and compareFiles gives [] for an unknown commit", async () => {
+  const apiFile = { filename: "b.ts", previous_filename: "a.ts", status: "renamed", additions: 1, deletions: 2, sha: "s" };
+  const { gh } = fake({
+    "GET /repos/o/r/pulls/7/files?per_page=100": { body: [apiFile] },
+    "GET /repos/o/r/compare/main...c1": { body: { files: [{ ...apiFile, patch: "@@" }] } },
+    "GET /repos/o/r/compare/main...gone": { status: 404, body: {} },
+    "GET /repos/o/r/pulls/7/reviews?per_page=100": { body: [{ user: { login: "Bob", type: "User" }, state: "APPROVED", commit_id: "c1" }, { user: null, state: "APPROVED", commit_id: "c1" }] },
+  });
+  const want = { path: "b.ts", previous: "a.ts", status: "renamed", additions: 1, deletions: 2, patch: null, sha: "s" };
+  assert.deepEqual(await gh.prFiles(7), [want]);
+  assert.deepEqual(await gh.compareFiles("main", "c1"), [{ ...want, patch: "@@" }]);
+  assert.deepEqual(await gh.compareFiles("main", "gone"), []);
+  assert.deepEqual(await gh.reviews(7), [{ login: "Bob", isBot: false, state: "APPROVED", commitId: "c1" }]);
+});
