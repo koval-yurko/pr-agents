@@ -20,7 +20,7 @@ Sources: the requirement names come from the [PRD](PRD-opencode-pr-agents.md). T
 | Reviewer complete | Reviewer MVP | not started |
 | Steward MVP | Reviewer MVP | done on 15 Dec 2026; the live tests are in README "Proven mechanics" |
 | Steward complete | Steward MVP | not started |
-| Approvals MVP | Reviewer MVP | not started |
+| Approvals MVP | Reviewer MVP | code built on 16 Dec 2026; the live tests on the sandbox are pending |
 | Approvals complete | Approvals MVP | not started |
 
 Epics Reviewer complete, Steward MVP and Approvals MVP can run in parallel after epic Reviewer MVP.

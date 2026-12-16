@@ -2,7 +2,7 @@
 
 Shared code and reusable workflows for 3 GitHub pull request agents that run on OpenCode: Reviewer, Steward and Approvals.
 
-**Status:** the Reviewer works. The Steward fixes failing checks, merge conflicts and Important review findings; its 12 live tests on the sandbox pass. Approvals has no approval logic yet, so its commands get the reply "not available yet". `@pr-agents ping` tests the set-up, and an unknown command gets a suggestion.
+**Status:** the Reviewer works. The Steward fixes failing checks, merge conflicts and Important review findings; its 12 live tests on the sandbox pass. The code of Approvals is built: the check `PR Agents Approvals` decides if a PR can merge, based on `.pr-agents/approvals.yml`. Its live tests on the sandbox are pending. `@pr-agents ping` tests the set-up, and an unknown command gets a suggestion.
 
 ## How a run works
 
@@ -19,9 +19,10 @@ The artifacts of a public repo are public. Never write a secret to `context.json
 1. Install the 3 GitHub Apps on the repo.
 2. Add the variables `REVIEWER_APP_ID`, `STEWARD_APP_ID` and `APPROVALS_APP_ID`.
 3. Add the secrets `REVIEWER_APP_KEY`, `STEWARD_APP_KEY`, `APPROVALS_APP_KEY`, `MODEL_API_KEY`, `LANGFUSE_BASE_URL`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `SUPABASE_URL` and `SUPABASE_SERVICE_KEY`.
-4. Copy `templates/pr-agents.yml` to `.github/workflows/pr-agents.yml`. The file in the target repo is a copy, so copy the new template again after each change of it. The Steward needs the new triggers `push`, `repository_dispatch`, `labeled` and `unlabeled`.
-5. List each CI workflow of the repo by name under `workflow_run.workflows`.
-6. Merge the workflow file to the default branch, then comment `@pr-agents ping` on a PR.
+4. On a repo with Dependabot, add the secrets of the `approvals` job a second time, as Dependabot secrets with the same names: `APPROVALS_APP_KEY`, `MODEL_API_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `LANGFUSE_BASE_URL`, `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`. A run that Dependabot starts gets only the Dependabot secrets. It reads the repo variables as usual. When you rotate a key, change both copies.
+5. Copy `templates/pr-agents.yml` to `.github/workflows/pr-agents.yml`. The file in the target repo is a copy, so copy the new template again after each change of it. The Steward needs the new triggers `push`, `repository_dispatch`, `labeled` and `unlabeled`.
+6. List each CI workflow of the repo by name under `workflow_run.workflows`.
+7. Merge the workflow file to the default branch, then comment `@pr-agents ping` on a PR.
 
 When an App gets a new permission later, accept it for the installation at `https://github.com/settings/installations`. Until then, a token request with the new permission fails.
 
@@ -68,6 +69,156 @@ It keeps an open PR green. It fixes failing checks, merge conflicts and the open
 
 **Risk of the `agent` job.** The `agent` job runs the code of the PR, for example its tests and the scripts of its dependencies. The job runs this code as the separate user `pr-agent`, which has no `sudo` and cannot read the processes or the home folder of the `runner` user. The job stops all processes of `pr-agent` before the steps that get `ACTIONS_RUNTIME_TOKEN`. So the PR code cannot read the runner token or write entries in the Actions cache. A live test on the sandbox proved this: as `runner` the token was readable, as `pr-agent` it was not. The code can still read the model key, which is the only secret in the job. The runner is 1 virtual machine, so a kernel exploit could still reach the token; a container or a separate machine would remove that last risk.
 
+## Approvals
+
+The check `PR Agents Approvals` is the merge gate of a repo. It reads `.pr-agents/approvals.yml` from the default branch and decides how many people must approve the PR, and who. A ruleset requires the check, so a PR merges only when the policy is met. Approvals never pushes, merges, approves or edits a file. It posts no approving review.
+
+- **What wakes it:** a PR that opens, reopens or becomes ready for review, a push (also by a bot), an edit of the PR description, a review or a dismissal, and the completed check `PR Agents Review`. An event only wakes it: code reads the current PR and decides. Runs queue, so the last run posts the verdict of the newest state.
+- **Bot PRs:** it runs on PRs of bots from the same repo, for example Dependabot. It skips forks.
+- **The model:** only the classifier `reviewer/diff` uses a model (`approvals.classify`, Haiku 5.5). The run asks it only when a rule with `reuse` needs the answer, and it keeps each answer. The cap is $1 for each run.
+- **Commands:** `@pr-agents ping approvals` tests the set-up. `approve`, `rerun approvals` and `resolve` get the reply "not available yet".
+
+### The policy file
+
+Only the root file `.pr-agents/approvals.yml` counts, and only its version on the default branch. A PR cannot change the policy that judges it: the version in the PR is only validated. This example asks for 1 person for each change, blocks a PR with an Important finding of the Reviewer, keeps an approval after a small push, and asks for a person other than the opener when the Steward wrote code:
+
+```yaml
+version: 1
+mode: observe # remove it, or write enforce, after the rollout step "observe"
+rules:
+  - purpose: "A person reviews each change."
+    paths: ["**"]
+    verdict: { bot: comments, seats: 1 }
+    override:
+      - { if: "reviewer/code_review = fail", verdict: { bot: blocks } }
+    reuse: "reviewer/diff <= same_intent"
+  - purpose: "A person checks the code that the Steward wrote."
+    paths: ["**"]
+    if: "ANY pr/authors = bot:steward"
+    verdict: { bot: comments, seats: [{ count: 1, from: [humans, "!pr/opened_by"] }] }
+```
+
+- **Rules:** 1 to 512. Their order does not matter. Each changed file gets every rule whose `paths` match it, whose `if` is true or absent, and that is not `mode: observe`. A `"!"` item leaves files out of that rule only. The strictest verdict wins (`blocks` before `comments` before `approves`), and every seat of every rule must be filled.
+- **Verdict:** `bot: approves | comments | blocks`, `seats` (0 to 16, or a list of up to 8 sets `{ count, from }`) and `max_age` (`1m` to `83d`). In this epic `approves` and `comments` have the same effect.
+- **Overrides:** at most 16 for each rule. The first true `if` wins, and its verdict fields replace the fields of the rule.
+- **Keep 1 rule on `"**"` with no `if`.** A file that no rule matches is not covered: nobody must review it. When no file of a PR is covered, the check is `neutral`, and GitHub accepts that as passed. The Dependabot example below is the only deliberate exception.
+- **Keys for later:** `use`, `locals`, `findings`, `run` and custom classifiers (`repo/<name>`) get the error "not available yet". `nested` and `advisory` are accepted and do nothing.
+
+The validator refuses the whole file for an unknown or a doubled key, a condition that does not parse, a rule without `verdict`, a pattern that is not a quoted string, a lock (a set whose `from` holds only logins, with a `count` higher than their number), and the limits. A broken file on the default branch makes each check `failure` ("The policy file cannot be used"). A PR that changes the policy file shows the errors of its version under "Policy file in this change". In enforce mode such errors also make the check `failure` ("This change breaks the policy file").
+
+### Conditions and people
+
+A condition is `true`, `false`, or 1 quoted string: a fact, an operator (`= != < <= > >=`), a value. `AND` and `OR` are in capitals, 1 kind for each level, with parentheses to mix them. There is no `NOT`. A condition cannot read CI results, so the ruleset must also require the CI checks.
+
+| Fact | Value |
+| --- | --- |
+| `pr/files_changed`, `pr/files_added`, `pr/files_removed`, `pr/diff_lines` | counts over the whole PR. A rename counts as 1 added and 1 removed file |
+| `rule/files_changed`, `rule/files_added`, `rule/files_removed` | the same counts for the files of the rule |
+| `pr/authors` | people, only with `ANY` or `ALL` |
+| `pr/opened_by` | 1 account, with `=` and `!=` |
+| `pr/approved_by` | the people whose approval counts on the diff of now; `ANY`, `ALL`, `= empty` or `!= empty` |
+| `pr/base` | the base branch, with patterns in single quotes |
+| `settings/repo_visibility` | `public` or `private` |
+| `reviewer/code_review` | `pass` or `fail` from the check `PR Agents Review`, also `= error` and `= incomplete`. `.severity` is `none`, `minimal` or `high` |
+| `reviewer/diff` | `trivial`, `same_intent` or `different`; only under `reuse` |
+
+**`=` and `!=` on people work on each person.** `ANY pr/authors = X` is true when at least 1 author is in X, and `ALL pr/authors = X` when every author is in X. `ANY pr/authors != X` is true when at least 1 author is not in X, and `ALL pr/authors != X` when no author is in X. On an empty list `=` is false and `!=` is true.
+
+**People.** `humans` is every person with write access, `bots` every bot, `everyone` both, `nobody` nobody. A login is `octocat`. A bot is `bot:dependabot`, without `[bot]`. `bot:steward`, `bot:reviewer` and `bot:approvals` are our 3 Apps. `"!item"` leaves accounts out of a list. Only a person with write access fills a seat. A bot never fills a seat. Teams are not supported.
+
+**`pr/authors`** holds the account that opened the PR, each account that pushed to the PR branch, the author and the committer of each commit that GitHub links to an account, and `bot:steward` for each Steward commit. So a person who pushes a commit to a Dependabot branch is an author, also when the commit has a false bot name. When Approvals did not see a push, it adds `unknown`. `unknown` matches `humans` and `everyone`, and no login or bot.
+
+**Author seat.** On a PR that a person with write access opened, that person fills 1 seat in each set that admits them, without an approval. So `seats: 1` can be met by the author alone. `"!pr/authors"` or `"!pr/opened_by"` in a set takes the seat away. A PR that a bot opened has no author seat.
+
+**Approvals.** An approval is the latest review of a person with write access with the state `APPROVED`. A bot approval never counts. When the latest review of a person with write access requests changes, the check is `failure` ("Changes requested by <login>"). After a push, an approval counts for a rule only when the diff of the PR is the same as at the approved commit (a rebase with no other change keeps it), or when the rule has `reuse` and its condition is true. A push that changes a protected file drops every older approval.
+
+**Protected files** always need 1 person with write access, who can be the author: everything under `.pr-agents/`, the root `REVIEW.md`, `.gitmodules`, `.gitattributes`, `CODEOWNERS` (in the root, `.github/` or `docs/`), symlinks and submodule pointers. This holds also when no rule matches the file.
+
+### The check and the comment
+
+The check is on the head commit. Its summary lists what is still needed and the rules that decided. Approvals also writes 1 comment for each PR when the check does not pass, and then keeps it current.
+
+| Case | Conclusion | Title, for example |
+| --- | --- | --- |
+| No policy file on the default branch | `neutral` | "No policy file" |
+| `mode: observe` | `neutral` | "(observe mode) Would wait on human review from any person (0/1)" |
+| No rule covers any file, and no file is protected | `neutral` | "Nothing to check: no rule covers these files" |
+| A rule waits for the Reviewer | `in_progress` | "Waiting for the Reviewer" |
+| All seats are filled | `success` | "Approved: 1 of 1 seats filled" |
+| Seats are missing | `failure` | "Waiting on human review from any person (0/1)" |
+| A verdict is `blocks` | `failure` | "Held by the rule '<purpose>'" |
+| Rules match a file, but no `if` is true | `failure` | "No rule applies to src/a.ts and 2 more" |
+| A rule's own `if` needs a classifier with no result | `failure` | "reviewer/code_review had no result" |
+| A set with `"!pr/authors"` is short, and `pr/authors` holds `unknown` | `failure` | "Cannot tell who pushed this change" |
+| More than 2,000 changed files | `failure` | "Change too large to evaluate" |
+| The run failed | `failure` | "Approvals did not finish: the run failed" |
+| The PR description has `<!-- pr-agents-disable: approvals -->` | `action_required` | "Turned off by the PR description" |
+| The PR is a draft | `action_required` | "Draft: not evaluated yet" |
+| The monthly budget is used | `action_required` | "Skipped for budget" |
+
+GitHub accepts `neutral` as passed and `action_required` as not passed. So only the 3 `neutral` cases let a required check pass without seats. The opt-out marker, a draft and the budget skip block a required check, also in observe mode. To merge a PR with the marker, remove the marker.
+
+To turn Approvals off for a repo, delete the policy file on the default branch. A PR that deletes it is still judged by the version on the default branch.
+
+### Rollout
+
+1. Merge the policy file with `mode: observe`. Each check is then `neutral`, with a title that starts with "(observe mode)".
+2. Read the check on some PRs. When the titles are what you expect, remove `mode: observe`.
+3. Require the check in the ruleset. On a repo with Dependabot, do this only after a Dependabot PR got a correct check.
+
+**The recommended ruleset** on the default branch: a pull request with 0 required approvals, the status check `PR Agents Approvals` with the Approvals App as its source (so no other App or workflow can post a passing check with that name), your CI checks, no force pushes, no deletions, and no bypass actors. Put the App ID in place of `<APPROVALS_APP_ID>`, and add your CI checks to the list:
+
+```bash
+gh api -X POST repos/<owner>/<repo>/rulesets --input - <<'JSON'
+{
+  "name": "PR Agents Approvals",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
+  "bypass_actors": [],
+  "rules": [
+    { "type": "pull_request", "parameters": { "required_approving_review_count": 0, "dismiss_stale_reviews_on_push": false, "require_code_owner_review": false, "require_last_push_approval": false, "required_review_thread_resolution": false } },
+    { "type": "required_status_checks", "parameters": { "strict_required_status_checks_policy": false, "required_status_checks": [{ "context": "PR Agents Approvals", "integration_id": <APPROVALS_APP_ID> }] } },
+    { "type": "non_fast_forward" },
+    { "type": "deletion" }
+  ]
+}
+JSON
+```
+
+**Merge past the ruleset.** A broken policy file on the default branch also blocks the PR that repairs it, and a fork PR gets no check. In these cases the owner turns the ruleset off, merges, and turns it on again: `gh api -X PUT repos/<owner>/<repo>/rulesets/<id> -f enforcement=disabled`, then the same command with `enforcement=active`. `gh api repos/<owner>/<repo>/rulesets` lists the IDs.
+
+### Bot PRs and Dependabot
+
+A bot PR gets the policy like a PR of a person, but a bot has no author seat. So `seats: 1` needs 1 person, and only a rule with `seats: 0` lets a bot PR merge alone. This example lets Dependabot updates of the lockfile merge alone:
+
+```yaml
+version: 1
+rules:
+  - purpose: "A person reviews each change that is not only from Dependabot."
+    paths: ["**"]
+    if: "ANY pr/authors != bot:dependabot"
+    verdict: { bot: comments, seats: 1 }
+  - purpose: "Dependabot updates of the lockfile merge alone."
+    paths: ["package.json", "package-lock.json"]
+    if: "ALL pr/authors = bot:dependabot"
+    verdict: { bot: comments, seats: 0 }
+```
+
+Here the `"**"` rule has an `if`, as the one exception to the advice above. The strictest verdict wins, so the `"**"` rule that asks for a person must not apply to a Dependabot PR. A Dependabot PR that only changes the lockfile gets the `seats: 0` rule alone. A Dependabot PR that also changes another file gets "No rule applies" and stays blocked until the policy covers it. A PR of a person, or a Dependabot PR to which a person pushed, gets the `"**"` rule. Do not leave the lockfile out of the `"**"` rule with `"!"` items: a PR of a person that changes the lockfile would then match only the Dependabot rule, whose `if` is false, and get a "No rule applies" check that never clears.
+
+Dependabot runs need the Dependabot secrets (see [Set up a target repo](#set-up-a-target-repo)).
+
+**Known limits.**
+- **Large changes fail closed.** With more than 300 files between an approved commit and the head, the approval cannot match the diff of now: only `reuse` can keep it, and the answer is `different`. With 250 or more commits in the PR, `pr/authors` gets `unknown`. A diff over 40,000 characters gets `different` without a model. More than 2,000 changed files give "Change too large to evaluate".
+- **A gap in the push record** (a push while the PR had a conflict, a failed run, or a PR that was open before Approvals was turned on) adds `unknown` to `pr/authors` for the life of the PR. A set with `"!pr/authors"` then cannot be filled. The way out is a new PR from the same branch.
+- **`max_age` has no clock trigger.** A check whose result became too old turns red only at the next run. No approval of a person expires by age.
+- **Fork PRs** get no Approvals run, because they get no secrets. When the check is required, the owner merges such a PR past the ruleset.
+- **A PR with a merge conflict** starts no workflow, so its check can be old. GitHub does not merge a PR with a conflict, so this blocks nothing wrongly.
+- **`reviewer/code_review` does not start a review.** With `reviewer.mode: manual` or `once`, on a bot PR or with the opt-out marker of the Reviewer, it has no result.
+- **Reverts.** A merged revert PR adds the signal `reverted` to the last passing decision in Supabase. A revert without a PR gives no signal.
+- **Only the root policy file counts.** Policy files in folders and `nested` come later.
+
 ## Supabase
 
 Create 1 project for all repos and run the files in `supabase/migrations/` in order, with `supabase db push --remote="<connection string>"` or in the SQL editor. Use the secret key of the project as `SUPABASE_SERVICE_KEY`.
@@ -90,7 +241,7 @@ steward: { mode: auto } # manual: only after `@pr-agents fix` or the label. off:
 
 The model stages are `reviewer.find`, `reviewer.verify`, `reviewer.rank`, `steward`, `approvals.classify`, `judge` and `suggest`. The models and their prices are in `opencode/opencode.json`.
 
-To keep an agent off a PR, put `<!-- pr-agents-disable: reviewer|steward|approvals -->` in the PR description, with the agents that you want to stop. For example, `<!-- pr-agents-disable: steward -->` stops the Steward. The marker also stops a watch that runs, because each run and each push of the Steward checks it.
+To keep an agent off a PR, put `<!-- pr-agents-disable: reviewer|steward|approvals -->` in the PR description, with the agents that you want to stop. For example, `<!-- pr-agents-disable: steward -->` stops the Steward. The marker also stops a watch that runs, because each run and each push of the Steward checks it. `<!-- pr-agents-disable: approvals -->` does not let a PR through: the check `PR Agents Approvals` becomes `action_required`, and a required check then blocks the merge (see [The check and the comment](#the-check-and-the-comment)).
 
 ## Proven mechanics
 
