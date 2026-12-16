@@ -177,7 +177,7 @@ A condition is `true`, `false`, or 1 quoted string: a fact on the left, an opera
 | `reviewer/code_review.severity` | `none`, `minimal`, `high` |
 | `reviewer/diff` | `trivial`, `same_intent`, `different`; only under `reuse` |
 
-`ANY pr/authors = X` is true when 1 author is in X. `ALL pr/authors = X` is true when every author is in X. On an empty list both are false with `=`, and true with `!=`. A login in a condition takes single quotes.
+`=` and `!=` on people work on each person. `ANY pr/authors = X` is true when at least 1 author is in X. `ALL pr/authors = X` is true when every author is in X. `ANY pr/authors != X` is true when at least 1 author is not in X. `ALL pr/authors != X` is true when no author is in X. On an empty list, `=` is false and `!=` is true. A login in a condition takes single quotes.
 
 **A condition that needs a classifier with no result.** It is not false. In a rule's own `if` it makes the check `failure` ("<classifier> had no result"), unless another part of the `if` settles the value. In an override, the reading of the overrides stops there, and the rule's own verdict holds. Only a true `= error` or `= incomplete` override above catches it. So the strict verdict goes on the rule.
 
@@ -300,7 +300,7 @@ The file mode comes from the Git tree of the head commit, and of the base commit
 
 ## Modes
 
-`mode: observe` at the top of the file holds for every rule. The check is then always `neutral`, and its title starts with "(observe mode)", for example "(observe mode) Would wait on human review from any person (0/1)". Observe mode enforces nothing. Exceptions: the opt-out marker and the budget skip still give `action_required`, because `prepare` writes them before it reads the policy.
+`mode: observe` at the top of the file holds for every rule. The check is then always `neutral`, and its title starts with "(observe mode)", for example "(observe mode) Would wait on human review from any person (0/1)". Observe mode enforces nothing. Exceptions: the opt-out marker, a draft and the budget skip still give `action_required`, because `prepare` writes them before it reads the policy.
 
 `mode: observe` on 1 rule takes that rule out: it neither applies nor covers a file.
 
@@ -350,7 +350,7 @@ These rules come from the PRD (Approvals, bot PRs). This epic builds them:
     verdict: { bot: comments, seats: 0 }
 ```
 
-Because the strictest verdict wins, the `"**"` rule that asks for a person must not apply to such a PR. So the README example writes the `"**"` rule with `if: "ANY pr/authors != bot:dependabot"`. A Dependabot PR that only changes the lockfile then gets the `seats: 0` rule alone. A Dependabot PR that also changes another file gets "No rule applies", so it is blocked until the policy covers it. A PR of a person gets the `"**"` rule. The example must not leave the lockfile out of the `"**"` rule with `"!"` items: a PR of a person that changes the lockfile would then match only the Dependabot rule, whose `if` is false, and get a "No rule applies" check that never clears.
+Because the strictest verdict wins, the `"**"` rule that asks for a person must not apply to such a PR. So the README example writes the `"**"` rule with `if: "ANY pr/authors != bot:dependabot"`. A Dependabot PR that only changes the lockfile then gets the `seats: 0` rule alone. A Dependabot PR that also changes another file gets "No rule applies", so it is blocked until the policy covers it. A PR of a person gets the `"**"` rule. A Dependabot PR to which a person pushed gets it too: `pr/authors` then holds that person, so `ANY pr/authors != bot:dependabot` is true, and the rule waits on 1 person. The example must not leave the lockfile out of the `"**"` rule with `"!"` items: a PR of a person that changes the lockfile would then match only the Dependabot rule, whose `if` is false, and get a "No rule applies" check that never clears.
 
 **Dependabot secrets.** A run that Dependabot starts gets only the Dependabot secrets of the repo. So each repo with Dependabot stores the secrets of the `approvals` job a second time, as Dependabot secrets with the same names: `APPROVALS_APP_KEY`, `MODEL_API_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `LANGFUSE_BASE_URL`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`. A key rotation changes both copies. The agent sets them in the sandbox from `.env` with the skill `platform-ops`. The owner adds `APPROVALS_APP_KEY`, because agents have no access to the App keys.
 
@@ -418,6 +418,8 @@ The design makes these calls. Please check them while you read:
 14. A gap in the push record adds `unknown` for the life of the PR. A set with `"!pr/authors"` then cannot be filled, and the way out is a new PR from the same branch.
 15. Approvals waits for the Reviewer only while the Reviewer really reviews, not while its `prepare` job decides.
 16. `publish` of Approvals reads the PR again before it writes, so a newer push or the opt-out marker wins.
+17. `!=` on people works on each person: `ANY pr/authors != X` is true when at least 1 author is not in X. The other reading (true only when the list as a whole is not X) left a Dependabot PR to which a person pushed on a "No rule applies" check that never clears, because neither rule of the Dependabot example applied.
+18. A draft PR gets the check `action_required` ("Draft: not evaluated yet"), not `neutral`. GitHub accepts `neutral` as passed, and a draft keeps its head commit when it becomes ready for review.
 
 ## Left to the builder
 
