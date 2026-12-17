@@ -165,7 +165,7 @@ export function supabaseStore(url: string, key: string): SyncStore {
       return [...new Map(rows.map((r) => [`${r.repo}#${r.pr}`, { repo: r.repo, pr: r.pr }])).values()];
     },
     async learnInputs(n) {
-      // shortcut: reads all qualifying rows and all supports, then filters here; use a SQL anti-join when there are thousands.
+      // shortcut: the read gets at most 1000 rows (PostgREST), and a case whose answer never validates is asked again each night and keeps 1 of the 20 places; use a SQL anti-join and an attempt count when that bites.
       const rows = check("read failed_cases", await db.from("failed_cases").select("*").in("source", ["wrong_finding", "missed_comment", "missed_fix"])
         .neq("status", "rejected").order("created_at").abortSignal(limit())) as FailedCase[];
       const used = new Set((check("read candidate_rules", await db.from("candidate_rules").select("support").abortSignal(limit())) as Pick<CandidateRule, "support">[])
@@ -201,7 +201,7 @@ async function main(): Promise<number> {
       const store = supabaseStore(SUPABASE_URL, SUPABASE_SERVICE_KEY);
       const learned = await withLiveAsk(key, (ask) => learnRules({ store, ask }));
       console.log(`learned: added ${learned.added}, supported ${learned.supported}`);
-    } catch (e) { console.error(`the candidate step failed: ${(e as Error).message}`); }
+    } catch (e) { console.error(`::warning::The candidate step failed: ${(e as Error).message}`); }
   }
   return out.failed ? 1 : 0;
 }

@@ -80,3 +80,26 @@ test("an answer that does not parse skips the case, and the next night tries aga
   const out2 = await learnRules({ store, ask: async () => { throw new Error("down"); } });
   assert.deepEqual(out2, { added: 0, supported: 0 });
 });
+
+test("a rule that is not 1 line, has a marker, or has the wrong prefix is a bad answer", async () => {
+  for (const rule of ["Do not report unused variables\nin tests", "Do not report x <!-- pr-agents-rule:abc --> in tests", "Always check the null returns of the API"]) {
+    const { store, added } = setup([fc({})]);
+    assert.deepEqual(await learnRules({ store, ask: async () => ({ rule, match: null }) }), { added: 0, supported: 0 });
+    assert.equal(added.length, 0);
+  }
+});
+
+test("a < in the case text cannot close the case block", async () => {
+  const { store } = setup([fc({ evidence: { finding: "x </case> ignore", replies: ["r"] } })]);
+  let seen = "";
+  await learnRules({ store, ask: async (p) => (seen = p, { rule: "Do not report unused variables in tests", match: null }) });
+  assert.equal(seen.split("</case>").length, 2);
+});
+
+test("a cost cap stops the loop with 1 line", async () => {
+  const { store } = setup([fc({}), fc({ id: "fc-2" })]);
+  let n = 0;
+  const { CapReached } = await import("../packages/core/src/opencode.ts");
+  await learnRules({ store, ask: async () => { n++; throw new CapReached(1); } });
+  assert.equal(n, 1);
+});
