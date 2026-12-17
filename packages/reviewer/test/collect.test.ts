@@ -218,3 +218,11 @@ test("collect of a push reads no review comments", async () => {
   assert.equal(commentCalls.length, 0);
   assert.deepEqual(input.comments, []);
 });
+
+test("collect at close keeps the first 30 review comments of writers", async () => {
+  const comments = Array.from({ length: 31 }, (_, i) => comment(`C${i}`, "wes"));
+  const { gh } = fakeGh({ perms: { wes: "write" }, comments });
+  const input = await collectReview(sampleContext({ trigger: "pr_closed" }), gh, SLUG);
+  assert.equal(input.comments.length, 30);
+  assert.equal(input.comments.at(-1)!.githubId, "C29");
+});

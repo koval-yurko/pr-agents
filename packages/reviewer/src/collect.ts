@@ -7,13 +7,13 @@ import { readRules } from "./rules.ts";
 const MARKER = /<!-- pr-agents-finding:v1 [\s\S]*? -->/g;
 /** The limit of 1 reply. */
 const MAX_REPLY = 4000;
+/** The limit of review comments of writers at close. */
+const MAX_COMMENTS = 30;
 /**
  * The limit of all replies of a PR from bots and from people without write access. Anybody can write them on a public repo.
  * shortcut: each reply still has an entry with its ID, so more than about 95 threads, each with 100 such comments
  * and 100 reactions, are over the size limit of context.json; leave out their entries when a PR comes near that.
  */
-/** The limit of review comments of writers at close. */
-const MAX_COMMENTS = 30;
 const MAX_OTHERS = 50_000;
 
 /** Trusted job: reads GitHub and gives the agent job its input. Every text in it is untrusted. */
