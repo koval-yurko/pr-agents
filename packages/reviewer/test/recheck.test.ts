@@ -175,6 +175,11 @@ test("the final recheck asks for disputed", async () => {
   assert.equal(result.disputed, true);
   assert.match(prompt, /"disputed": false/);
   assert.match(prompt, /- disputed: true when a person with write access said in the thread that this finding is not a bug/);
+  // A wrong value keeps the verdict.
+  for (const disputed of [null, "false"]) {
+    const { result } = await one({ verdict: "not_fixed", reason: "R", disputed }, [writer], { final: true });
+    assert.deepEqual([result.verdict, result.disputed], ["not_fixed", false]);
+  }
   // The model can leave it out.
   assert.equal((await one({ verdict: "not_fixed", reason: "R" }, [writer], { final: true })).result.disputed, false);
 });

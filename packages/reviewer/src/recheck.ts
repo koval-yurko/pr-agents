@@ -11,7 +11,7 @@ const MAX_TEXT = 1000;
 const MAX_DIFF_BYTES = 200 * 1024;
 
 const answerSchema = z.object({
-  verdict: verdictSchema, reason: z.string(), reply: z.string().nullable().default(null), disputed: z.boolean().default(false),
+  verdict: verdictSchema, reason: z.string(), reply: z.string().nullable().default(null), disputed: z.boolean().catch(false),
 });
 
 /** `disputed` is true only in the final judgement, when a writer said in the thread that the finding is not a bug. */
@@ -91,7 +91,7 @@ Your last message is only 1 JSON object, without other text:
 - verdict: 1 of the verdicts above.
 - reason: what you read that proves the verdict, in 1 or 2 short sentences with simple words. Name the file and the function.${answerPerson ? `
 - reply: the thread ends with a comment from a person with write access. When the verdict is not_fixed or unclear, answer this person in at most 3 short sentences with simple words: answer what they said or asked, and say what is still wrong or what you could not check. Be polite, and do not promise anything. null when the verdict is another one.` : ""}${final ? `
-- disputed: true when a person with write access said in the thread that this finding is not a bug. A comment that only asks a question or agrees that it is a bug is not enough. Else false. This does not change the verdict.` : ""}`;
+- disputed: true when a person with write access said in the thread that this finding is not a bug, and did not agree later that it is a bug. A comment that only asks a question or agrees that it is a bug is not enough, and a wish to fix it later is not enough. Else false. This does not change the verdict.` : ""}`;
 }
 
 /** 1 new session for each finding. A finding without an answer because of a limit is left out. Never throws. */
