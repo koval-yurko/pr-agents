@@ -336,7 +336,7 @@ test("the failed-cases workflow runs at night and by hand, with read access only
   const jobs = Object.values(wf.jobs) as any[];
   assert.equal(jobs.length, 1);
   assert.deepEqual(jobs[0].permissions, { contents: "read" });
-  assert.equal(jobs[0]["timeout-minutes"], 15);
+  assert.equal(jobs[0]["timeout-minutes"], 30);
   const steps: any[] = jobs[0].steps;
   // The same pins as eval.yml.
   const pins = evalSteps.filter((s) => s.uses).map((s) => s.uses);
@@ -346,7 +346,7 @@ test("the failed-cases workflow runs at night and by hand, with read access only
   assert.match(steps.find((s) => s.run?.startsWith("npm ci")).run, /^npm ci --ignore-scripts/);
   const sync = steps.find((s) => s.run === "node evals/sync.ts");
   assert.deepEqual(names(wf), names(sync));
-  assert.deepEqual(names(sync).sort(), ["LANGFUSE_BASE_URL", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "SUPABASE_SERVICE_KEY", "SUPABASE_URL"]);
+  assert.deepEqual(names(sync).sort(), ["LANGFUSE_BASE_URL", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "MODEL_API_KEY", "SUPABASE_SERVICE_KEY", "SUPABASE_URL"]);
   // The read token of the job, to list the fix PRs. Only the sync step gets it.
   assert.equal(sync.env.GITHUB_TOKEN, "${{ github.token }}");
   assert.deepEqual(steps.filter((s) => JSON.stringify(s).includes("github.token")), [sync]);

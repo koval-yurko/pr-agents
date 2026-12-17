@@ -61,6 +61,10 @@ function fakes(rows: FailedCase[], signals: SignalRow[] = [], failDecides = 0) {
     },
     badStewardFixes: async () => (steps.push("steward"), signals),
     reviewerPrs: async () => [],
+    learnInputs: async () => [],
+    candidateRules: async () => [],
+    addCandidateRule: async () => {},
+    setSupport: async () => {},
   };
   const deps = {
     store,
