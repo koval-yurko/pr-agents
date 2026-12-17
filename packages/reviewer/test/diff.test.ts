@@ -394,3 +394,11 @@ test("a .gitmodules with ignore = all cannot hide a submodule change", () => {
   assert.ok(second.files.some((f) => f.path === "sub"));
   assert.notEqual(second.fingerprint, first.fingerprint);
 });
+
+test("readDiff with 6 context lines shows more context", () => {
+  const { dir, root } = repo();
+  write(dir, "a.ts", text(lines(20).map((l) => (l === "l10" ? "changed" : l))));
+  commit(dir);
+  const patch = (n?: number) => readDiff(dir, pr(dir, root), null, n).files[0]!.patch;
+  assert.ok(!patch().includes("\n l6\n") && patch(6).includes("\n l6\n") && patch(6).includes(" l4\n"));
+});

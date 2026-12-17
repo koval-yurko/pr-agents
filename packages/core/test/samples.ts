@@ -44,7 +44,7 @@ export const sampleFinding = (over: Partial<NewFinding> = {}): NewFinding => ({
 
 export const sampleReview = (over: Partial<Extract<ReviewResult, { kind: "review" }>> = {}): Extract<ReviewResult, { kind: "review" }> => ({
   kind: "review", mode: "full", incomplete: null, fingerprint: "f".repeat(64), summary: "The PR adds a cart.", findings: [], rechecks: [],
-  notPosted: { nit: 0, pre_existing: 0 }, notes: [], unchecked: 0, ...over,
+  notPosted: { nit: 0, pre_existing: 0 }, notes: [], unchecked: 0, matchedRules: [], ...over,
 });
 
 export const sampleKnown = (over: Partial<KnownFinding> = {}): KnownFinding => ({
@@ -59,7 +59,7 @@ export const sampleState = (over: Partial<ReviewState> = {}): ReviewState => ({
 /** The context of a review run, as the collect job makes it. */
 export const reviewContext = (input: Partial<ReviewInput> = {}, over: Partial<RunContext> = {}): RunContext => sampleContext({
   trigger: "pr_pushed", command: null, commentText: "", commentId: null,
-  input: { reviewed: false, merged: false, state: null, known: [], comments: [], rules: [], rulesLeftOut: [], reviewMdHash: null, ...input }, ...over,
+  input: { reviewed: false, merged: false, state: null, known: [], comments: [], rules: [], rulesLeftOut: [], reviewMdHash: null, rulesProtected: true, includesMissing: [], ...input }, ...over,
 });
 
 export const sampleWatch = (over: Partial<Watch> = {}): Watch => ({

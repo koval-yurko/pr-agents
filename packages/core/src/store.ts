@@ -23,7 +23,7 @@ export interface RunStart {
 /** The row of a run that starts now. */
 export const runStart = (c: RunContext, stage: Stage): RunStart => ({
   id: c.runId, repo: c.repo, pr: c.pr.number, agent: c.agent, trigger: c.trigger, head_sha: c.pr.headSha, agent_version: c.agentVersion,
-  model: c.config.models[stage].model, level: null, review_md_hash: null, cap_usd: c.config.capsUsd[c.agent], trace_id: c.traceId,
+  model: c.config.models[stage].model, level: c.agent === "reviewer" ? c.config.reviewer.level : null, review_md_hash: null, cap_usd: c.config.capsUsd[c.agent], trace_id: c.traceId,
 });
 
 export interface RunEnd {
@@ -114,6 +114,25 @@ export interface FailedCaseRow {
   queue_item_id: string | null;
 }
 
+export type CandidateStatus = "collecting" | "proposed" | "active" | "rejected" | "removing" | "removed";
+
+/** A rule for the root REVIEW.md that waits for a person. */
+export interface CandidateRule {
+  id: string;
+  repo: string;
+  kind: "skip" | "always_check";
+  text: string;
+  support: { failedCaseId: string; pr: number; url: string }[];
+  status: CandidateStatus;
+  pr: number | null;
+  active_at: string | null;
+  last_matched_at: string | null;
+  created_at: string;
+}
+
+/** The number of different PRs behind the rule. */
+export const supportCount = (c: Pick<CandidateRule, "support">): number => new Set(c.support.map((s) => s.pr)).size;
+
 export interface Store {
   /** Cost of the repo in this UTC month. null: Supabase did not answer. */
   monthCost(repo: string): Promise<number | null>;
@@ -147,6 +166,12 @@ export interface Store {
   /** The rows of the PR that are not in the Langfuse queue yet. null: Supabase did not answer. */
   unqueuedCases(repo: string, pr: number): Promise<FailedCaseRow[] | null>;
   markQueued(traceId: string, queueItemId: string): Promise<boolean>;
+  /** null: Supabase did not answer. */
+  candidateRules(repo: string): Promise<CandidateRule[] | null>;
+  /** Also sets `updated_at`. false: not saved. */
+  updateCandidateRule(id: string, patch: Partial<Pick<CandidateRule, "status" | "pr" | "active_at" | "last_matched_at">>): Promise<boolean>;
+  /** Sets `last_matched_at` of the active rows of the repo whose ID starts with one of the short IDs (the first 8 characters). false: not saved. */
+  matchRules(repo: string, shortIds: string[], at: Date): Promise<boolean>;
   /** PRs with a Reviewer run in the last 90 days, and no close run that is done or started in the last 6 hours. null: Supabase did not answer. */
   unjudgedPrs(repo: string, now: Date): Promise<number[] | null>;
 }
@@ -227,6 +252,27 @@ export function openStore(url: string, key: string, timeoutMs = 5_000): Store {
     saveFailedCases: (rows) => save("failed_cases", rows, "repo,pr,source,key", true),
     unqueuedCases: (repo, pr) => call<FailedCaseRow[]>("failed cases read", (db) => db.from("failed_cases").select("repo,pr,source,key,agent,finding_id,base_sha,head_sha,title,expected,evidence,review_trace_id,trace_id,queue_item_id")
       .is("queue_item_id", null).eq("repo", repo).eq("pr", pr) as PromiseLike<{ data: FailedCaseRow[]; error: unknown }>),
+    candidateRules: (repo) => call<CandidateRule[]>("candidate rules read", (db) => db.from("candidate_rules").select("*").eq("repo", repo)
+      .order("created_at", { ascending: true }) as PromiseLike<{ data: CandidateRule[]; error: unknown }>),
+    async updateCandidateRule(id, patch) {
+      return await call("candidate rule update", async (db) => {
+        const { error } = await db.from("candidate_rules").update({ ...patch, updated_at: new Date().toISOString() }).eq("id", id);
+        return { data: true, error };
+      }) === true;
+    },
+    async matchRules(repo, shortIds, at) {
+      if (!shortIds.length) return true;
+      // A uuid column has no `like` in PostgREST, so the prefix is checked here.
+      const rows = await call<{ id: string }[]>("candidate rules read", (db) => db.from("candidate_rules").select("id")
+        .eq("repo", repo).eq("status", "active") as PromiseLike<{ data: { id: string }[]; error: unknown }>);
+      if (!rows) return false;
+      const ids = rows.map((r) => r.id).filter((id) => shortIds.some((s) => id.startsWith(s)));
+      if (!ids.length) return true;
+      return await call("candidate rules update", async (db) => {
+        const { error } = await db.from("candidate_rules").update({ last_matched_at: at.toISOString() }).in("id", ids);
+        return { data: true, error };
+      }) === true;
+    },
     async markQueued(traceId, queueItemId) {
       return await call("failed case update", async (db) => {
         const { error } = await db.from("failed_cases").update({ queue_item_id: queueItemId }).eq("trace_id", traceId);

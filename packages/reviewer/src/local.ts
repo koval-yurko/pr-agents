@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type RunContext, contextSchema } from "../../core/src/artifacts.ts";
-import { loadConfig } from "../../core/src/config.ts";
+import { LEVELS, type Level, loadConfig } from "../../core/src/config.ts";
 import type { ReviewInput, ReviewResult } from "../../core/src/findings.ts";
 import { withOpenCode as realWithOpenCode, type Usage } from "../../core/src/opencode.ts";
 import { runReview } from "./handler.ts";
@@ -15,7 +15,7 @@ const gitIn = (cwd: string): Git => (args) =>
   execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
 
 /** The rules come from the base, as in a PR. */
-export function localRules(git: Git, base: string, head: string): Promise<Pick<ReviewInput, "rules" | "rulesLeftOut" | "reviewMdHash">> {
+export function localRules(git: Git, base: string, head: string): Promise<Pick<ReviewInput, "rules" | "rulesLeftOut" | "reviewMdHash" | "includesMissing">> {
   const lines = (args: string[]) => git(args).split("\n").filter(Boolean);
   return readRules({
     changedPaths: async () => lines(["diff", "--name-only", base, head]),
@@ -24,7 +24,7 @@ export function localRules(git: Git, base: string, head: string): Promise<Pick<R
   }, 1);
 }
 
-export function localContext(opts: { repo: string; base: string; head: string; title: string; input: ReviewInput }): RunContext {
+export function localContext(opts: { repo: string; base: string; head: string; title: string; input: ReviewInput; level?: Level }): RunContext {
   let agentVersion = "local";
   try { agentVersion = gitIn(import.meta.dirname)(["-c", "safe.directory=*", "rev-parse", "HEAD"]).trim(); } catch { /* not a git checkout */ }
   return contextSchema.parse({
@@ -37,13 +37,13 @@ export function localContext(opts: { repo: string; base: string; head: string; t
       isFork: false, isDraft: false, createdAt: new Date().toISOString(),
     },
     actor: { login: "local", permission: "admin" },
-    config: loadConfig(null, null).config,
+    config: loadConfig(null, opts.level ? `reviewer: { level: ${opts.level} }` : null).config,
     agentVersion, traceId: randomUUID(), state: null, input: opts.input,
   });
 }
 
 export async function reviewLocal(opts: {
-  repoDir: string; base: string; head: string; title?: string; repo?: string; modelApiKey: string; traceId?: string;
+  repoDir: string; base: string; head: string; title?: string; repo?: string; modelApiKey: string; traceId?: string; level?: Level;
   withOpenCode?: typeof realWithOpenCode;
 }): Promise<{ status: "done" | "cap_reached"; review: ReviewResult | null; usage: Usage; context: RunContext }> {
   const git = gitIn(opts.repoDir);
@@ -51,8 +51,8 @@ export async function reviewLocal(opts: {
   const sha = (ref: string) => git(["rev-parse", `${ref}^{commit}`]).trim();
   const base = sha(opts.base);
   const head = sha(opts.head);
-  const input: ReviewInput = { reviewed: false, merged: false, state: null, known: [], comments: [], ...(await localRules(git, base, head)) };
-  const context = localContext({ repo: opts.repo ?? "local", base, head, title: opts.title ?? "Local review", input });
+  const input: ReviewInput = { reviewed: false, merged: false, state: null, known: [], comments: [], rulesProtected: true, ...(await localRules(git, base, head)) };
+  const context = localContext({ repo: opts.repo ?? "local", base, head, title: opts.title ?? "Local review", input, level: opts.level });
   if (opts.traceId) context.traceId = opts.traceId;
   // withOpenCode deletes AGENTS.md files in its directory, so it never gets the checkout of the user.
   const parent = mkdtempSync(join(tmpdir(), "pr-agents-local-"));
@@ -78,10 +78,12 @@ function arg(name: string): string | undefined {
 async function main(): Promise<number> {
   const key = process.env.MODEL_API_KEY;
   if (!key) { console.error("MODEL_API_KEY is not set"); return 2; }
+  const level = arg("--level");
+  if (level !== undefined && !(LEVELS as readonly string[]).includes(level)) { console.error(`--level must be one of ${LEVELS.join(", ")}`); return 2; }
   const git = gitIn(process.cwd());
   const head = arg("--head") ?? "HEAD";
   const base = arg("--base") ?? git(["merge-base", "HEAD", "origin/HEAD"]).trim();
-  const { status, review, usage } = await reviewLocal({ repoDir: process.cwd(), base, head, modelApiKey: key });
+  const { status, review, usage } = await reviewLocal({ repoDir: process.cwd(), base, head, modelApiKey: key, level: level as Level | undefined });
   if (process.argv.includes("--json")) {
     console.log(JSON.stringify({ status, review, costUsd: usage.costUsd }));
     return 0;

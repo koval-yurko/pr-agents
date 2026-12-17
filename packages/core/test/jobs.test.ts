@@ -189,11 +189,45 @@ test("the nightly event runs the judge and starts no agent job", async () => {
   assert.deepEqual(await prepare(input), { run: "false" });
   assert.deepEqual(dispatched, ["pr-agents-judge"]);
   assert.deepEqual(r.log, []);
-  for (const agent of ["steward", "approvals"] as const) {
-    const fail = () => assert.fail("API call");
-    const other = setup({ agent, eventName: "schedule", payload: {} }, { closedPrs: fail, dispatch: fail, pr: fail }, { unjudgedPrs: fail });
-    assert.deepEqual(await prepare(other.input), { run: "false" });
-  }
+  const fail = () => assert.fail("API call");
+  const other = setup({ agent: "approvals", eventName: "schedule", payload: {} }, { closedPrs: fail, dispatch: fail, pr: fail }, { unjudgedPrs: fail });
+  assert.deepEqual(await prepare(other.input), { run: "false" });
+});
+
+const stewardNight = (configVariable: string | null) => {
+  const reads: string[] = [];
+  const s = setup({ agent: "steward", eventName: "schedule", payload: {}, configVariable },
+    { closedPrs: () => assert.fail("judge"), dispatch: () => assert.fail("dispatch"), pr: () => assert.fail("pr") },
+    { candidateRules: async (repo: string) => (reads.push(repo), []) });
+  return { ...s, reads };
+};
+
+test("a nightly steward run calls learnedRules and starts no agent job", async () => {
+  const { input, reads } = stewardNight(null);
+  assert.deepEqual(await prepare(input), { run: "false" });
+  assert.deepEqual(reads, ["o/r"]);
+});
+
+test("the nightly run passes the level and the protection to learnedRules", async () => {
+  const old = { id: "abcdef12-0000-4000-8000-000000000000", repo: "o/r", kind: "always_check", text: "Always check Y", status: "active", pr: null,
+    active_at: "2026-01-01T00:00:00Z", last_matched_at: null, created_at: "2026-01-01T00:00:00Z", support: [] };
+  const run = async (configVariable: string | null, prot: boolean) => {
+    const updates: unknown[] = [];
+    const { input } = setup({ agent: "steward", eventName: "schedule", payload: {}, configVariable },
+      { defaultBranchProtected: async () => prot, defaultBranchFile: async (path: string) => (path === "REVIEW.md" ? "- x <!-- pr-agents-rule:abcdef12 -->\n" : null), openFilePr: async () => 7, prOutcome: async () => "open" as const },
+      { candidateRules: async () => [old] as any, updateCandidateRule: async (_id: string, p: any) => (updates.push(p), true) });
+    await prepare(input);
+    return updates;
+  };
+  assert.deepEqual(Object.keys((await run("reviewer:\n  level: quick", true))[0] as object), ["last_matched_at"]);
+  assert.deepEqual(await run(null, true), [{ status: "removing", pr: 7 }]);
+  assert.deepEqual(await run(null, false), [{ status: "removing", pr: 7 }]);
+});
+
+test("steward mode off skips learned rules", async () => {
+  const { input, reads } = stewardNight("steward:\n  mode: off");
+  assert.deepEqual(await prepare(input), { run: "false" });
+  assert.deepEqual(reads, []);
 });
 
 const reviewerPush = (state: unknown, config: string | null = null) => {
@@ -411,7 +445,7 @@ const fakeStore = (r: ReturnType<typeof recorder>, down: (keyof Store)[] = []): 
     },
     watch: async () => "none", saveWatch: async () => true, history: async () => ({ attempts: [], signals: [] }),
     saveAttempts: async () => true, saveSignals: async () => true, markReverted: async () => true,
-    saveFailedCases: async (rows) => (r.log.push(["saveFailedCases", rows]), true), unqueuedCases: async () => [], markQueued: async () => true, unjudgedPrs: async () => [], saveDecision: async (row) => (r.log.push(["saveDecision", row]), true),
+    saveFailedCases: async (rows) => (r.log.push(["saveFailedCases", rows]), true), unqueuedCases: async () => [], markQueued: async () => true, unjudgedPrs: async () => [], candidateRules: async () => [], updateCandidateRule: async () => true, matchRules: async (...args) => (r.log.push(["matchRules", ...args]), true), saveDecision: async (row) => (r.log.push(["saveDecision", row]), true),
   };
 };
 
@@ -761,6 +795,13 @@ test("a review saves its findings after the GitHub writes", async () => {
   };
   assert.deepEqual(rowsOf(r, "saveFindings"), [row, { ...row, finding_id: B, body: table.explanation, inline: false }]);
   assert.equal((r.log.at(-1)![2] as any).review_md_hash, "h1");
+});
+
+test("publish sets last_matched_at only for IDs in the trusted rules", async () => {
+  const rules = [{ path: "REVIEW.md", text: "- Skip x <!-- pr-agents-rule:abcdef12 -->" }];
+  const { r, done } = publishJob(reviewed(sampleReview({ matchedRules: ["abcdef12", "00000000"] })), {}, reviewContext({ rules }));
+  await done;
+  assert.deepEqual(r.log.find((l) => l[0] === "matchRules")!.slice(1, 3), ["o/r", ["abcdef12"]]);
 });
 
 test("a comment that GitHub moved to the table is saved as not inline, and a finding that was not posted is not saved", async () => {

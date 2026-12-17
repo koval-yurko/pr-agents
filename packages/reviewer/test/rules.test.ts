@@ -54,3 +54,59 @@ test("alwaysChecks reads the list under the heading until the next heading", () 
   assert.deepEqual(alwaysChecks("## Always check\n- a\n* b\n## Skip\n- c"), ["a", "b"]);
   assert.deepEqual(alwaysChecks("# Rules\n- x"), []);
 });
+
+const withRoot = (root: string, more: Record<string, string> = {}) => fakeGh({ "REVIEW.md": root, ...more }, ["a.ts"]);
+const rootText = (o: Awaited<ReturnType<typeof readRules>>) => o.rules.find((r) => r.path === "REVIEW.md")!.text;
+
+test("an include line inlines the file", async () => {
+  const out = await readRules(withRoot("a\n@STYLE.md\nb", { "STYLE.md": "style" }), 1);
+  assert.equal(rootText(out), "a\nstyle\nb");
+});
+
+test("a skill include works", async () => {
+  const out = await readRules(withRoot("@.claude/skills/api/SKILL.md", { ".claude/skills/api/SKILL.md": "skill" }), 1);
+  assert.equal(rootText(out), "skill");
+});
+
+test("an include outside the allowed paths is plain text", async () => {
+  const root = "@../x.md\n@docs/a.md\n@.claude/skills/a/b/SKILL.md\n@/etc/passwd\ntext @STYLE.md\n@..\n@.claude/skills/../SKILL.md";
+  const files = { "x.md": "no", "docs/a.md": "no", ".claude/skills/a/b/SKILL.md": "no", "STYLE.md": "no" };
+  const out = await readRules(withRoot(root, files), 1);
+  assert.equal(rootText(out), root);
+  assert.deepEqual(out.includesMissing, []);
+});
+
+test("an include in an included file is plain text", async () => {
+  const out = await readRules(withRoot("@A.md", { "A.md": "@B.md", "B.md": "b" }), 1);
+  assert.equal(rootText(out), "@B.md");
+});
+
+test("the 9th include is left out", async () => {
+  const names = Array.from({ length: 9 }, (_, i) => `F${i}.md`);
+  const out = await readRules(withRoot(names.map((n) => `@${n}`).join("\n"), Object.fromEntries(names.map((n) => [n, "t"]))), 1);
+  assert.deepEqual(out.rulesLeftOut, ["F8.md"]);
+  assert.equal(rootText(out), "t\nt\nt\nt\nt\nt\nt\nt\n@F8.md");
+});
+
+test("includes count in the 150 KB limit", async () => {
+  const out = await readRules(withRoot("@BIG.md\n@SMALL.md", { "BIG.md": "x".repeat(70 * 1024), "SMALL.md": "s", "CLAUDE.md": "y".repeat(90 * 1024 - 20) }), 1);
+  assert.deepEqual(out.rulesLeftOut, ["BIG.md"]);
+  assert.equal(rootText(out), "@BIG.md\ns");
+});
+
+test("an included file changes reviewMdHash", async () => {
+  const a = await readRules(withRoot("@S.md", { "S.md": "one" }), 1);
+  const b = await readRules(withRoot("@S.md", { "S.md": "two" }), 1);
+  assert.notEqual(a.reviewMdHash, b.reviewMdHash);
+});
+
+test("a missing include is named", async () => {
+  const out = await readRules(withRoot("a\n@GONE.md"), 1);
+  assert.deepEqual(out.includesMissing, ["GONE.md"]);
+  assert.equal(rootText(out), "a\n@GONE.md");
+});
+
+test("only the root REVIEW.md has includes", async () => {
+  const out = await readRules(fakeGh({ "src/REVIEW.md": "@STYLE.md", "STYLE.md": "s" }, ["src/a.ts"]), 1);
+  assert.equal(out.rules[0]!.text, "@STYLE.md");
+});

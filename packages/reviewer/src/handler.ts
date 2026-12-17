@@ -80,13 +80,14 @@ export async function runReview(context: RunContext, oc: Runner, dir: string, no
   const important = (state?.openImportant ?? []).map((id) => known.find((f) => f.id === id)?.status);
   // Only a push is reviewed incrementally. An opened, reopened or ready PR gets a full review.
   // A finding that was fixed after this state can be back in old lines, for example after a force push to an earlier commit.
-  let diff = readDiff(dir, context.pr, context.trigger === "pr_pushed" && !important.includes("fixed") ? state : null);
+  const contextLines = context.config.reviewer.level === "deep" ? 6 : 3;
+  let diff = readDiff(dir, context.pr, context.trigger === "pr_pushed" && !important.includes("fixed") ? state : null, contextLines);
   // A retry is a full review, so it is never "not repeated".
   if (!context.command && context.trigger !== "retry" && diff.fingerprint === state?.reviewed?.fingerprint) {
     // A withdrawn finding is no bug and is never posted again, so a full review would not change the result.
     if (important.every((status) => status === "open" || status === "withdrawn")) return { kind: "kept", fingerprint: diff.fingerprint };
     // With the state, the diff would have no changed lines to review.
-    diff = readDiff(dir, context.pr, null);
+    diff = readDiff(dir, context.pr, null, contextLines);
   }
 
   const { files, leftOut, ignored } = selectFiles(diff.files);
@@ -94,17 +95,17 @@ export async function runReview(context: RunContext, oc: Runner, dir: string, no
   const newId = (c: Candidate, taken: Set<string>) =>
     findingId(c.path, lineText(dir, context.pr.headSha, c.path, c.line) ?? c.title, c.category, taken);
   const findAndGroup = async () => {
-    if (!files.length) return { groups: [], stillOpen: [], failed: [] };
+    if (!files.length) return { groups: [], stillOpen: [], failed: [], matched: [] };
     try {
-      const { candidates, failed } = await find(early, shared);
-      return { ...(await group(early, shared, candidates, (c) => newId(c, new Set()))), failed };
+      const { candidates, failed, matched } = await find(early, shared);
+      return { ...(await group(early, shared, candidates, (c) => newId(c, new Set()))), failed, matched };
     } catch (e) {
       // All finders stopped at a limit: the review is not complete, but it did not fail.
       if (!isLimit(e)) {
         lost = true;
         throw e;
       }
-      return { groups: [], stillOpen: [], failed: [] };
+      return { groups: [], stillOpen: [], failed: [], matched: [] };
     }
   };
   const [found, checked] = await Promise.all([
@@ -132,6 +133,7 @@ export async function runReview(context: RunContext, oc: Runner, dir: string, no
     // When each file was left out, nothing was reviewed.
     incomplete: stopped() ?? (found.failed.length || failed || (!files.length && leftOut.length) ? "error" : null),
     summary: cut(ranked.summary, 1500),
+    matchedRules: [...new Set([...found.matched, ...ranked.matched])].slice(0, 20),
     findings,
     // recheckSchema is strict, and disputed is only for the final judgement.
     rechecks: checked.map(({ disputed: _, ...r }) => (r.verdict === "fixed" && found.stillOpen.includes(r.id) ? {
@@ -146,6 +148,7 @@ export async function runReview(context: RunContext, oc: Runner, dir: string, no
       ...(ignored ? [`${ignored} generated or binary ${ignored > 1 ? "files were" : "file was"} not reviewed.`] : []),
       ...(leftOut.length ? [nameNote("Not reviewed, because the diff or the path is too long", leftOut)] : []),
       ...(input.rulesLeftOut.length ? [nameNote("Rules that were not used, because they are too large", input.rulesLeftOut)] : []),
+      ...(input.includesMissing.length ? [nameNote("Included files that were not found", input.includesMissing)] : []),
       ...(found.failed.length ? [nameNote("The search for bugs did not finish for these topics", found.failed)] : []),
       ...(failed ? [`Possible findings whose check failed: ${failed}.`] : []),
       ...(skipped ? [`Possible findings that were not checked because of the limits of a review: ${skipped}.`] : []),

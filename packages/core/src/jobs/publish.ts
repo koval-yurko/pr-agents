@@ -4,7 +4,7 @@ import { type ApprovalsPublishGitHub, publishApprovals } from "../approvals-publ
 import { type AgentResult, readArtifact, type RunContext } from "../artifacts.ts";
 import { closeCandidates, type FinalOutcome, queueCases as realQueueCases } from "../failed-cases.ts";
 import { type GitHub, openGitHub } from "../github.ts";
-import { isWriter, type Person, type ReviewInput, reviewInputSchema, type ReviewResult } from "../findings.ts";
+import { isWriter, learnedIds, type Person, type ReviewInput, reviewInputSchema, type ReviewResult } from "../findings.ts";
 import { agentTitle, handlerKey } from "../handlers.ts";
 import { checkReviewResult, type CheckWrite, InvalidResult, planWrites, type Write } from "../publish-validate.ts";
 import { type Published, publishReview, type ReviewGitHub } from "../review-publish.ts";
@@ -216,6 +216,12 @@ export async function publish(input: PublishInput): Promise<void> {
   const outcomes = judged && close?.known.map(({ id }) =>
     judged.find((o) => o.id === id) ?? { id, outcome: "unclear" as const, reason: "The result has no judgement of this finding.", disputed: false });
   if (review?.kind === "review") await store.saveFindings(findingRows(context, posted));
+  if (review?.kind === "review" && reviewInput) {
+    // The result is untrusted: only IDs of rules that the trusted input has count.
+    const known = learnedIds(reviewInput.rules);
+    const ids = review.matchedRules.filter((id) => known.has(id));
+    if (ids.length) await store.matchRules(context.repo, ids, new Date());
+  }
   if (close) await saveClose(context, close, outcomes ?? [], outcomes && review?.kind === "final" ? review.missed : null, store, queueCases);
   if (result) await sendTrace(context, result);
   if (outcomes) {

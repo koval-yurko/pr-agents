@@ -34,6 +34,7 @@ test("an agent reads only its own artifacts, by ID", () => {
 const names = (value: unknown) => [...JSON.stringify(value).matchAll(/secrets\.(\w+)/g)].map((m) => m[1]);
 const tokens = (job: any) => (job.steps ?? []).filter((s: any) => s.uses?.startsWith("actions/create-github-app-token"));
 const DISPATCH_IF = "(inputs.agent == 'steward' && github.event_name == 'push') || (inputs.agent == 'reviewer' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'))";
+const NIGHTLY_IF = "inputs.agent == 'steward' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')";
 const asked = (step: any) => Object.fromEntries(Object.entries(step.with).filter(([k]) => k.startsWith("permission-")));
 
 test("the Reviewer collect token only reads, and the Steward one writes only labels and comments", () => {
@@ -49,15 +50,16 @@ test("the Reviewer collect token only reads, and the Steward one writes only lab
   ]);
 });
 
-test("contents: write is asked for 3 times: resolve, push and dispatch, each alone in its step", () => {
+test("contents: write is asked for 4 times: nightly, resolve, push and dispatch, each with only the permissions it needs", () => {
   const writers = jobs.flatMap((job) => tokens(job).filter((s: any) => s.with["permission-contents"] === "write").map((step: any) => ({ job, step })));
   assert.deepEqual(writers.map(({ job, step }) => [job === run.jobs.prepare ? "prepare" : job === execute.jobs.publish ? "publish" : "other", step.id, step.if, asked(step)]), [
     ["prepare", "dispatch", DISPATCH_IF, { "permission-contents": "write" }],
+    ["prepare", "nightly", NIGHTLY_IF, { "permission-contents": "write", "permission-pull-requests": "write" }],
     ["publish", "resolve", "inputs.agent == 'reviewer'", { "permission-contents": "write" }],
     ["publish", "push", "inputs.agent == 'steward'", { "permission-contents": "write", "permission-actions": "write" }],
   ]);
   // An installation without the new permission must not stop the review.
-  assert.equal(writers[1]!.step["continue-on-error"], true);
+  assert.equal(writers[2]!.step["continue-on-error"], true);
   const users = (id: string) => jobs.flatMap((j) => j.steps ?? []).filter((s) => JSON.stringify(s).includes(`steps.${id}.`)).map((s) => s.env);
   assert.deepEqual(users("resolve").map((e) => e.RESOLVE_TOKEN), ["${{ steps.resolve.outputs.token }}"]);
   assert.deepEqual(users("push").map((e) => [e.SECOND_TOKEN, e.RESOLVE_TOKEN]), [["${{ steps.push.outputs.token }}", "${{ steps.resolve.outputs.token }}"]]);
@@ -67,8 +69,16 @@ test("contents: write is asked for 3 times: resolve, push and dispatch, each alo
 
 test("the dispatch token exists for a push of the Steward and for the nightly run of the Reviewer", () => {
   const users = run.jobs.prepare.steps.filter((s: any) => JSON.stringify(s).includes("steps.dispatch."));
-  assert.deepEqual(users.map((s: any) => [s.id, s.env.SECOND_TOKEN]), [["prepare", "${{ steps.dispatch.outputs.token }}"]]);
+  assert.deepEqual(users.map((s: any) => [s.id, s.env.SECOND_TOKEN]), [["prepare", "${{ steps.dispatch.outputs.token || steps.nightly.outputs.token }}"]]);
   assert.equal(run.jobs.execute.with.own_app_ids, "${{ inputs.own_app_ids }}");
+});
+
+test("the second token of a nightly steward run has contents and pull-requests write", () => {
+  const step = run.jobs.prepare.steps.find((s: any) => s.id === "nightly");
+  assert.equal(step.if, NIGHTLY_IF);
+  assert.deepEqual(asked(step), { "permission-contents": "write", "permission-pull-requests": "write" });
+  const prepare = run.jobs.prepare.steps.find((s: any) => s.id === "prepare");
+  assert.equal(prepare.env.SECOND_TOKEN, "${{ steps.dispatch.outputs.token || steps.nightly.outputs.token }}");
 });
 
 test("agent and publish do not start when collect found no work", () => {
@@ -336,7 +346,7 @@ test("the failed-cases workflow runs at night and by hand, with read access only
   const jobs = Object.values(wf.jobs) as any[];
   assert.equal(jobs.length, 1);
   assert.deepEqual(jobs[0].permissions, { contents: "read" });
-  assert.equal(jobs[0]["timeout-minutes"], 15);
+  assert.equal(jobs[0]["timeout-minutes"], 30);
   const steps: any[] = jobs[0].steps;
   // The same pins as eval.yml.
   const pins = evalSteps.filter((s) => s.uses).map((s) => s.uses);
@@ -346,7 +356,7 @@ test("the failed-cases workflow runs at night and by hand, with read access only
   assert.match(steps.find((s) => s.run?.startsWith("npm ci")).run, /^npm ci --ignore-scripts/);
   const sync = steps.find((s) => s.run === "node evals/sync.ts");
   assert.deepEqual(names(wf), names(sync));
-  assert.deepEqual(names(sync).sort(), ["LANGFUSE_BASE_URL", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "SUPABASE_SERVICE_KEY", "SUPABASE_URL"]);
+  assert.deepEqual(names(sync).sort(), ["LANGFUSE_BASE_URL", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "MODEL_API_KEY", "SUPABASE_SERVICE_KEY", "SUPABASE_URL"]);
   // The read token of the job, to list the fix PRs. Only the sync step gets it.
   assert.equal(sync.env.GITHUB_TOKEN, "${{ github.token }}");
   assert.deepEqual(steps.filter((s) => JSON.stringify(s).includes("github.token")), [sync]);
@@ -374,10 +384,10 @@ test("the reviewer job runs for schedule, workflow_dispatch, the judge and the r
   assert.equal(runs("reviewer", { ...repo, event_name: "push", event: {} }), false);
 });
 
-test("the steward job runs only for the Steward dispatch, and not for schedule or workflow_dispatch", () => {
+test("the steward job runs on schedule and workflow_dispatch and for its own dispatch only", () => {
   assert.equal(runs("steward", dispatch("pr-agents-steward")), true);
   for (const action of ["pr-agents-judge", "pr-agents-retry"]) assert.equal(runs("steward", dispatch(action)), false, action);
-  for (const name of ["schedule", "workflow_dispatch"]) assert.equal(runs("steward", { ...repo, event_name: name, event: {} }), false, name);
+  for (const name of ["schedule", "workflow_dispatch"]) assert.equal(runs("steward", { ...repo, event_name: name, event: {} }), true, name);
 });
 
 test("the approvals job runs for none of schedule, workflow_dispatch and repository_dispatch", () => {

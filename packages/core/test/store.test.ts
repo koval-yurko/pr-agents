@@ -3,8 +3,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import { test, type TestContext } from "node:test";
 import type { SignalRow } from "../src/steward.ts";
-import { sampleAttempt, sampleWatch } from "./samples.ts";
-import { type DecisionRow, type FailedCaseRow, type FeedbackRow, type FindingRow, openStore, type OutcomeRow, type RunStart } from "../src/store.ts";
+import { sampleContext, sampleAttempt, sampleWatch } from "./samples.ts";
+import { type DecisionRow, type FailedCaseRow, type FeedbackRow, type FindingRow, openStore, type OutcomeRow, type RunStart, runStart, supportCount } from "../src/store.ts";
 
 async function fakeSupabase(t: TestContext, handler: (req: IncomingMessage, body: string, res: ServerResponse) => void) {
   const server = createServer((req, res) => {
@@ -305,4 +305,38 @@ test("unjudgedPrs makes no close read when no PR has a review run", async (t) =>
   const url = await fakeSupabase(t, (req, _body, res) => (urls.push(req.url!), json(res, 200, [])));
   assert.deepEqual(await openStore(url, "key").unjudgedPrs("o/r", new Date()), []);
   assert.equal(urls.length, 1);
+});
+
+test("a reviewer run writes its level and a steward run writes null", () => {
+  const config = { ...sampleContext().config, reviewer: { ...sampleContext().config.reviewer, level: "deep" as const } };
+  assert.equal(runStart(sampleContext({ agent: "reviewer", config }), "reviewer.find").level, "deep");
+  assert.equal(runStart(sampleContext({ agent: "steward", config }), "steward").level, null);
+});
+
+test("candidateRules returns null when Supabase fails", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const down = await fakeSupabase(t, (_req, _body, res) => json(res, 500, { message: "x" }));
+  assert.equal(await openStore(down, "key").candidateRules("o/r"), null);
+});
+
+test("matchRules updates only active rows of the repo", async (t) => {
+  const seen: [string, string, string][] = [];
+  const url = await fakeSupabase(t, (req, body, res) => {
+    seen.push([req.method!, decodeURIComponent(req.url!), body]);
+    if (req.method === "GET") return json(res, 200, [{ id: "abcdef12-0000-4000-8000-000000000001" }, { id: "99999999-0000-4000-8000-000000000002" }]);
+    res.writeHead(204).end();
+  });
+  const store = openStore(url, "key");
+  assert.equal(await store.matchRules("o/r", [], new Date()), true);
+  assert.equal(seen.length, 0);
+  assert.equal(await store.matchRules("o/r", ["abcdef12"], new Date("2026-12-19T10:00:00Z")), true);
+  assert.match(seen[0]![1], /candidate_rules\?select=id&repo=eq\.o\/r&status=eq\.active/);
+  assert.equal(seen[1]![0], "PATCH");
+  assert.match(seen[1]![1], /candidate_rules\?id=in\.\(abcdef12-0000-4000-8000-000000000001\)/);
+  assert.deepEqual(JSON.parse(seen[1]![2]), { last_matched_at: "2026-12-19T10:00:00.000Z" });
+});
+
+test("supportCount counts different PRs", () => {
+  const s = (pr: number) => ({ failedCaseId: "f", pr, url: "u" });
+  assert.equal(supportCount({ support: [s(4), s(4), s(7)] }), 2);
 });

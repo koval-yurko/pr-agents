@@ -111,7 +111,7 @@ export function lineText(dir: string, headSha: string, path: string, line: numbe
   return line >= 1 && line <= rows.length && content !== "" ? rows[line - 1] : null;
 }
 
-export function readDiff(dir: string, pr: { headSha: string; baseSha: string; baseRef: string }, state: ReviewState | null): PrDiff {
+export function readDiff(dir: string, pr: { headSha: string; baseSha: string; baseRef: string }, state: ReviewState | null, contextLines = 3): PrDiff {
   const remote = `refs/remotes/origin/${pr.baseRef}`;
   const base = ok(dir, ["rev-parse", "--verify", "--quiet", `${remote}^{commit}`]) ? remote : pr.baseSha;
   let start = git(dir, ["merge-base", base, pr.headSha]).trim();
@@ -135,7 +135,7 @@ export function readDiff(dir: string, pr: { headSha: string; baseSha: string; ba
   // 1 diff of the whole range for all files, not 1 git call for each file.
   const since = new Map<string, string>();
   if (incremental) for (const f of byFile(dir, ["-U0", "--no-renames"], reviewed!.sha, pr.headSha)) since.set(f.path, f.patch);
-  const files = byFile(dir, ["-U3", "-M"], start, pr.headSha).map(({ path, patch }): DiffFile => {
+  const files = byFile(dir, [`-U${contextLines}`, "-M"], start, pr.headSha).map(({ path, patch }): DiffFile => {
     const { lines, added, deleted } = parseHunks(patch);
     let changed: Set<number> | null = null;
     if (incremental) {

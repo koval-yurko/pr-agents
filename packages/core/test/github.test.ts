@@ -299,6 +299,51 @@ test("dispatch uses the second token and sends the event type", async () => {
   await assert.rejects(fake({}).gh.dispatch("pr-agents-judge", { pr: 7 }), /second token/);
 });
 
+const prFlow = (existing: boolean) => ({
+  "GET /repos/o/r": { body: { default_branch: "main" } },
+  "GET /repos/o/r/branches/main": { body: { commit: { sha: "base" } } },
+  "POST /repos/o/r/git/refs": existing ? { status: 422, body: { message: "Reference already exists" } } : { status: 201, body: {} },
+  "PATCH /repos/o/r/git/refs/heads/b": { body: {} },
+  "GET /repos/o/r/contents/REVIEW.md?ref=b": { body: { type: "file", sha: "filesha" } },
+  "PUT /repos/o/r/contents/REVIEW.md": { status: 201, body: {} },
+  "POST /repos/o/r/pulls": { status: 201, body: { number: 9 } },
+});
+const pr = { branch: "b", path: "REVIEW.md", text: "hi", title: "T", body: "B" };
+
+test("openFilePr writes the file on the new branch and opens the PR", async () => {
+  const { gh, calls } = fake(prFlow(false), "second");
+  assert.equal(await gh.openFilePr(pr), 9);
+  assert.deepEqual(calls.map((c) => c.key.split(" ")[0] + " " + c.key.split(" ")[1]!.split("?")[0]),
+    ["GET /repos/o/r", "GET /repos/o/r/branches/main", "POST /repos/o/r/git/refs", "GET /repos/o/r/contents/REVIEW.md", "PUT /repos/o/r/contents/REVIEW.md", "POST /repos/o/r/pulls"]);
+  assert.deepEqual(calls[2]!.body, { ref: "refs/heads/b", sha: "base" });
+  assert.deepEqual(calls[4]!.body, { message: "T", content: Buffer.from("hi").toString("base64"), branch: "b", sha: "filesha" });
+  assert.deepEqual(calls[5]!.body, { head: "b", base: "main", title: "T", body: "B" });
+  assert.ok(calls.every((c) => c.auth === "token second"));
+  await assert.rejects(fake({}).gh.openFilePr(pr), /second token/);
+});
+
+test("openFilePr moves an existing branch", async () => {
+  const { gh, calls } = fake(prFlow(true), "second");
+  assert.equal(await gh.openFilePr(pr), 9);
+  assert.deepEqual(calls.find((c) => c.key.startsWith("PATCH"))!.body, { sha: "base", force: true });
+});
+
+test("openFilePr returns the open PR that already has the branch", async () => {
+  const { gh } = fake({
+    ...prFlow(false),
+    "POST /repos/o/r/pulls": { status: 422, body: { message: "Validation Failed", errors: [{ message: "A pull request already exists for o:b." }] } },
+    "GET /repos/o/r/pulls?head=o:b&base=main&state=open": { body: [pull({ number: 11 })] },
+  }, "second");
+  assert.equal(await gh.openFilePr(pr), 11);
+});
+
+test("prOutcome reads merged, closed and open", async () => {
+  const out = async (p: object) => fake({ "GET /repos/o/r/pulls/7": { body: pull(p) } }).gh.prOutcome(7);
+  assert.equal(await out({ state: "closed", merged: true }), "merged");
+  assert.equal(await out({ state: "closed" }), "closed");
+  assert.equal(await out({}), "open");
+});
+
 const own = { head: { repo: { full_name: "o/r" } }, user: { type: "User" } };
 test("closedPrs gives the PRs closed since the date and stops at an older update", async () => {
   const { gh, calls } = fake({
@@ -525,4 +570,30 @@ test("prFiles, compareFiles and reviews map the API, and compareFiles gives [] f
   assert.deepEqual(await gh.compareFiles("main", "c1"), [{ ...want, patch: "@@" }]);
   assert.deepEqual(await gh.compareFiles("main", "gone"), []);
   assert.deepEqual(await gh.reviews(7), [{ login: "Bob", isBot: false, state: "APPROVED", commitId: "c1" }]);
+});
+
+const protection = (rules: Reply, branch: Reply) => fake({
+  "GET /repos/o/r": { body: { default_branch: "main" } },
+  "GET /repos/o/r/rules/branches/main": rules,
+  "GET /repos/o/r/branches/main": branch,
+}).gh.defaultBranchProtected();
+
+test("a pull_request rule means protected", async () => {
+  assert.equal(await protection({ body: [{ type: "deletion" }, { type: "pull_request" }] }, { body: { protected: false } }), true);
+});
+
+test("protected: true without rules means protected", async () => {
+  assert.equal(await protection({ status: 404, body: { message: "Not Found" } }, { body: { protected: true } }), true);
+  assert.equal(await protection({ body: [{ type: "deletion" }] }, { body: { protected: true } }), true);
+});
+
+test("no rule and protected: false means not protected", async () => {
+  assert.equal(await protection({ body: [] }, { body: { protected: false } }), false);
+  assert.equal(await protection({ status: 404, body: { message: "Not Found" } }, { body: { protected: false } }), false);
+});
+
+test("a failed protection call means not protected", async () => {
+  assert.equal(await protection({ status: 403, body: { message: "Forbidden" } }, { status: 403, body: { message: "Forbidden" } }), false);
+  const gh = openGitHub("token", "o/r", 1, (async () => { throw new Error("network"); }) as typeof globalThis.fetch);
+  assert.equal(await gh.defaultBranchProtected(), false);
 });

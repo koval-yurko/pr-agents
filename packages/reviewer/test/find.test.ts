@@ -69,7 +69,7 @@ test("a rules file in a folder applies only to that folder, and files that are n
 });
 
 test("there are 4 lenses, a rules lens with CLAUDE.md, and at most 5 always-check lenses", () => {
-  const names = (rules: { path: string; text: string }[]) => lenses(rules).map((l) => l.name);
+  const names = (rules: { path: string; text: string }[]) => lenses(rules, "standard").map((l) => l.name);
   const base = ["logic", "security", "concurrency", "api"];
   assert.deepEqual(names([]), base);
   assert.deepEqual(names([{ path: "REVIEW.md", text: "Be kind" }]), base);
@@ -80,10 +80,18 @@ test("there are 4 lenses, a rules lens with CLAUDE.md, and at most 5 always-chec
   const all = lenses([
     { path: "REVIEW.md", text: `## Always check\n${list(1, 5)}` },
     { path: "pkg/REVIEW.md", text: `## Always check\n${list(6, 7)}` },
-  ]);
+  ], "standard");
   assert.deepEqual(all.slice(4).map((l) => l.name), [1, 2, 3, 4, 5].map((n) => `always-check-${n}`));
   assert.deepEqual(all.slice(4).map((l) => l.focus.match(/rule \d/g)), [["rule 1"], ["rule 2"], ["rule 3"], ["rule 4"], ["rule 5", "rule 6", "rule 7"]]);
   assert.match(all[8]!.focus, /- rule 7 \(only for files in the folder "pkg"\)/);
+});
+
+test("quick has only logic and security, deep has 8 always-check lenses at most", () => {
+  const rules = [{ path: "REVIEW.md", text: `## Always check\n${Array.from({ length: 10 }, (_, i) => `- rule ${i + 1}`).join("\n")}` }, { path: "CLAUDE.md", text: "x" }];
+  assert.deepEqual(lenses(rules, "quick").map((l) => l.name), ["logic", "security"]);
+  const deep = lenses(rules, "deep").filter((l) => l.name.startsWith("always-check"));
+  assert.equal(deep.length, 8);
+  assert.equal(deep[7]!.focus.match(/rule \d+/g)!.length, 3);
 });
 
 test("find keeps 10 candidates per finder and names failed finders", async () => {
@@ -134,8 +142,8 @@ test("find drops only the broken candidates, and a line can be a string", async 
 test("a list without a valid candidate is a wrong answer, so the session runs again", async () => {
   const bad = { ...sampleCandidate(), line: 0 };
   const second = onlyLogic((nth) => (nth === 1 ? [bad] : [sampleCandidate()]));
-  assert.deepEqual(await find(second.oc, sampleShared()), { candidates: [sampleCandidate()], failed: [] });
-  assert.deepEqual(await find(onlyLogic(() => [bad]).oc, sampleShared()), { candidates: [], failed: ["logic"] });
+  assert.deepEqual(await find(second.oc, sampleShared()), { candidates: [sampleCandidate()], failed: [], matched: [] });
+  assert.deepEqual(await find(onlyLogic(() => [bad]).oc, sampleShared()), { candidates: [], failed: ["logic"], matched: [] });
 });
 
 test("the limit of 10 candidates keeps the most severe ones", async () => {
@@ -154,4 +162,27 @@ test("the finder writes the title after the evidence and the explanation, about 
     assert.match(prompt, /"evidence": "\.\.\.", "explanation": "\.\.\.", "title": "\.\.\.", "fix"/);
     assert.match(prompt, /only 1 problem[^\n]*no side remarks/);
   }
+});
+
+const learnedRules = (ids: string[]) => [{
+  path: "REVIEW.md",
+  text: `## Always check\n${[1, 2, 3, 4, 5].map((n) => `- plain ${n}`).join("\n")}\n${ids.map((id) => `- learned ${id} <!-- pr-agents-rule:${id} -->`).join("\n")}`,
+}];
+
+test("a learned check gets its own lens first", () => {
+  const names = lenses(learnedRules(["abcdef12"]), "standard").map((l) => l.name);
+  assert.deepEqual(names.slice(4), ["learned-abcdef12", "always-check-1", "always-check-2", "always-check-3", "always-check-4"]);
+  assert.deepEqual(lenses(learnedRules(["abcdef12"]), "quick").map((l) => l.name), ["logic", "security"]);
+});
+
+test("learned checks in the grouped lens are matched when it has a candidate", async () => {
+  const ids = ["a1", "a2", "a3", "a4", "a5", "a6"].map((x) => x.padEnd(8, "0"));
+  const run = (hit: boolean) => fakeRunner((name) => ({ candidates: hit && name === "find:always-check-1" ? [sampleCandidate()] : [] }));
+  assert.deepEqual((await find(run(true).oc, sampleShared({ input: { rules: learnedRules(ids) } }))).matched, ids.slice(4));
+  assert.deepEqual((await find(run(false).oc, sampleShared({ input: { rules: learnedRules(ids) } }))).matched, []);
+});
+
+test("a learned lens with a candidate is a match", async () => {
+  const { oc } = fakeRunner((name) => ({ candidates: name === "find:learned-abcdef12" || name === "find:logic" ? [sampleCandidate()] : [] }));
+  assert.deepEqual((await find(oc, sampleShared({ input: { rules: learnedRules(["abcdef12", "12345678"]) } }))).matched, ["abcdef12"]);
 });

@@ -211,6 +211,40 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
     /** Sends no ref, so GitHub reads the default branch. A PR cannot change the answer. */
     defaultBranchFile: (path: string) => fileAt(path),
 
+    /** Puts the file on a branch at the head of the default branch and opens a PR. Uses the second token, like dispatch. Returns the PR number. */
+    async openFilePr(i: { branch: string; path: string; text: string; title: string; body: string }): Promise<number> {
+      if (!secondToken) throw new Error("openFilePr needs the second token, and none was given");
+      const w = new Octokit({ auth: secondToken, request: { fetch } }).rest;
+      const { data: info } = await w.repos.get({ owner, repo });
+      const { data: base } = await w.repos.getBranch({ owner, repo, branch: info.default_branch });
+      try {
+        await w.git.createRef({ owner, repo, ref: `refs/heads/${i.branch}`, sha: base.commit.sha });
+      } catch (e) {
+        if ((e as { status?: number }).status !== 422) throw e;
+        // A person's edits on the learned-rule branch are lost at this reset; it only happens after a lost status save.
+        await w.git.updateRef({ owner, repo, ref: `heads/${i.branch}`, sha: base.commit.sha, force: true });
+      }
+      const old = await orNull(w.repos.getContent({ owner, repo, path: i.path, ref: i.branch }));
+      const sha = old && !Array.isArray(old.data) ? old.data.sha : undefined;
+      await w.repos.createOrUpdateFileContents({
+        owner, repo, path: i.path, message: i.title, content: Buffer.from(i.text).toString("base64"), branch: i.branch, ...(sha ? { sha } : {}),
+      });
+      try {
+        return (await w.pulls.create({ owner, repo, head: i.branch, base: info.default_branch, title: i.title, body: i.body })).data.number;
+      } catch (e) {
+        if ((e as { status?: number }).status !== 422) throw e;
+        // A PR of an earlier night is still open on this branch: use it.
+        const { data } = await w.pulls.list({ owner, repo, head: `${owner}:${i.branch}`, base: info.default_branch, state: "open" });
+        if (!data[0]) throw e;
+        return data[0].number;
+      }
+    },
+
+    async prOutcome(pr: number): Promise<"open" | "merged" | "closed"> {
+      const { data } = await api.rest.pulls.get({ owner, repo, pull_number: pr });
+      return data.merged ? "merged" : data.state === "closed" ? "closed" : "open";
+    },
+
     /** The file at a commit or branch. Only for a version that decides nothing, such as the policy file of the PR head. */
     fileAt: (path: string, ref: string) => fileAt(path, ref),
 
@@ -447,6 +481,20 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
       const { data: info } = await api.rest.repos.get({ owner, repo });
       const { data } = await api.rest.git.getTree({ owner, repo, tree_sha: info.default_branch, recursive: "1" });
       return data.tree.filter((t) => t.type === "blob").map((t) => t.path!);
+    },
+
+    /** False when GitHub does not say: rules that skip findings then stay off, which is the safe side. */
+    async defaultBranchProtected(): Promise<boolean> {
+      try {
+        const { data: info } = await api.rest.repos.get({ owner, repo });
+        const rules = await orNull(api.rest.repos.getBranchRules({ owner, repo, branch: info.default_branch }));
+        if (rules?.data.some((r) => r.type === "pull_request")) return true;
+        const { data } = await api.rest.repos.getBranch({ owner, repo, branch: info.default_branch });
+        return data.protected;
+      } catch (e) {
+        console.log(`::warning::Could not read the protection of the default branch: ${e instanceof Error ? e.message : String(e)}`);
+        return false;
+      }
     },
 
     async createReview(pr: number, headSha: string, body: string, comments: ReviewComment[]): Promise<void> {

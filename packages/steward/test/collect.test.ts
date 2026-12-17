@@ -62,7 +62,7 @@ function setup(over: Over = {}) {
     comment: add("comment"), addLabel: add("addLabel"), upsertComment: add("status", over.commentId ?? 99), ...over.gh,
   } as unknown as GitHub;
   const state = over.state === undefined ? sampleState({ reviewed: { sha: HEAD, baseRef: "main", fingerprint: "f" } }) : over.state;
-  const reviewerGh = { ...gh, readState: async () => state, reviewThreads: async () => over.threads ?? [], permission: async () => over.permission ?? "write" } as unknown as GitHub;
+  const reviewerGh = { ...gh, defaultBranchProtected: async () => true, readState: async () => state, reviewThreads: async () => over.threads ?? [], permission: async () => over.permission ?? "write" } as unknown as GitHub;
   const opened: unknown[] = [];
   const history = over.history === null ? null : { attempts: [], signals: [], ...over.history };
   const tools: CollectTools = {

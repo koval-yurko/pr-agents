@@ -1,9 +1,10 @@
 import { z } from "zod";
+import type { Level } from "../../core/src/config.ts";
 import { type Category, categorySchema, newFindingSchema, type ReviewInput, type Severity, severitySchema } from "../../core/src/findings.ts";
 import type { Runner } from "../../core/src/opencode.ts";
 import { askJson, isLimit } from "./ask.ts";
 import { data, ruleScope, type Shared, sharedPrompt } from "./prompt.ts";
-import { alwaysChecks } from "./rules.ts";
+import { alwaysChecks, learnedId } from "./rules.ts";
 
 export interface Candidate {
   path: string; line: number; severity: Severity; category: Category;
@@ -12,7 +13,7 @@ export interface Candidate {
 /** 0 is the most severe. */
 export const severityRank = (c: { severity: Severity }): number => severitySchema.options.indexOf(c.severity);
 
-export interface Lens { name: string; category: Category; focus: string }
+export interface Lens { name: string; category: Category; focus: string; learned?: string[] }
 
 const MAX_CANDIDATES = 10;
 const MAX_ALWAYS_LENSES = 5;
@@ -64,19 +65,25 @@ const RULES_LENS: Lens = {
 - These are not candidates: general advice, text that only describes the project, rules about how a person or an AI tool must work (commits, branches, commands), and old code that breaks a rule.`,
 };
 
-export function lenses(rules: ReviewInput["rules"]): Lens[] {
+const MAX_LENSES: Record<Level, number> = { quick: 0, standard: MAX_ALWAYS_LENSES, deep: 8 };
+
+export function lenses(rules: ReviewInput["rules"], level: Level): Lens[] {
+  if (level === "quick") return LENSES.filter((l) => l.name === "logic" || l.name === "security");
   const name = (path: string) => path.split("/").pop();
-  const checks = rules.filter((r) => name(r.path) === "REVIEW.md")
-    .flatMap((r) => alwaysChecks(r.text).map((check) => `- ${check} (${ruleScope(r.path)})`));
-  const split = MAX_ALWAYS_LENSES - 1;
+  const all = rules.filter((r) => name(r.path) === "REVIEW.md")
+    .flatMap((r) => alwaysChecks(r.text).map((check) => ({ id: learnedId(check), text: `- ${check} (${ruleScope(r.path)})` })));
+  // Learned checks come first, so they get the own lenses.
+  const checks = [...all.filter((c) => c.id), ...all.filter((c) => !c.id)];
+  const split = MAX_LENSES[level] - 1;
   const groups = [...checks.slice(0, split).map((c) => [c]), ...(checks.length > split ? [checks.slice(split)] : [])];
+  let plain = 0;
   return [
     ...LENSES,
     ...(rules.some((r) => name(r.path) !== "REVIEW.md") ? [RULES_LENS] : []),
-    ...groups.map((group, i): Lens => ({
-      name: `always-check-${i + 1}`, category: "rules",
+    ...groups.map((group): Lens => ({
+      name: group.length === 1 && group[0]!.id ? `learned-${group[0]!.id}` : `always-check-${++plain}`, category: "rules", learned: group.flatMap((c) => (c.id ? [c.id] : [])),
       focus: `Checks that the team always wants. For this task, a clear violation of a check counts, also when nothing else breaks.
-${data("always_check", group.join("\n"))}
+${data("always_check", group.map((c) => c.text).join("\n"))}
 - For each check, find the changed code that it is about, and read enough of the repo to decide. When no changed code is about it, there is no candidate.
 - Report a candidate only when the changed code clearly does not pass. Quote the check in the evidence.`,
     })),
@@ -142,8 +149,8 @@ function answerSchema(category: Category) {
 }
 
 /** `failed` has the names of the lenses without an answer. Throws when no lens has one. */
-export async function find(oc: Runner, s: Shared): Promise<{ candidates: Candidate[]; failed: string[] }> {
-  const all = lenses(s.input.rules);
+export async function find(oc: Runner, s: Shared): Promise<{ candidates: Candidate[]; failed: string[]; matched: string[] }> {
+  const all = lenses(s.input.rules, s.context.config.reviewer.level);
   const results = await Promise.allSettled(all.map((lens) =>
     askJson(oc, { name: `find:${lens.name}`, model: s.context.config.models["reviewer.find"], prompt: finderPrompt(s, lens) }, answerSchema(lens.category))));
   const errors = results.flatMap((r) => (r.status === "rejected" ? [r.reason] : []));
@@ -152,5 +159,11 @@ export async function find(oc: Runner, s: Shared): Promise<{ candidates: Candida
     candidates: results.flatMap((r) => (r.status === "fulfilled"
       ? r.value.candidates.sort((a, b) => severityRank(a) - severityRank(b)).slice(0, MAX_CANDIDATES) : [])),
     failed: all.filter((_, i) => results[i]!.status === "rejected").map((lens) => lens.name),
+    matched: all.flatMap((lens, i) => {
+      const r = results[i]!;
+      if (r.status !== "fulfilled" || !r.value.candidates.length) return [];
+      // A grouped lens cannot tell which check hit, so keeping every learned rule in it is the safe side.
+      return lens.name.startsWith("learned-") ? [lens.name.slice(8)] : lens.learned ?? [];
+    }),
   };
 }

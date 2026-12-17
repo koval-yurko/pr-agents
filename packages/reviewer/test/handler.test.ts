@@ -416,6 +416,12 @@ test("files over the size limit and rules that were left out are in the notes", 
   assert.match(long.notes[1]!, /: d+ and 1 more\.$/);
 });
 
+test("missing included files are named in the notes", async () => {
+  const { dir, context } = pr();
+  const { notes } = await review(context({ includesMissing: ["A.md", "B.md"] }), runner().oc, dir);
+  assert.ok(notes.includes("Included files that were not found: A.md, B.md."));
+});
+
 test("the final judgement gives an outcome for each known finding", async () => {
   const { dir, context } = pr();
   const statuses: KnownFinding["status"][] = ["open", "fixed", "withdrawn", "resolved_by_person"];
@@ -505,7 +511,7 @@ test("collect of the handlers reads the PR with the name of the App", async () =
   const slugs: string[] = [];
   const gh = {
     appSlug: "our-app", readState: async () => null, reviewThreads: async (_: number, slug: string) => { slugs.push(slug); return []; },
-    pr: async () => ({ merged: true }), changedPaths: async () => [], defaultBranchPaths: async () => [],
+    pr: async () => ({ merged: true }), defaultBranchProtected: async () => true, changedPaths: async () => [], defaultBranchPaths: async () => [],
   };
   const out = await reviewerHandlers["reviewer:pr_closed"]!.collect!(context(), gh as never, {} as never);
   assert.deepEqual(out, { input: sampleInput({ merged: true }) });

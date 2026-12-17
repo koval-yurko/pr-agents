@@ -5,10 +5,11 @@ import { createClient } from "@supabase/supabase-js";
 import { createTraceId } from "@langfuse/tracing";
 import { queueCases, queueId } from "../packages/core/src/failed-cases.ts";
 import type { SignalRow } from "../packages/core/src/steward.ts";
-import type { FailedCaseRow } from "../packages/core/src/store.ts";
+import type { CandidateRule, FailedCaseRow } from "../packages/core/src/store.ts";
 import { type EvalCaseRow, realCases } from "./cases.ts";
 import { missedFixes } from "./fixes.ts";
 import { archiveItem, DATASET, queueScores, upsertItems } from "./langfuse.ts";
+import { learnRules, withLiveAsk } from "./learn.ts";
 import { caseReadable } from "./replay.ts";
 
 type Status = "candidate" | "confirmed" | "rejected";
@@ -31,6 +32,12 @@ export interface SyncStore {
   badStewardFixes(sinceDays: number): Promise<SignalRow[]>;
   /** The PRs with a Reviewer run in the last days, each once. */
   reviewerPrs(sinceDays: number): Promise<{ repo: string; pr: number }[]>;
+  /** The oldest cases that can teach a rule and are in no support of any candidate rule. */
+  learnInputs(limit: number): Promise<FailedCase[]>;
+  candidateRules(repo: string): Promise<CandidateRule[]>;
+  /** Status `collecting`. */
+  addCandidateRule(row: Pick<CandidateRule, "repo" | "kind" | "text" | "support">): Promise<void>;
+  setSupport(id: string, support: CandidateRule["support"]): Promise<void>;
 }
 
 export interface SyncDeps {
@@ -157,6 +164,24 @@ export function supabaseStore(url: string, key: string): SyncStore {
         .abortSignal(limit())) as { repo: string; pr: number }[];
       return [...new Map(rows.map((r) => [`${r.repo}#${r.pr}`, { repo: r.repo, pr: r.pr }])).values()];
     },
+    async learnInputs(n) {
+      // shortcut: the read gets at most 1000 rows (PostgREST), and a case whose answer never validates is asked again each night and keeps 1 of the 20 places; use a SQL anti-join and an attempt count when that bites.
+      const rows = check("read failed_cases", await db.from("failed_cases").select("*").in("source", ["wrong_finding", "missed_comment", "missed_fix"])
+        .neq("status", "rejected").order("created_at").abortSignal(limit())) as FailedCase[];
+      const used = new Set((check("read candidate_rules", await db.from("candidate_rules").select("support").abortSignal(limit())) as Pick<CandidateRule, "support">[])
+        .flatMap((r) => r.support.map((s) => s.failedCaseId)));
+      const ok = (r: FailedCase) => r.source === "wrong_finding" ? ((r.evidence as { replies?: unknown[] }).replies?.length ?? 0) > 0 : r.status === "confirmed";
+      return rows.filter((r) => !used.has(r.id) && ok(r)).slice(0, n);
+    },
+    async candidateRules(repo) {
+      return check("read candidate_rules", await db.from("candidate_rules").select("*").eq("repo", repo).order("created_at").abortSignal(limit())) as CandidateRule[];
+    },
+    async addCandidateRule(row) {
+      check("write candidate_rules", await db.from("candidate_rules").insert({ ...row, status: "collecting" }).abortSignal(limit()));
+    },
+    async setSupport(id, support) {
+      check("update candidate_rules", await db.from("candidate_rules").update({ support, updated_at: new Date().toISOString() }).eq("id", id).abortSignal(limit()));
+    },
   };
 }
 
@@ -168,6 +193,16 @@ async function main(): Promise<number> {
     missedFixes: (store) => missedFixes(store, { token: process.env.GITHUB_TOKEN ?? "" }), canReadCase: (repo, pr, shas) => caseReadable(repo, pr, shas),
   });
   console.log(`queued ${out.queued}, confirmed ${out.confirmed}, rejected ${out.rejected}`);
+  const key = process.env.MODEL_API_KEY;
+  if (!key) console.log("The candidate step needs MODEL_API_KEY");
+  else {
+    // A failed candidate step must not hide the result of the sync.
+    try {
+      const store = supabaseStore(SUPABASE_URL, SUPABASE_SERVICE_KEY);
+      const learned = await withLiveAsk(key, (ask) => learnRules({ store, ask }));
+      console.log(`learned: added ${learned.added}, supported ${learned.supported}`);
+    } catch (e) { console.error(`::warning::The candidate step failed: ${(e as Error).message}`); }
+  }
   return out.failed ? 1 : 0;
 }
 
