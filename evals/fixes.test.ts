@@ -17,11 +17,11 @@ const run = (dir: string, ...args: string[]) =>
     { cwd: dir, env: ENV, encoding: "utf8" });
 
 /** A base, a reviewed commit that adds 3 lines, and a fix commit that changes 1 of them. */
-function repo() {
+function repo(name = "a.js") {
   const dir = mkdtempSync(join(tmpdir(), "fixes-test-"));
   dirs.push(dir);
   const commit = (text: string) => {
-    writeFileSync(join(dir, "a.js"), text);
+    writeFileSync(join(dir, name), text);
     run(dir, "add", "-A");
     run(dir, "commit", "-q", "-m", "c");
     return run(dir, "rev-parse", "HEAD").trim();
@@ -74,6 +74,21 @@ test("fixCandidates blames a changed line on the reviewed PR", async () => {
   // The merge commit of a squash merge counts too.
   const squash = await fixCandidates(git, fixPr(fix), [reviewedPr({ mergeSha: reviewed })]);
   assert.equal(squash.length, 1);
+});
+
+test("fixCandidates reads a path with a space", async () => {
+  const { reviewed, fix, git } = repo("a b.js");
+  assert.deepEqual(removedLines(git, reviewed, fix), [{ path: "a b.js", line: 3 }]);
+  const rows = await fixCandidates(git, fixPr(fix), [reviewedPr({ commits: [reviewed] })]);
+  assert.deepEqual((rows[0]!.expected as { bugs: { path: string; line: number }[] }).bugs.map((b) => [b.path, b.line]), [["a b.js", 3]]);
+});
+
+test("fixCandidates skips a line whose blame fails and keeps the others", async () => {
+  const { reviewed, fix, git } = repo();
+  // The diff names a file that the blame cannot find.
+  const broken = (args: string[]) => args.includes("diff") ? `diff --git a/gone.js b/gone.js\n--- a/gone.js\n+++ b/gone.js\n@@ -1 +1 @@\n-a\n+b\n${git(args)}` : git(args);
+  const rows = await fixCandidates(broken, fixPr(fix), [reviewedPr({ commits: [reviewed] })]);
+  assert.deepEqual((rows[0]!.expected as { bugs: { path: string; line: number }[] }).bugs.map((b) => [b.path, b.line]), [["a.js", 3]]);
 });
 
 test("fixCandidates ignores a reviewed PR older than 30 days", async () => {

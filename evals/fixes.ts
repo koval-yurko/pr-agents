@@ -34,7 +34,8 @@ export function removedLines(git: Git, before: string, after: string): { path: s
   for (const l of diff.split("\n")) {
     if (l.startsWith("diff --git ")) header = true;
     // Inside a hunk, "--- " can be a removed line that starts with "-- ".
-    else if (header && l.startsWith("--- ")) path = l.startsWith("--- a/") ? l.slice(6) : null;
+    // git ends the line with a tab when the path has a space.
+    else if (header && l.startsWith("--- ")) path = l.startsWith("--- a/") ? l.slice(6).replace(/\t$/, "") : null;
     const m = /^@@ -(\d+)(?:,(\d+))? /.exec(l);
     if (!m) continue;
     header = false;
@@ -49,11 +50,14 @@ export async function fixCandidates(git: Git, fix: FixPr, reviewed: ReviewedPr[]
   const fixedAt = Date.parse(fix.mergedAt);
   const recent = reviewed.filter((r) => { const age = fixedAt - Date.parse(r.mergedAt); return age >= 0 && age <= WINDOW_DAYS * DAY; });
   if (!recent.length) return [];
+  // shortcut: for a rebase-merged fix PR, the first parent is its own earlier commit, so only its last commit is blamed; read the PR commits when such fixes are missed.
   const before = `${fix.mergeSha}^1`;
   const lines = new Map<ReviewedPr, { path: string; line: number }[]>();
   // shortcut: blames at most 300 changed lines of a fix PR, so a big revert stays in the job time; raise it when big fixes are missed.
   for (const { path, line } of removedLines(git, before, fix.mergeSha).slice(0, 300)) {
-    const out = git(["blame", "--porcelain", "-L", `${line},${line}`, before, "--", path]);
+    let out: string;
+    // 1 line that cannot be blamed must not drop the others.
+    try { out = git(["-c", "core.quotePath=false", "blame", "--porcelain", "-L", `${line},${line}`, before, "--", path]); } catch { continue; }
     const [sha, origLine] = out.split(" ");
     // shortcut: the line of a squash commit is used as the line of the PR head; when the base moved during the PR, the line can be off. The compare tolerance of 3 lines covers small moves.
     const pr = recent.find((r) => r.mergeSha === sha || r.commits.includes(sha!));
@@ -103,7 +107,8 @@ export async function missedFixes(
   const now = Date.now();
   const listSince = now - (WINDOW_DAYS + FIX_DAYS) * DAY;
   const reviewed = new Map<string, Set<number>>();
-  for (const { repo, pr } of await store.reviewerPrs(WINDOW_DAYS)) reviewed.set(repo, (reviewed.get(repo) ?? new Set()).add(pr));
+  // runs.started_at can be some days before the merge; the merge check of fixCandidates decides.
+  for (const { repo, pr } of await store.reviewerPrs(WINDOW_DAYS + FIX_DAYS + 7)) reviewed.set(repo, (reviewed.get(repo) ?? new Set()).add(pr));
   const tmp = mkdtempSync(join(tmpdir(), "fixes-"));
   try {
     for (const [repo, numbers] of reviewed) {
@@ -117,10 +122,14 @@ export async function missedFixes(
           .map((p) => ({ repo, number: p.number, title: p.title, url: p.html_url, mergeSha: p.merge_commit_sha, mergedAt: p.merged_at }));
         const candidates = prs.filter((p) => numbers.has(p.number) && Date.parse(p.merged_at) >= listSince);
         if (!fixes.length || !candidates.length) continue;
-        const prsReviewed: ReviewedPr[] = await Promise.all(candidates.map(async (p) => ({
-          number: p.number, title: p.title, mergedAt: p.merged_at, mergeSha: p.merge_commit_sha, baseSha: p.base.sha, headSha: p.head.sha,
-          commits: (await list(fetchFn, opts.token, `/repos/${repo}/pulls/${p.number}/commits?per_page=100`)).map((c) => c.sha),
-        })));
+        // 1 read after the other, for the secondary rate limit of GitHub.
+        const prsReviewed: ReviewedPr[] = [];
+        for (const p of candidates) {
+          prsReviewed.push({
+            number: p.number, title: p.title, mergedAt: p.merged_at, mergeSha: p.merge_commit_sha, baseSha: p.base.sha, headSha: p.head.sha,
+            commits: (await list(fetchFn, opts.token, `/repos/${repo}/pulls/${p.number}/commits?per_page=100`)).map((c) => c.sha),
+          });
+        }
         const dir = join(tmp, repo.replaceAll("/", "__"));
         await cloneBare(cloneUrl(repo), dir);
         const git: Git = (args) => execFileSync("git", ["-C", dir, ...args], {
