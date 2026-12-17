@@ -64,6 +64,7 @@ jobs:
           permission-issues: write
           permission-checks: ${{ inputs.agent == 'steward' && 'read' || 'write' }}
       # Only for the conflict check of the Steward and the nightly judge of the Reviewer: repository_dispatch needs contents: write.
+      # The nightly run of the Steward has its own token below.
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: dispatch
         if: (inputs.agent == 'steward' && github.event_name == 'push') || (inputs.agent == 'reviewer' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'))
@@ -71,6 +72,15 @@ jobs:
           client-id: ${{ inputs.app_id }} # the App ID works here too
           private-key: ${{ secrets.app_key }}
           permission-contents: write
+      # The nightly run of the Steward opens learned-rule PRs: it needs contents and pull-requests write.
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: nightly
+        if: inputs.agent == 'steward' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        with:
+          client-id: ${{ inputs.app_id }} # the App ID works here too
+          private-key: ${{ secrets.app_key }}
+          permission-contents: write
+          permission-pull-requests: write
       - id: prepare
         run: node pr-agents/packages/core/src/jobs/prepare.ts
         env:
@@ -81,7 +91,7 @@ jobs:
           CONFIG: ${{ inputs.config }}
           CONTEXT_DIR: ${{ github.workspace }}/context
           GITHUB_APP_TOKEN: ${{ steps.app.outputs.token }}
-          SECOND_TOKEN: ${{ steps.dispatch.outputs.token }}
+          SECOND_TOKEN: ${{ steps.dispatch.outputs.token || steps.nightly.outputs.token }}
           SUPABASE_URL: ${{ secrets.supabase_url }}
           SUPABASE_SERVICE_KEY: ${{ secrets.supabase_service_key }}
       - id: context

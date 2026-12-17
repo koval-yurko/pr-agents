@@ -92,7 +92,7 @@ A failed case is a mistake of an agent that a person confirms. A confirmed Revie
 
 **The queue.** Each candidate goes to the Langfuse review queue `pr-agents-failed-cases`. To decide, a person sets the score `failed_case` on the queue item to `confirmed` or `rejected`. The latest score decides. A later `rejected` removes the eval case.
 
-**The nightly sync.** The workflow `.github/workflows/failed-cases.yml` runs at 03:17 UTC. It applies the scores first, then makes the candidates of the Steward and of the fix PRs (the fix-PR step stops after 8 minutes), and queues the rows that are not in the queue yet. Start it by hand with `gh workflow run failed-cases.yml`. It exits with 1 on an error, and the next night does the work again. Its secrets: `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `LANGFUSE_BASE_URL`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and the built-in `GITHUB_TOKEN`.
+**The nightly sync.** The workflow `.github/workflows/failed-cases.yml` runs at 03:17 UTC. It applies the scores first, then makes the candidates of the Steward and of the fix PRs (the fix-PR step stops after 8 minutes), and queues the rows that are not in the queue yet. Start it by hand with `gh workflow run failed-cases.yml`. It exits with 1 on an error, and the next night does the work again. Its secrets: `MODEL_API_KEY` (for the candidate rules, see [Rules and levels](#rules-and-levels)), `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `LANGFUSE_BASE_URL`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and the built-in `GITHUB_TOKEN`.
 
 **A confirmed Reviewer case.** It goes to the table `eval_cases` and to the dataset `pr-agents-reviewer`. The step `Cases` of `eval.yml` reads it, so the next replay runs it. It counts for the gate after the first `master` run that has it.
 
@@ -100,6 +100,24 @@ A failed case is a mistake of an agent that a person confirms. A confirmed Revie
 - Fix PRs and the replay of a real case work only for public repos, because the clones use no token.
 - A confirmed case is added only when its base and head commits can be read without a token, from the branches or the pull ref, as the replay reads them. A private repo or a commit that a force push removed fails this check. The sync logs an error and keeps the case a candidate, so a person can reject it.
 - A real case that cannot be fetched is an error case. It fails the gate until a person rejects or removes it.
+
+### Rules and levels
+
+**Levels.** The key `reviewer.level` sets how much work a review does. The default is `standard`.
+
+| Level | Lenses | `reviewer.find` | `reviewer.verify` | `reviewer.rank` | Diff context |
+| --- | --- | --- | --- | --- | --- |
+| `quick` | `logic` and `security` only | `claude-haiku-5-5` | `claude-sonnet-5-5` | `claude-haiku-5-5` | `-U3` |
+| `standard` | as before, at most 5 "Always check" lenses | the models of the config | the models of the config | the models of the config | `-U3` |
+| `deep` | as before, at most 8 "Always check" lenses | `claude-opus-5-5` | `claude-fable-5-2` | `claude-sonnet-5-5` | `-U6` |
+
+A model that you set for a stage in `models` wins over the level. Each Reviewer run writes its level to `runs.level`. Local mode takes `--level quick|standard|deep`. The score gate always runs `standard`.
+
+**Include line.** A line of the root `REVIEW.md` that holds only `@<path>` inlines that file. `<path>` is a root-level file or `.claude/skills/<name>/SKILL.md`. Only the root `REVIEW.md` includes, and only 1 level deep. Any other path stays plain text. The rule files and the included files together hold at most 8 included files and 150 KB. The rule files alone keep their limit of 100 KB. All files come from the default branch, and they count in the hash of the rules. A file that is missing or too large is named in the check: "Included files that were not found: <paths>".
+
+**Protected rules.** Rules that skip findings or limit nits apply only when the default branch is protected. The Reviewer asks GitHub 2 questions: the branch protection of the branch, and the rulesets of the repo. An error means not protected. Then the check says: "REVIEW.md rules that skip findings or limit nits were not applied, because the default branch is not protected." The "Always check" rules still apply.
+
+**Learned rules.** The nightly sync of the failed cases writes candidate rules. A disputed finding (a wrong finding with a trusted reply) gives a `skip` rule. A confirmed missed bug gives an `always_check` rule. A candidate with support from 3 different PRs becomes a PR to the root `REVIEW.md`, opened by the Steward App at its nightly run. Each rule line ends with the marker `<!-- pr-agents-rule:<id> -->`. A `skip` rule goes under `## Learned rules`. An `always_check` rule goes under the first heading with "Always check", or under a new `## Always check` heading. There is at most 1 open learned-rule PR for each repo. A rule is active when a person merges the PR. After 90 days without a match, the Steward opens a removal PR. Root `REVIEW.md` is a protected file in [Approvals](#approvals), so a person always decides.
 
 ### Local mode
 
@@ -127,6 +145,7 @@ It keeps an open PR green. It fixes failing checks, merge conflicts and the open
 - **Undo:** `git revert <sha>`, or `git revert -m 1 <sha>` for a merge commit, then push. It does not make a fix again that you reverted, until `fix` or the label.
 - **Checks before a push:** `publish` reads the commits of the untrusted `agent` job with Git and never runs them. It refuses all of them when one commit has another author, changes a workflow file, skips CI, does not belong to a problem of the plan, or when there are more than 20 commits or more than 10 MB. It pushes without force, so a push of a person at the same moment wins.
 - **Without Supabase it does not push,** because it does not know its counts or a stop.
+- **Nightly run:** it opens, follows and removes the learned-rule PRs for the root `REVIEW.md` (see [Rules and levels](#rules-and-levels)). It starts no agent job and needs no model. The mode `off` stops it.
 
 **Known limits.** A fix that needs a change of a workflow file is never committed: the comment describes the change. The Steward cannot push to a fork. A PR that already has a conflict when it opens starts no workflow: the next push to its base or head branch finds it, or `@pr-agents fix`. GitHub sends no label event for a PR with a conflict, so each run and each push checks that the watching label is still there. On PRs of bots, only the commands, CI results, reviews and conflicts work, and the labels stay after the close. `@pr-agents fix <instruction>` gets the reply that instructions are not available yet. The Steward cannot see the end of a CI workflow that the thin workflow does not list under `workflow_run`, and its status comment names such workflows. An undo by hand, without `git revert`, does not block the problem.
 
@@ -299,7 +318,7 @@ models:
   steward: { model: claude-sonnet-5-5 }
 capsUsd: { reviewer: 3, steward: 6, approvals: 1 } # for each run; you can only lower them
 monthlyCapUsd: 40 # for each repo and UTC month; you can only lower it
-reviewer: { mode: every_push, tips: true } # mode once: no review after a push. manual: only `@pr-agents review`. tips: false posts no tip comment
+reviewer: { mode: every_push, tips: true, level: standard } # level: quick, standard or deep. mode once: no review after a push. manual: only `@pr-agents review`. tips: false posts no tip comment
 steward: { mode: auto } # manual: only after `@pr-agents fix` or the label. off: never
 ```
 

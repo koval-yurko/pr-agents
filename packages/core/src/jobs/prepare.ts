@@ -9,6 +9,7 @@ import { loadConfig } from "../config.ts";
 import { contextPr, type GitHub, openGitHub } from "../github.ts";
 import { agentTitle, handlers as allHandlers, handlerKey, type Handler } from "../handlers.ts";
 import { reviewStateSchema } from "../findings.ts";
+import { learnedRules } from "../learned-rules.ts";
 import { judgeClosed } from "../nightly.ts";
 import { canWrite, classify, decide } from "../route.ts";
 import { applySteward, checkConflicts, type StewardPrepareGitHub } from "../steward-prepare.ts";
@@ -27,9 +28,9 @@ export interface PrepareInput {
   configVariable: string | null;
   contextDir: string;
   gh: Pick<GitHub, "pr" | "prForSha" | "permission" | "defaultBranchFile" | "readState" | "react" | "comment" | "checkRun"> & Partial<StewardPrepareGitHub>
-    & Partial<Pick<GitHub, "dispatch" | "closedPrs" | "newestCheck">>;
+    & Partial<Pick<GitHub, "dispatch" | "closedPrs" | "newestCheck" | "openFilePr" | "prOutcome">>;
   /** `watch` and `saveWatch` are needed for the Steward only, `unjudgedPrs` for the nightly judge only. */
-  store: Pick<Store, "monthCost" | "startRun"> & Partial<Pick<Store, "watch" | "saveWatch" | "unjudgedPrs">>;
+  store: Pick<Store, "monthCost" | "startRun"> & Partial<Pick<Store, "watch" | "saveWatch" | "unjudgedPrs" | "candidateRules" | "updateCandidateRule">>;
   handlers?: Record<string, Handler>;
 }
 
@@ -64,6 +65,9 @@ export async function prepare(input: PrepareInput): Promise<Record<string, strin
         repo: input.repo, gh: gh as Pick<GitHub, "closedPrs" | "dispatch">, store: store as Pick<Store, "unjudgedPrs" | "monthCost">,
         monthlyCapUsd: (await readConfig()).monthlyCapUsd, now: new Date(),
       });
+    }
+    if (agent === "steward" && (await readConfig()).steward.mode !== "off") {
+      await learnedRules({ repo: input.repo, gh: gh as Pick<GitHub, "defaultBranchFile" | "openFilePr" | "prOutcome">, store: store as Pick<Store, "candidateRules" | "updateCandidateRule">, now: new Date() });
     }
     return skip("the nightly run starts no agent job");
   }

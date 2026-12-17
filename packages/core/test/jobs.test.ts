@@ -189,11 +189,29 @@ test("the nightly event runs the judge and starts no agent job", async () => {
   assert.deepEqual(await prepare(input), { run: "false" });
   assert.deepEqual(dispatched, ["pr-agents-judge"]);
   assert.deepEqual(r.log, []);
-  for (const agent of ["steward", "approvals"] as const) {
-    const fail = () => assert.fail("API call");
-    const other = setup({ agent, eventName: "schedule", payload: {} }, { closedPrs: fail, dispatch: fail, pr: fail }, { unjudgedPrs: fail });
-    assert.deepEqual(await prepare(other.input), { run: "false" });
-  }
+  const fail = () => assert.fail("API call");
+  const other = setup({ agent: "approvals", eventName: "schedule", payload: {} }, { closedPrs: fail, dispatch: fail, pr: fail }, { unjudgedPrs: fail });
+  assert.deepEqual(await prepare(other.input), { run: "false" });
+});
+
+const stewardNight = (configVariable: string | null) => {
+  const reads: string[] = [];
+  const s = setup({ agent: "steward", eventName: "schedule", payload: {}, configVariable },
+    { closedPrs: () => assert.fail("judge"), dispatch: () => assert.fail("dispatch"), pr: () => assert.fail("pr") },
+    { candidateRules: async (repo: string) => (reads.push(repo), []) });
+  return { ...s, reads };
+};
+
+test("a nightly steward run calls learnedRules and starts no agent job", async () => {
+  const { input, reads } = stewardNight(null);
+  assert.deepEqual(await prepare(input), { run: "false" });
+  assert.deepEqual(reads, ["o/r"]);
+});
+
+test("steward mode off skips learned rules", async () => {
+  const { input, reads } = stewardNight("steward:\n  mode: off");
+  assert.deepEqual(await prepare(input), { run: "false" });
+  assert.deepEqual(reads, []);
 });
 
 const reviewerPush = (state: unknown, config: string | null = null) => {

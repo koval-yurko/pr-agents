@@ -133,7 +133,7 @@ The router is the `on:` block of the thin workflow plus `route` logic in `packag
 | `pull_request` labeled, unlabeled (`pr-agents-steward-watching`) | | label added by a person with write access: start; label removed: stop | | |
 | `check_run` completed, check `PR Agents Review` from the Reviewer App | | plan: Important findings to fix (Steward: Reviewer findings) | evaluate with new `reviewer/code_review` (Approvals reads the Reviewer result) | |
 | `check_run` completed, `status` (non-Actions CI) | | plan: fix failing check | | |
-| `schedule` (nightly) | | | | missed bugs from reverts, rule mining for learned rules |
+| `schedule` (nightly) | | learned rules: open, follow and remove learned-rule PRs (no agent job) | | missed bugs from reverts; the candidates for learned rules come from the nightly sync of the failed cases |
 
 **Approvals waits for Reviewer through `check_run`.** The Reviewer App creates its check run, so GitHub delivers the `check_run` event (tested in epic Platform). GitHub blocks this event only when Actions created the check suite. All agents share 1 thin workflow, and a `workflow_run` trigger on that workflow would start itself. When the check `PR Agents Review` completes, Approvals runs again and reads its output. The router accepts the check only from the Reviewer App.
 
@@ -195,7 +195,7 @@ sequenceDiagram
 - **Merge conflicts:** `agent` merges the base branch locally; the merge commit travels in the bundle.
 - **Re-runs of flaky checks:** the agent answers `flaky`; `publish` calls the Actions API with the Steward token.
 - **Loop guards** live in `collect` and `publish`, with counts read from Supabase (the tables `steward_watches`, `steward_attempts` and `steward_signals`), not from the model and not from a comment. Without an answer of Supabase there is no push.
-- **Tokens.** Only `publish` makes a token with `contents: write` and `actions: write`. `prepare` makes a second token with `contents: write` only for a `push` event of the Steward and for the nightly run of the Reviewer, because `repository_dispatch` needs it.
+- **Tokens.** Only `publish` makes a token with `contents: write` and `actions: write`. `prepare` makes a second token with `contents: write` only for a `push` event of the Steward and for the nightly run of the Reviewer, because `repository_dispatch` needs it. For the nightly run of the Steward it makes one with `contents: write` and `pull-requests: write`, to open learned-rule PRs.
 - **Concurrency:** queue, not cancel, so a push is never half-published.
 
 ### 6.3 Approvals (deterministic, LLM only for classifiers)
