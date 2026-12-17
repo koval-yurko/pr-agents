@@ -99,10 +99,10 @@ test("an event without a handler makes no API call", async () => {
 
 test("a known command without a handler gets a reply, but only for writers", async () => {
   const payload = commentEvent("@pr-agents review once");
-  const writer = setup({ payload });
+  const writer = setup({ payload, handlers: {} });
   assert.equal((await prepare(writer.input)).run, "false");
   assert.match(String(writer.r.log[0]![2]), /`@pr-agents review once` is not available yet/);
-  const stranger = setup({ payload }, { permission: async () => "read" });
+  const stranger = setup({ payload, handlers: {} }, { permission: async () => "read" });
   await prepare(stranger.input);
   assert.deepEqual(stranger.r.log, []);
 });
@@ -513,7 +513,7 @@ const reviewed = (review: AgentResult["review"], over: Partial<AgentResult> = {}
 test("a review writes its comments and its check, then the run is recorded", async () => {
   const { r, done } = publishJob(reviewed(sampleReview({ findings: [sampleFinding()] }), { status: "cap_reached" }), {}, reviewContext());
   await done;
-  assert.deepEqual(r.names(), ["createReview", "checkRun", "saveFindings", "sendTrace", "finishRun"]);
+  assert.deepEqual(r.names(), ["createReview", "readState", "checkRun", "saveFindings", "sendTrace", "finishRun"]);
   assert.equal((r.log.at(-1)![2] as any).status, "cap_reached");
 });
 
@@ -671,7 +671,7 @@ test("a review saves its findings after the GitHub writes", async () => {
   const table = sampleFinding({ id: B, fix: null, inline: false });
   const { r, done, runId } = publishJob(reviewed(sampleReview({ findings: [inline, table] })), {}, reviewContext({ reviewMdHash: "h1" }));
   await done;
-  assert.deepEqual(r.names(), ["createReview", "checkRun", "saveFindings", "sendTrace", "finishRun"]);
+  assert.deepEqual(r.names(), ["createReview", "readState", "checkRun", "saveFindings", "sendTrace", "finishRun"]);
   const row: FindingRow = {
     repo: "o/r", pr: 7, finding_id: inline.id, run_id: runId, severity: "important", category: "logic", path: "src/cart.js", line: 13,
     title: inline.title, body: `${inline.explanation}\n\nSuggested fix: ${inline.fix}`, reasoning: inline.reasoning, inline: true,

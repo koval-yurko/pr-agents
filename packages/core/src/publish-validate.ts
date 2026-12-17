@@ -66,6 +66,9 @@ const REVIEW_KINDS: Record<string, ReviewResult["kind"][]> = {
   "reviewer:pr_opened": ["review", "kept"],
   "reviewer:pr_pushed": ["review", "kept"],
   "command:review": ["review"],
+  "command:review always": ["review"],
+  "command:review once": ["review"],
+  "reviewer:retry": ["review"],
   "reviewer:pr_closed": ["final"],
   "command:feedback": ["feedback"],
 };

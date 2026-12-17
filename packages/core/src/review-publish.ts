@@ -1,6 +1,6 @@
 import type { RunContext } from "./artifacts.ts";
 import {
-  byWriter, type CheckFinding, decodeFindingMarker, encodeFindingMarker, type KnownFinding, type NewFinding, reviewInputSchema, type ReviewResult, type ReviewState,
+  byWriter, type CheckFinding, decodeFindingMarker, encodeFindingMarker, type KnownFinding, type NewFinding, reviewInputSchema, type ReviewResult, reviewStateSchema, type ReviewState, type Subscription,
 } from "./findings.ts";
 import { type Annotation, type GitHub, InvalidReviewComment, type Thread } from "./github.ts";
 import { checkReview } from "./publish-validate.ts";
@@ -14,7 +14,7 @@ const MAX_DETAIL = 500;
 type Review = Extract<ReviewResult, { kind: "review" }>;
 type Posted = NewFinding & { inline: boolean };
 export type ReviewGitHub = Pick<GitHub,
-  "appSlug" | "reviewThreads" | "createReview" | "createReviewComment" | "replyToComment" | "editReviewComment" | "resolveThread" | "checkRun">;
+  "appSlug" | "reviewThreads" | "createReview" | "createReviewComment" | "replyToComment" | "editReviewComment" | "resolveThread" | "checkRun" | "readState">;
 export interface Published {
   /** After a GitHub error: only the findings that were posted. */
   findings: Posted[];
@@ -53,8 +53,13 @@ async function write(context: RunContext, review: Extract<ReviewResult, { kind: 
     if (marker) threads.set(marker.id, t);
   }
   const open = known.filter((f) => f.status === "open" && (!f.inline || threads.get(f.id)?.isResolved === false));
-  const check = async (c: Parameters<typeof renderCheck>[0], annotations: Annotation[] = []) =>
-    gh.checkRun(headSha, { name: AGENTS.reviewer.checkName!, conclusion: "neutral", ...renderCheck(c), annotations });
+  // The subscription is read just before the write, so a command from during the run is not lost.
+  const check = async (c: Parameters<typeof renderCheck>[0], annotations: Annotation[] = []) => {
+    const subscription = await currentSubscription(context, state, gh);
+    await gh.checkRun(headSha, {
+      name: AGENTS.reviewer.checkName!, conclusion: "neutral", ...renderCheck({ ...c, state: c.state && withSubscription(c.state, subscription) }), annotations,
+    });
+  };
 
   if (review.kind === "kept") {
     const title = state!.partial ? "Review not repeated: a part of this PR was not reviewed"
@@ -187,6 +192,28 @@ async function resolveThreads(review: Review, gh: ReviewGitHub, threads: Map<str
     closed.set(id, verdict);
   }
   return { closed, notes };
+}
+
+const COMMAND_SUBSCRIPTION: Record<string, Subscription> = { "review always": "always", "review once": "stopped" };
+
+/** A subscription command sets it. Else the newest marker wins, because a `review stop` can come while this review runs. */
+async function currentSubscription(context: RunContext, state: ReviewState | null, gh: ReviewGitHub): Promise<Subscription> {
+  const set = COMMAND_SUBSCRIPTION[context.command?.name ?? ""];
+  if (set) return set;
+  const old = state?.subscription ?? "default";
+  try {
+    const fresh = reviewStateSchema.safeParse(await gh.readState("reviewer", context.pr.number)).data;
+    return fresh ? fresh.subscription ?? "default" : old;
+  } catch (e) {
+    warn("The subscription could not be read again", e);
+    return old;
+  }
+}
+
+/** The field is left out when it is "default". */
+function withSubscription(state: ReviewState, subscription: Subscription): ReviewState {
+  const { subscription: _old, ...rest } = state;
+  return subscription === "default" ? rest : { ...rest, subscription };
 }
 
 function nextState(context: RunContext, review: Review, old: ReviewState | null, openImportant: string[], findings: CheckFinding[]): ReviewState {

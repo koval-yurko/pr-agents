@@ -137,7 +137,7 @@ test("a thread that a person resolves after our own resolve failed counts as res
   const live = thread();
   const write = async () => {};
   const gh: ReviewGitHub = {
-    appSlug: SLUG, reviewThreads: async () => [live], createReview: write, createReviewComment: write, replyToComment: write, checkRun: write,
+    appSlug: SLUG, reviewThreads: async () => [live], createReview: write, createReviewComment: write, replyToComment: write, checkRun: write, readState: async () => null,
     editReviewComment: async (_id, body) => void (live.body = body), resolveThread: async () => { throw new Error("no token"); },
   };
   const collected = fakeGh({ threads: [live] }).gh;
