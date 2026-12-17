@@ -26,24 +26,6 @@ const LENSES: Lens[] = [
 - Check secrets and personal data in code, logs, errors and answers. Check how tokens, passwords and random values are made and compared.
 - In the explanation, say who the attacker is, what they send and what they get. Without these 3 facts it is not a candidate. A value that only the team controls is not an attack.`,
   },
-  {
-    name: "concurrency", category: "concurrency",
-    focus: `Concurrency and state: the code is correct alone, but wrong when 2 things happen at the same time, in another order, or again.
-- Check async code: a missing wait, an error that nobody handles, work that continues after the function returned.
-- Check each place that reads a value, decides, and then writes: what if another request or worker changes the value between these steps?
-- Check state that requests, users or tests share: global variables, caches that keep an old value, objects that a caller changes later.
-- Check locks, transactions and cleanup on each exit, also after an error. Check retries: what if the first try did the work?
-- In the explanation, give the order of steps that goes wrong. First check that the code can really run at the same time: a step without a wait in a single-threaded runtime cannot be interrupted.`,
-  },
-  {
-    name: "api", category: "api",
-    focus: `API and contract changes: the PR changes one side of a contract, and the other side still expects the old one.
-- List each contract that the diff changes: parameters, return values, errors, exported names, types, endpoints, events, config keys, environment variables, default values, database fields and file formats.
-- For each one, search the whole repo for its users, also in files that the PR does not change, and read them. Is each user still correct?
-- Check data that was saved in the old format, and clients that still use the old version of a public API.
-- Check that new calls to existing functions and libraries follow their contract.
-- Put the line of the changed contract in "line", and name the user that breaks in the evidence. When the PR updated all users, there is no bug.`,
-  },
 ];
 
 const RULES_LENS: Lens = {
