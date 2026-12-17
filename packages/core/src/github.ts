@@ -211,6 +211,32 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
     /** Sends no ref, so GitHub reads the default branch. A PR cannot change the answer. */
     defaultBranchFile: (path: string) => fileAt(path),
 
+    /** Puts the file on a branch at the head of the default branch and opens a PR. Uses the second token, like dispatch. Returns the PR number. */
+    async openFilePr(i: { branch: string; path: string; text: string; title: string; body: string }): Promise<number> {
+      if (!secondToken) throw new Error("openFilePr needs the second token, and none was given");
+      const w = new Octokit({ auth: secondToken, request: { fetch } }).rest;
+      const { data: info } = await w.repos.get({ owner, repo });
+      const { data: base } = await w.repos.getBranch({ owner, repo, branch: info.default_branch });
+      try {
+        await w.git.createRef({ owner, repo, ref: `refs/heads/${i.branch}`, sha: base.commit.sha });
+      } catch (e) {
+        if ((e as { status?: number }).status !== 422) throw e;
+        await w.git.updateRef({ owner, repo, ref: `heads/${i.branch}`, sha: base.commit.sha, force: true });
+      }
+      const old = await orNull(w.repos.getContent({ owner, repo, path: i.path, ref: i.branch }));
+      const sha = old && !Array.isArray(old.data) ? old.data.sha : undefined;
+      await w.repos.createOrUpdateFileContents({
+        owner, repo, path: i.path, message: i.title, content: Buffer.from(i.text).toString("base64"), branch: i.branch, ...(sha ? { sha } : {}),
+      });
+      const { data } = await w.pulls.create({ owner, repo, head: i.branch, base: info.default_branch, title: i.title, body: i.body });
+      return data.number;
+    },
+
+    async prOutcome(pr: number): Promise<"open" | "merged" | "closed"> {
+      const { data } = await api.rest.pulls.get({ owner, repo, pull_number: pr });
+      return data.merged ? "merged" : data.state === "closed" ? "closed" : "open";
+    },
+
     /** The file at a commit or branch. Only for a version that decides nothing, such as the policy file of the PR head. */
     fileAt: (path: string, ref: string) => fileAt(path, ref),
 
