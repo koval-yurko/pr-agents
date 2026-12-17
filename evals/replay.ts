@@ -1,0 +1,113 @@
+// Offline replay: runs the Reviewer in local mode on each eval case and writes the results as JSON.
+// node evals/replay.ts --out <file> [--only <id,id>]. It reads only MODEL_API_KEY.
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import type { RunContext } from "../packages/core/src/artifacts.ts";
+import type { Usage } from "../packages/core/src/opencode.ts";
+import { reviewLocal } from "../packages/reviewer/src/local.ts";
+import type { Case } from "./compare.ts";
+
+export type EvalCase = Case & { repo: string; notBugs: { path: string; line: number }[] | null };
+export interface CaseResult {
+  id: string; status: "complete" | "error"; error: string | null;
+  findings: { path: string; line: number; severity: string; title: string }[];
+  costUsd: number; traceId: string; usage: Usage; context: RunContext | null;
+}
+
+const run = promisify(execFile);
+const ATTEMPTS = 2;
+const noUsage = (): Usage => ({ costUsd: 0, estimated: false, sessions: [] });
+
+export function loadCases(): EvalCase[] {
+  const cases: Case[] = JSON.parse(readFileSync(join(import.meta.dirname, "cases.json"), "utf8"));
+  return cases.map((c) => ({ ...c, repo: "koval-yurko/pr-agents-sandbox", notBugs: null }));
+}
+
+/** Runs `job` once more after a failure. The error of the second try is thrown. */
+async function twice<T>(job: () => Promise<T>): Promise<T> {
+  try { return await job(); } catch { return job(); }
+}
+
+async function cloneBare(url: string, dir: string): Promise<void> {
+  // No prompt, so a wrong URL or a private repo fails instead of waiting for a password.
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+  await run("git", ["clone", "--quiet", "--bare", "--filter=blob:none", url, dir], { env, maxBuffer: 64 * 1024 * 1024 });
+}
+
+export async function replay(cases: EvalCase[], opts: {
+  cacheDir: string; modelApiKey: string; parallel?: number; review?: typeof reviewLocal; cloneUrl?: (repo: string) => string;
+}): Promise<CaseResult[]> {
+  const review = opts.review ?? reviewLocal;
+  const url = opts.cloneUrl ?? ((repo: string) => `https://github.com/${repo}`);
+  const clones = new Map<string, Promise<string>>();
+  const clone = (repo: string) => {
+    let p = clones.get(repo);
+    if (!p) {
+      const dir = join(opts.cacheDir, repo.replaceAll("/", "__"));
+      // A failed first try may leave a partial folder, so the second try starts in a fresh one.
+      let n = 0;
+      p = twice(async () => { const d = n++ ? `${dir}-retry` : dir; await cloneBare(url(repo), d); return d; });
+      clones.set(repo, p);
+    }
+    return p;
+  };
+
+  const one = async (c: EvalCase): Promise<CaseResult> => {
+    let traceId = randomUUID();
+    let costUsd = 0;
+    let last: { usage: Usage; context: RunContext | null } = { usage: noUsage(), context: null };
+    let error = "";
+    try {
+      const repoDir = await clone(c.repo);
+      for (let i = 0; i < ATTEMPTS; i++) {
+        traceId = randomUUID();
+        try {
+          const r = await review({ repoDir, base: c.base, head: c.head, title: c.title, repo: c.repo, modelApiKey: opts.modelApiKey, traceId });
+          costUsd += r.usage.costUsd;
+          last = { usage: r.usage, context: r.context };
+          if (r.status !== "done") error = `the review ended with the status ${r.status}`;
+          else if (r.review?.kind !== "review") error = "the review has no result";
+          else if (r.review.incomplete !== null) error = `the review is incomplete (${r.review.incomplete})`;
+          else {
+            const findings = r.review.findings.map(({ path, line, severity, title }) => ({ path, line, severity, title }));
+            return { id: c.id, status: "complete", error: null, findings, costUsd, traceId, ...last };
+          }
+        } catch (e) { error = (e as Error).message; }
+      }
+    } catch (e) { error = `cannot clone ${c.repo}: ${(e as Error).message}`; }
+    return { id: c.id, status: "error", error, findings: [], costUsd, traceId, ...last };
+  };
+
+  // Up to `parallel` cases at a time, results in the order of the input.
+  const results: CaseResult[] = new Array(cases.length);
+  let next = 0;
+  const worker = async () => { while (next < cases.length) { const i = next++; results[i] = await one(cases[i]!); } };
+  await Promise.all(Array.from({ length: Math.min(opts.parallel ?? 3, cases.length) }, worker));
+  return results;
+}
+
+function arg(name: string): string | undefined {
+  const i = process.argv.indexOf(name);
+  return i < 0 ? undefined : process.argv[i + 1];
+}
+
+async function main(): Promise<number> {
+  const key = process.env.MODEL_API_KEY;
+  if (!key) { console.error("MODEL_API_KEY is not set"); return 2; }
+  const out = arg("--out");
+  if (!out) { console.error("usage: node evals/replay.ts --out <file> [--only <id,id>]"); return 2; }
+  const only = arg("--only")?.split(",");
+  const cases = loadCases().filter((c) => !only || only.includes(c.id));
+  const results = await replay(cases, { cacheDir: mkdtempSync(join(tmpdir(), "pr-agents-replay-")), modelApiKey: key });
+  writeFileSync(out, JSON.stringify(results, null, 2));
+  for (const r of results) console.log(`${r.id}: ${r.status}, ${r.findings.length} findings, $${r.costUsd.toFixed(4)}${r.error ? ` (${r.error})` : ""}`);
+  return 0;
+}
+
+if (import.meta.main) {
+  process.exitCode = await main().catch((e: Error) => { console.error(e.message); return 1; });
+}
