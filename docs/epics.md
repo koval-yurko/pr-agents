@@ -17,7 +17,7 @@ Sources: the requirement names come from the [PRD](PRD-opencode-pr-agents.md). T
 | --- | --- | --- |
 | Platform | none | done on 13 Dec 2026; the live fork test was dropped by decision |
 | Reviewer MVP | Platform | done |
-| Reviewer complete | Reviewer MVP | started: the score gate and Reviewer local mode are built |
+| Reviewer complete | Reviewer MVP | done on 17 Dec 2026; the live tests are in README "Proven mechanics" |
 | Steward MVP | Reviewer MVP | done on 15 Dec 2026; the live tests are in README "Proven mechanics" |
 | Steward complete | Steward MVP | not started |
 | Approvals MVP | Reviewer MVP | done on 16 Dec 2026; the live tests are in README "Proven mechanics", and the sandbox requires the check |
