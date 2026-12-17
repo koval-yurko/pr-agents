@@ -1,3 +1,7 @@
+import { createTraceId } from "@langfuse/tracing";
+import { cut } from "../../reviewer/src/prompt.ts";
+import type { RunContext } from "./artifacts.ts";
+import { byWriter, isWriter, type ReviewInput, type ReviewResult } from "./findings.ts";
 import type { Store, FailedCaseRow } from "./store.ts";
 import { sendCaseTrace } from "./traces.ts";
 
@@ -55,4 +59,41 @@ export async function queueCases(
     }
   }
   return queued;
+}
+
+export type FinalOutcome = Extract<ReviewResult, { kind: "final" }>["outcomes"][number];
+
+/**
+ * The candidates that a closed PR shows. The outcomes and the missed IDs come from the untrusted result,
+ * so each candidate also needs the trusted word of a writer in the input.
+ */
+export async function closeCandidates(
+  context: RunContext, input: ReviewInput, outcomes: FinalOutcome[], missed: { commentId: string; reason: string }[],
+): Promise<FailedCaseRow[]> {
+  const { repo, pr } = context;
+  const row = async (source: FailedCaseRow["source"], key: string, rest: Pick<FailedCaseRow, "finding_id" | "expected" | "evidence">): Promise<FailedCaseRow> => ({
+    repo, pr: pr.number, source, key, agent: "reviewer", ...rest, base_sha: pr.baseSha, head_sha: pr.headSha, title: cut(pr.title, 200),
+    review_trace_id: context.traceId, trace_id: await createTraceId(`failed-case:${repo}#${pr.number}:${source}:${key}`), queue_item_id: null,
+  });
+  const rows: FailedCaseRow[] = [];
+  for (const o of outcomes) {
+    const f = input.known.find((k) => k.id === o.id);
+    if (!f || o.outcome !== "not_fixed") continue;
+    const replies = f.replies.filter(byWriter);
+    const down = f.reactions.some((r) => r.value === "down" && isWriter(r.by));
+    if (!down && !(o.disputed && replies.length)) continue;
+    rows.push(await row("wrong_finding", f.id, {
+      finding_id: f.id, expected: { bugs: [], notBugs: [{ path: f.path, line: f.line }] },
+      evidence: { finding: cut(f.title, 1000), replies: replies.map((r) => cut(r.body, 1000)) },
+    }));
+  }
+  for (const m of missed) {
+    const c = input.comments.find((c) => c.githubId === m.commentId && isWriter(c.by));
+    if (!c) continue;
+    rows.push(await row("missed_comment", `comment:${c.githubId}`, {
+      finding_id: null, expected: { bugs: [{ path: c.path, line: c.line, description: cut(c.body, 300) }], notBugs: [] },
+      evidence: { comment: cut(c.body, 1000), reason: cut(m.reason, 1000) },
+    }));
+  }
+  return rows;
 }
