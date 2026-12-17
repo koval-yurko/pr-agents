@@ -1,12 +1,13 @@
-// The nightly sync of the failed cases: makes candidates from bad Steward fixes, queues the rows that are not in the
+// The nightly sync of the failed cases: makes candidates from bad Steward fixes and fix PRs, queues the rows that are not in the
 // Langfuse queue yet, and applies the scores that people set in the queue. Only a confirmed score makes an eval case.
-// node evals/sync.ts. Reads SUPABASE_URL, SUPABASE_SERVICE_KEY and the LANGFUSE_* keys. Exit 1 after an error.
+// node evals/sync.ts. Reads SUPABASE_URL, SUPABASE_SERVICE_KEY, the LANGFUSE_* keys and GITHUB_TOKEN (optional). Exit 1 after an error.
 import { createClient } from "@supabase/supabase-js";
 import { createTraceId } from "@langfuse/tracing";
 import { queueCases, queueId } from "../packages/core/src/failed-cases.ts";
 import type { SignalRow } from "../packages/core/src/steward.ts";
 import type { FailedCaseRow } from "../packages/core/src/store.ts";
 import { type EvalCaseRow, realCases } from "./cases.ts";
+import { missedFixes } from "./fixes.ts";
 import { archiveItem, DATASET, queueScores, upsertItems } from "./langfuse.ts";
 
 type Status = "candidate" | "confirmed" | "rejected";
@@ -27,12 +28,16 @@ export interface SyncStore {
   saveFailedCases(rows: FailedCaseRow[]): Promise<void>;
   /** The reverted and still failing Steward commits of the last days. */
   badStewardFixes(sinceDays: number): Promise<SignalRow[]>;
+  /** The PRs with a Reviewer run in the last days, each once. */
+  reviewerPrs(sinceDays: number): Promise<{ repo: string; pr: number }[]>;
 }
 
 export interface SyncDeps {
   store: SyncStore;
   langfuse: { queueId: () => Promise<string | null>; queueScores: typeof queueScores; upsertItems: typeof upsertItems; archiveItem: typeof archiveItem };
   queueCases: typeof queueCases;
+  /** Saves the candidates of the fix PRs. */
+  missedFixes: (store: SyncStore) => Promise<void>;
 }
 
 export async function stewardCandidates(signals: SignalRow[]): Promise<FailedCaseRow[]> {
@@ -46,9 +51,10 @@ export async function stewardCandidates(signals: SignalRow[]): Promise<FailedCas
   }));
 }
 
-export async function sync({ store, langfuse, queueCases }: SyncDeps): Promise<{ confirmed: number; rejected: number; queued: number; failed: number }> {
+export async function sync({ store, langfuse, queueCases, missedFixes }: SyncDeps): Promise<{ confirmed: number; rejected: number; queued: number; failed: number }> {
   // 2 days, so 1 failed night loses no signal. The unique key keeps a second save out.
   await store.saveFailedCases(await stewardCandidates(await store.badStewardFixes(2)));
+  await missedFixes(store);
   const queued = await queueCases(await store.unqueued(50), { markQueued: store.markQueued });
   const id = await langfuse.queueId();
   if (!id) throw new Error("the Langfuse queue is missing or did not answer");
@@ -133,6 +139,13 @@ export function supabaseStore(url: string, key: string): SyncStore {
       return check("read steward_signals", await db.from("steward_signals").select("repo,pr,commit_sha,kind,at").in("kind", ["reverted", "still_failing"])
         .gte("at", since).abortSignal(limit())) as SignalRow[];
     },
+    async reviewerPrs(sinceDays) {
+      const since = new Date(Date.now() - sinceDays * 86_400_000).toISOString();
+      // shortcut: reads at most 1000 runs (the PostgREST limit); use a distinct view when the runs of 30 days pass that.
+      const rows = check("read runs", await db.from("runs").select("repo,pr").eq("agent", "reviewer").gte("started_at", since)
+        .abortSignal(limit())) as { repo: string; pr: number }[];
+      return [...new Map(rows.map((r) => [`${r.repo}#${r.pr}`, { repo: r.repo, pr: r.pr }])).values()];
+    },
   };
 }
 
@@ -141,6 +154,7 @@ async function main(): Promise<number> {
   if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) { console.error("SUPABASE_URL and SUPABASE_SERVICE_KEY must be set"); return 1; }
   const out = await sync({
     store: supabaseStore(SUPABASE_URL, SUPABASE_SERVICE_KEY), langfuse: { queueId: () => queueId(), queueScores, upsertItems, archiveItem }, queueCases,
+    missedFixes: (store) => missedFixes(store, { token: process.env.GITHUB_TOKEN ?? "" }),
   });
   console.log(`queued ${out.queued}, confirmed ${out.confirmed}, rejected ${out.rejected}`);
   return out.failed ? 1 : 0;

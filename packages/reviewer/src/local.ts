@@ -10,7 +10,7 @@ import { withOpenCode as realWithOpenCode, type Usage } from "../../core/src/ope
 import { runReview } from "./handler.ts";
 import { readRules } from "./rules.ts";
 
-type Git = (args: string[]) => string;
+export type Git = (args: string[]) => string;
 const gitIn = (cwd: string): Git => (args) =>
   execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
 

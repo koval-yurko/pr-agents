@@ -347,4 +347,7 @@ test("the failed-cases workflow runs at night and by hand, with read access only
   const sync = steps.find((s) => s.run === "node evals/sync.ts");
   assert.deepEqual(names(wf), names(sync));
   assert.deepEqual(names(sync).sort(), ["LANGFUSE_BASE_URL", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "SUPABASE_SERVICE_KEY", "SUPABASE_URL"]);
+  // The read token of the job, to list the fix PRs. Only the sync step gets it.
+  assert.equal(sync.env.GITHUB_TOKEN, "${{ github.token }}");
+  assert.deepEqual(steps.filter((s) => JSON.stringify(s).includes("github.token")), [sync]);
 });

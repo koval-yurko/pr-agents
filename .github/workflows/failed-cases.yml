@@ -1,4 +1,4 @@
-# The nightly sync of the failed cases: candidates from bad Steward fixes, queue items for the rows that the close
+# The nightly sync of the failed cases: candidates from bad Steward fixes and fix PRs, queue items for the rows that the close
 # could not queue, and the eval cases of the confirmed scores in the Langfuse queue.
 name: Failed cases
 on:
@@ -29,3 +29,5 @@ jobs:
           LANGFUSE_BASE_URL: ${{ secrets.LANGFUSE_BASE_URL }}
           LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
           LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+          # Reads the merged PRs. The clones need no token: public repos only.
+          GITHUB_TOKEN: ${{ github.token }}

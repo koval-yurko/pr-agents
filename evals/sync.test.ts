@@ -57,6 +57,7 @@ function fakes(rows: FailedCase[], signals: SignalRow[] = [], failDecides = 0) {
       }
     },
     badStewardFixes: async () => signals,
+    reviewerPrs: async () => [],
   };
   const deps = {
     store,
@@ -66,6 +67,7 @@ function fakes(rows: FailedCase[], signals: SignalRow[] = [], failDecides = 0) {
       upsertItems: async (_name: string, cases: EvalCase[]) => { items.push(...cases); },
       archiveItem: async (_name: string, id: string) => { archived.push(id); },
     },
+    missedFixes: async (_store: SyncStore) => {},
     queueCases: async (add: FailedCaseRow[], d: { markQueued: SyncStore["markQueued"] }) => {
       for (const r of add) { queued.push(r.trace_id); await d.markQueued(r.trace_id, `item-${r.trace_id}`); }
       return add.length;
@@ -157,6 +159,14 @@ test("the sync queues a row that the close could not queue", async () => {
   assert.deepEqual(await sync(f.deps), { queued: 1, confirmed: 0, rejected: 0, failed: 0 });
   assert.deepEqual(f.queued, ["t1"]);
   assert.equal(f.rows[0]!.queue_item_id, "item-t1");
+});
+
+test("the sync queues the candidates of fix PRs in the same night", async () => {
+  serve([[]]);
+  const f = fakes([]);
+  const deps = { ...f.deps, missedFixes: async (store: SyncStore) => store.saveFailedCases([{ ...reviewerRow({ trace_id: "t9", queue_item_id: null }), source: "missed_fix" }]) };
+  assert.equal((await sync(deps)).queued, 1);
+  assert.deepEqual(f.queued, ["t9"]);
 });
 
 test("the sync fails when the queue is missing", async () => {
