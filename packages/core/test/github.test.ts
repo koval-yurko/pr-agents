@@ -312,15 +312,25 @@ test("closedPrs gives the PRs closed since the date and stops at an older update
   assert.equal(calls.length, 1);
 });
 
-test("newestCheck gives the newest own check of the agent on the newest commit that has one", async () => {
-  const run = (id: number, app: number, head_sha: string, conclusion: string) =>
-    ({ id, app: { id: app }, head_sha, conclusion, output: { title: `t${id}`, summary: `s${id}`, text: `x${id}` } });
+const stateRun = (id: number, app: number, head_sha: string, conclusion: string, text = `x${id}${encodeState({ n: id })}`) =>
+  ({ id, app: { id: app }, head_sha, conclusion, output: { title: `t${id}`, summary: `s${id}`, text } });
+
+test("newestCheck gives the newest own check of the agent with a marker, on the newest commit that has one", async () => {
   const { gh } = fake({
     "GET /repos/o/r/pulls/7/commits?per_page=100": { body: [{ sha: "a" }, { sha: "b" }] },
-    "GET /repos/o/r/commits/b/check-runs?check_name=PR Agents Review&filter=all&per_page=100": { body: { check_runs: [run(5, 99, "b", "failure")] } },
-    "GET /repos/o/r/commits/a/check-runs?check_name=PR Agents Review&filter=all&per_page=100": { body: { check_runs: [run(1, 1, "a", "neutral"), run(3, 1, "a", "success")] } },
+    "GET /repos/o/r/commits/b/check-runs?check_name=PR Agents Review&filter=all&per_page=100": { body: { check_runs: [stateRun(5, 99, "b", "failure")] } },
+    "GET /repos/o/r/commits/a/check-runs?check_name=PR Agents Review&filter=all&per_page=100": { body: { check_runs: [stateRun(1, 1, "a", "neutral"), stateRun(3, 1, "a", "success")] } },
   });
-  assert.deepEqual(await gh.newestCheck("reviewer", 7), { sha: "a", title: "t3", summary: "s3", text: "x3", conclusion: "success" });
+  assert.deepEqual(await gh.newestCheck("reviewer", 7), { sha: "a", title: "t3", summary: "s3", text: `x3${encodeState({ n: 3 })}`, conclusion: "success" });
+});
+
+test("newestCheck skips a newer check without a marker, such as a failed run", async () => {
+  const { gh } = fake({
+    "GET /repos/o/r/pulls/7/commits?per_page=100": { body: [{ sha: "a" }, { sha: "b" }] },
+    "GET /repos/o/r/commits/b/check-runs?check_name=PR Agents Review&filter=all&per_page=100": { body: { check_runs: [stateRun(5, 1, "b", "failure", "")] } },
+    "GET /repos/o/r/commits/a/check-runs?check_name=PR Agents Review&filter=all&per_page=100": { body: { check_runs: [stateRun(3, 1, "a", "success"), stateRun(4, 1, "a", "neutral", "")] } },
+  });
+  assert.equal((await gh.newestCheck("reviewer", 7))?.title, "t3");
 });
 
 const apiCheck = (id: number, over: object = {}) => ({

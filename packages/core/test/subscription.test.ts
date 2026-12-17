@@ -32,6 +32,15 @@ test("review stop copies the newest check with the new subscription", async () =
   assert.deepEqual(log[1], ["comment", 7, STOP_TEXT]);
 });
 
+test("review stop after a failed review keeps the earlier state", async () => {
+  // newestCheck skips the failed check without a marker, so it gives the older check on aaa.
+  const finding = { id: "0123456789ab", run: "r", severity: "important", category: "logic", path: "a.ts", line: 3, title: "T", detail: "D", status: "open" };
+  const earlier = { ...state, openImportant: ["0123456789ab"], findings: [finding] };
+  const log = await stop({ sha: "aaa", title: "1 finding", summary: "S", text: `Severity: important\n\n${encodeState(earlier)}`, conclusion: "failure" });
+  assert.deepEqual(log.filter((l) => l[0] === "checkRun").map((l) => l[1]), ["aaa"]);
+  assert.deepEqual(decodeState((log[0]![2] as any).text), { ...earlier, subscription: "stopped" });
+});
+
 test("review stop without a Reviewer check writes a neutral check on the head", async () => {
   for (const check of [null, { sha: "aaa", title: "T", summary: "S", text: "no marker", conclusion: "failure" }]) {
     const log = await stop(check);

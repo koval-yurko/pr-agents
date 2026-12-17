@@ -101,6 +101,8 @@ export async function prepare(input: PrepareInput): Promise<Record<string, strin
   const authorPermission = byComment ? "none" : await gh.permission(pr.author.login);
   let decision: { group: string; cancel: boolean };
   let notice: RunContext["notice"];
+  // undefined: not read yet.
+  let prState: unknown | null | undefined;
   // A push by a person: the event of the PR, or the payload of the conflict dispatch.
   const push: { before: string; after: string } | null = stewardPath
     ? (trigger === "pr_pushed" ? { before: payload.before, after: payload.after } : commitPair(payload.client_payload?.push))
@@ -124,15 +126,21 @@ export async function prepare(input: PrepareInput): Promise<Record<string, strin
     }
     decision = { group: `agent-steward-pr-${pr.number}`, cancel: false };
   } else {
+    // One read gives the subscription and the state of the context. A failed read leaves the decision to the repo mode.
+    if (agent === "reviewer" && trigger === "pr_pushed") {
+      prState = await gh.readState("reviewer", pr.number).catch((e: Error) => {
+        console.warn(`::warning::The Reviewer state could not be read, so reviewer.mode decides: ${e.message}`);
+        // undefined: a run without collect reads it again, so it never gets a lost state as null.
+        return undefined;
+      });
+    }
     const d = decide({
       agent, trigger, command, pr, actorPermission, authorPermission,
       monthCost: await store.monthCost(input.repo),
       monthlyCapUsd: config!.monthlyCapUsd,
       reviewerMode: config!.reviewer.mode,
       // A marker without the field, or no readable marker, means "default".
-      subscription: agent === "reviewer" && trigger === "pr_pushed"
-        ? reviewStateSchema.safeParse(await gh.readState("reviewer", pr.number)).data?.subscription ?? "default"
-        : "default",
+      subscription: reviewStateSchema.safeParse(prState).data?.subscription ?? "default",
       // A draft gets no tip, so ready_for_review is its first open.
       firstOpen: payload.action === "opened" || payload.action === "ready_for_review",
     });
@@ -174,7 +182,7 @@ export async function prepare(input: PrepareInput): Promise<Record<string, strin
     pr: contextPr(pr),
     actor: { login: actor, permission: actorPermission },
     config: config!, agentVersion: input.agentVersion, traceId,
-    state: isInfo || run.collect ? null : await gh.readState(agent, pr.number),
+    state: isInfo || run.collect ? null : prState !== undefined ? prState : await gh.readState(agent, pr.number),
     ...(push ? { push } : {}),
     ...(notice ? { notice } : {}),
     ...(event.attempt ? { attempt: event.attempt } : {}),

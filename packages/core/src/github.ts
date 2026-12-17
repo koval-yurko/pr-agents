@@ -483,12 +483,12 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
       return await findOnCommits(pr, checkName, (own) => newestState(own.map((c) => c.output.text ?? "")));
     },
 
-    /** The newest own check of the agent on the newest commits of the PR, or null. */
+    /** The newest own check of the agent whose text has a state marker, on the newest commits of the PR, or null. A failed run has no marker, so it is skipped, as in `readState`. */
     async newestCheck(agent: AgentName, pr: number): Promise<{ sha: string; title: string; summary: string; text: string; conclusion: string } | null> {
       const { checkName } = AGENTS[agent];
       if (!checkName) return null;
       return await findOnCommits(pr, checkName, (own) => {
-        const c = own.at(-1);
+        const c = own.findLast((c) => decodeState(c.output.text ?? "") !== null);
         return c && { sha: c.head_sha, title: c.output.title ?? "", summary: c.output.summary ?? "", text: c.output.text ?? "", conclusion: c.conclusion ?? "" };
       });
     },

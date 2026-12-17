@@ -210,6 +210,23 @@ test("a push without a readable marker follows the repo mode", async () => {
 
 const reviewState = (subscription: string) => ({ v: 1, reviewed: null, incomplete: 0, openImportant: [], findings: [], subscription });
 
+test("a push whose marker read fails follows the repo mode", async () => {
+  // The Reviewer collects, so its context needs no state from prepare.
+  const handlers = { "reviewer:pr_pushed": { ...noop, collect: async () => ({ input: {} }) } };
+  const fails = { readState: async () => { throw new Error("GitHub 502"); } };
+  const { input } = setup({ ...pushEvent, handlers }, fails);
+  assert.equal((await prepare(input)).run, "true");
+  const once = setup({ ...pushEvent, configVariable: "reviewer:\n  mode: once", handlers }, fails);
+  assert.equal((await prepare(once.input)).run, "false");
+});
+
+test("a Reviewer push reads the state once and uses it for the subscription and the context", async () => {
+  const { input, reads } = reviewerPush(reviewState("always"));
+  assert.equal((await prepare(input)).run, "true");
+  assert.equal(reads.length, 1);
+  assert.equal((readArtifact(input.contextDir, "context").state as { subscription: string }).subscription, "always");
+});
+
 test("a push with the subscription stopped does not run", async () => {
   const { r, input } = reviewerPush(reviewState("stopped"));
   assert.deepEqual(await prepare(input), { run: "false" });
