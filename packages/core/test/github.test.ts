@@ -292,11 +292,35 @@ test("labels: add, and remove with 404 as no error", async () => {
   assert.deepEqual(calls[0]!.body, { labels: ["x"] });
 });
 
-test("dispatch uses the second token", async () => {
+test("dispatch uses the second token and sends the event type", async () => {
   const { gh, calls } = fake({ "POST /repos/o/r/dispatches": { body: {} } }, "second");
-  await gh.dispatch({ pr: 7, push: null });
-  assert.deepEqual([calls[0]!.auth, calls[0]!.body], ["token second", { event_type: "pr-agents-steward", client_payload: { pr: 7, push: null } }]);
-  await assert.rejects(fake({}).gh.dispatch({ pr: 7, push: null }), /second token/);
+  await gh.dispatch("pr-agents-judge", { pr: 7 });
+  assert.deepEqual([calls[0]!.auth, calls[0]!.body], ["token second", { event_type: "pr-agents-judge", client_payload: { pr: 7 } }]);
+  await assert.rejects(fake({}).gh.dispatch("pr-agents-judge", { pr: 7 }), /second token/);
+});
+
+test("closedPrs gives the PRs closed since the date and stops at an older update", async () => {
+  const { gh, calls } = fake({
+    "GET /repos/o/r/pulls?state=closed&sort=updated&direction=desc&per_page=100": { body: [
+      { number: 9, closed_at: "2026-12-10T00:00:00Z", updated_at: "2026-12-16T00:00:00Z" },
+      { number: 8, closed_at: "2026-10-01T00:00:00Z", updated_at: "2026-12-01T00:00:00Z" },
+      { number: 7, closed_at: "2026-11-30T00:00:00Z", updated_at: "2026-11-30T00:00:00Z" },
+      { number: 6, closed_at: "2026-10-01T00:00:00Z", updated_at: "2026-10-02T00:00:00Z" },
+    ], headers: { link: '<https://api.github.com/repos/o/r/pulls?page=2>; rel="next"' } },
+  });
+  assert.deepEqual(await gh.closedPrs(new Date("2026-11-17T00:00:00Z")), [9, 7]);
+  assert.equal(calls.length, 1);
+});
+
+test("newestCheck gives the newest own check of the agent on the newest commit that has one", async () => {
+  const run = (id: number, app: number, head_sha: string, conclusion: string) =>
+    ({ id, app: { id: app }, head_sha, conclusion, output: { title: `t${id}`, summary: `s${id}`, text: `x${id}` } });
+  const { gh } = fake({
+    "GET /repos/o/r/pulls/7/commits?per_page=100": { body: [{ sha: "a" }, { sha: "b" }] },
+    "GET /repos/o/r/commits/b/check-runs?check_name=PR Agents Review&filter=all&per_page=100": { body: { check_runs: [run(5, 99, "b", "failure")] } },
+    "GET /repos/o/r/commits/a/check-runs?check_name=PR Agents Review&filter=all&per_page=100": { body: { check_runs: [run(1, 1, "a", "neutral"), run(3, 1, "a", "success")] } },
+  });
+  assert.deepEqual(await gh.newestCheck("reviewer", 7), { sha: "a", title: "t3", summary: "s3", text: "x3", conclusion: "success" });
 });
 
 const apiCheck = (id: number, over: object = {}) => ({

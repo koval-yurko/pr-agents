@@ -280,7 +280,7 @@ const fakeStore = (r: ReturnType<typeof recorder>, down: (keyof Store)[] = []): 
     },
     watch: async () => "none", saveWatch: async () => true, history: async () => ({ attempts: [], signals: [] }),
     saveAttempts: async () => true, saveSignals: async () => true, markReverted: async () => true,
-    saveFailedCases: async (rows) => (r.log.push(["saveFailedCases", rows]), true), unqueuedCases: async () => [], markQueued: async () => true, saveDecision: async (row) => (r.log.push(["saveDecision", row]), true),
+    saveFailedCases: async (rows) => (r.log.push(["saveFailedCases", rows]), true), unqueuedCases: async () => [], markQueued: async () => true, unjudgedPrs: async () => [], saveDecision: async (row) => (r.log.push(["saveDecision", row]), true),
   };
 };
 

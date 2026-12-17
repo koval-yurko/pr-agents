@@ -131,7 +131,7 @@ test("a push to the base finds the PRs with a conflict and starts 3 runs at most
   } finally {
     console.log = log;
   }
-  assert.deepEqual(f.log.map((l) => (l[1] as any).pr), [9, 8, 7]);
+  assert.deepEqual(f.log.map((l) => (l[2] as any).pr), [9, 8, 7]);
   assert.ok(logs.some((l) => l.includes("6, 5") && /wait/.test(l)));
 });
 
@@ -170,10 +170,10 @@ test("only a push by a person to the head branch goes with the event", async () 
   const base = prData({ number: 8, headRef: "x", baseRef: "main" });
   const f = fakes({ prs: [head, base] });
   await conflicts(f, push());
-  assert.deepEqual(f.log.map((l) => l[1]), [{ pr: 9, push: { before: "b0", after: "a1" } }, { pr: 8, push: null }]);
+  assert.deepEqual(f.log.map((l) => l[2]), [{ pr: 9, push: { before: "b0", after: "a1" } }, { pr: 8, push: null }]);
   const g = fakes({ prs: [head] });
   await conflicts(g, push({ sender: { login: "x[bot]", type: "Bot" } }));
-  assert.deepEqual(g.log.map((l) => l[1]), [{ pr: 9, push: null }]);
+  assert.deepEqual(g.log.map((l) => l[2]), [{ pr: 9, push: null }]);
 });
 
 // prepare, with the Steward path
@@ -313,6 +313,8 @@ test("prepare handles a push event before it needs a PR", async () => {
   input.gh = { ...input.gh, pr: () => assert.fail("pr") } as any;
   assert.deepEqual(await prepare(input), { run: "false" });
   assert.deepEqual(f.log.map((l) => l[0]), ["dispatch"]);
+  assert.equal(f.log[0]![1], "pr-agents-steward");
+  assert.deepEqual(f.log[0]![2], { pr: 9, push: null });
 });
 
 test("a push event does nothing for the other agents", async () => {

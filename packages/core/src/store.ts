@@ -147,10 +147,13 @@ export interface Store {
   /** The rows of the PR that are not in the Langfuse queue yet. null: Supabase did not answer. */
   unqueuedCases(repo: string, pr: number): Promise<FailedCaseRow[] | null>;
   markQueued(traceId: string, queueItemId: string): Promise<boolean>;
+  /** PRs with a Reviewer run in the last 90 days, and no close run that is done or started in the last 6 hours. null: Supabase did not answer. */
+  unjudgedPrs(repo: string, now: Date): Promise<number[] | null>;
 }
 
 /** The default limit of PostgREST. Without an order, it could cut the newest rows. */
 const HISTORY_ROWS = 1000;
+const DAY_MS = 86_400_000;
 
 /** No method throws: without Supabase the agents still run, and the caps per run and per key stay. */
 export function openStore(url: string, key: string, timeoutMs = 5_000): Store {
@@ -229,6 +232,18 @@ export function openStore(url: string, key: string, timeoutMs = 5_000): Store {
         const { error } = await db.from("failed_cases").update({ queue_item_id: queueItemId }).eq("trace_id", traceId);
         return { data: true, error };
       }) === true;
+    },
+    async unjudgedPrs(repo, now) {
+      const ago = (ms: number) => new Date(now.getTime() - ms).toISOString();
+      const [runs, closes] = await Promise.all([
+        call<{ pr: number }[]>("review runs read", (db) => db.from("runs").select("pr").eq("repo", repo).eq("agent", "reviewer")
+          .in("trigger", ["pr_opened", "pr_pushed", "command", "retry"]).gte("started_at", ago(90 * DAY_MS)) as PromiseLike<{ data: { pr: number }[]; error: unknown }>),
+        call<{ pr: number }[]>("close runs read", (db) => db.from("runs").select("pr").eq("repo", repo).eq("agent", "reviewer").eq("trigger", "pr_closed")
+          .or(`status.eq.done,started_at.gte.${ago(6 * 3_600_000)}`) as PromiseLike<{ data: { pr: number }[]; error: unknown }>),
+      ]);
+      if (!runs || !closes) return null;
+      const judged = new Set(closes.map((r) => r.pr));
+      return [...new Set(runs.map((r) => r.pr))].filter((pr) => !judged.has(pr));
     },
     async markReverted(repo, pr) {
       const rows = await call<{ run_id: string; reverted_at: string | null }[]>("decision read", (db) => db.from("approvals_decisions").select("run_id,reverted_at")

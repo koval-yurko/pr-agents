@@ -3,13 +3,13 @@ import { PERMISSIONS, type Permission, type RunContext } from "./artifacts.ts";
 import type { FilePatch, PrCommit } from "../../steward/src/signals.ts";
 import type { CheckWrite } from "./publish-validate.ts";
 import type { PrFacts } from "./route.ts";
-import { DISPATCH_EVENT } from "./steward.ts";
 import type { RawChecks } from "./checks.ts";
 import { decodeState } from "./state.ts";
 import { AGENTS, type AgentName, THIN_WORKFLOW_NAME } from "./types.ts";
 import type { CommitInfo } from "../../approvals/src/people.ts";
 
 export type PrData = PrFacts & Pick<RunContext["pr"], "title" | "baseSha" | "baseRef" | "headRef" | "createdAt"> & { merged: boolean; labels: string[] };
+type CheckRun = Awaited<ReturnType<Octokit["rest"]["checks"]["listForRef"]>>["data"]["check_runs"][number];
 export type GitHub = ReturnType<typeof openGitHub>;
 export interface ChangedFileData { path: string; previous: string | null; status: string; additions: number; deletions: number; patch: string | null; sha: string }
 type ApiFile = { filename: string; previous_filename?: string; status: string; additions: number; deletions: number; patch?: string; sha: string | null };
@@ -172,11 +172,23 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
     },
 
     /** Uses the second token: an event from the App token would start no workflow. */
-    async dispatch(payload: { pr: number; push: { before: string; after: string } | null }): Promise<void> {
+    async dispatch(eventType: string, payload: Record<string, unknown>): Promise<void> {
       if (!secondToken) throw new Error("dispatch needs the second token, and none was given");
       await new Octokit({ auth: secondToken, request: { fetch } }).rest.repos.createDispatchEvent({
-        owner, repo, event_type: DISPATCH_EVENT, client_payload: payload,
+        owner, repo, event_type: eventType, client_payload: payload,
       });
+    },
+
+    /** PRs closed since the date. The list is newest update first, so it stops at the first older update. */
+    async closedPrs(since: Date): Promise<number[]> {
+      const out: number[] = [];
+      for await (const { data } of api.paginate.iterator(api.rest.pulls.list, { owner, repo, state: "closed", sort: "updated", direction: "desc", per_page: 100 })) {
+        for (const p of data) {
+          if (new Date(p.updated_at) < since) return out;
+          if (p.closed_at && new Date(p.closed_at) >= since) out.push(p.number);
+        }
+      }
+      return out;
     },
 
     async prForSha(sha: string): Promise<number | null> {
@@ -468,30 +480,44 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
         const comments = await api.paginate(api.rest.issues.listComments, { owner, repo, issue_number: pr, per_page: 100 });
         return newestState(comments.filter((c) => c.performed_via_github_app?.id === appId).map((c) => c.body ?? ""));
       }
-      const commits = await api.paginate(api.rest.pulls.listCommits, { owner, repo, pull_number: pr, per_page: 100 });
-      const stateOn = async (sha: string) => {
-        const { data } = await api.rest.checks.listForRef({ owner, repo, ref: sha, check_name: checkName, filter: "all", per_page: 100 });
-        const own = data.check_runs.filter((c) => c.app?.id === appId).sort((a, b) => a.id - b.id);
-        return newestState(own.map((c) => c.output.text ?? ""));
-      };
-      const newest = commits.slice(-STATE_COMMITS).reverse().map((c) => c.sha);
-      const seen = new Set<string>();
-      for (const sha of newest) {
-        seen.add(sha);
-        const state = await stateOn(sha);
-        if (state !== null) return state;
-      }
-      // A force push removes commits from the PR, so the state may sit on a commit that the list no longer shows.
-      const data: { repository: { pullRequest: { timelineItems: { nodes: { beforeCommit: { oid: string } | null }[] } } } } =
-        await api.graphql(FORCE_PUSH_QUERY, { owner, repo, pr });
-      const removed = data.repository.pullRequest.timelineItems.nodes.reverse().flatMap((n) => (n.beforeCommit ? [n.beforeCommit.oid] : []));
-      for (const sha of [...new Set(removed)].filter((sha) => !seen.has(sha)).slice(0, STATE_COMMITS_MAX - newest.length)) {
-        const state = await stateOn(sha);
-        if (state !== null) return state;
-      }
-      return null;
+      return await findOnCommits(pr, checkName, (own) => newestState(own.map((c) => c.output.text ?? "")));
+    },
+
+    /** The newest own check of the agent on the newest commits of the PR, or null. */
+    async newestCheck(agent: AgentName, pr: number): Promise<{ sha: string; title: string; summary: string; text: string; conclusion: string } | null> {
+      const { checkName } = AGENTS[agent];
+      if (!checkName) return null;
+      return await findOnCommits(pr, checkName, (own) => {
+        const c = own.at(-1);
+        return c && { sha: c.head_sha, title: c.output.title ?? "", summary: c.output.summary ?? "", text: c.output.text ?? "", conclusion: c.conclusion ?? "" };
+      });
     },
   };
+
+  /** Runs `read` on the own checks of each commit of the PR, newest first, and gives the first answer that is not null. */
+  async function findOnCommits<T>(pr: number, checkName: string, read: (own: CheckRun[]) => T | null | undefined): Promise<T | null> {
+    const commits = await api.paginate(api.rest.pulls.listCommits, { owner, repo, pull_number: pr, per_page: 100 });
+    const found = async (sha: string) => {
+      const { data } = await api.rest.checks.listForRef({ owner, repo, ref: sha, check_name: checkName, filter: "all", per_page: 100 });
+      return read(data.check_runs.filter((c) => c.app?.id === appId).sort((a, b) => a.id - b.id)) ?? null;
+    };
+    const newest = commits.slice(-STATE_COMMITS).reverse().map((c) => c.sha);
+    const seen = new Set<string>();
+    for (const sha of newest) {
+      seen.add(sha);
+      const hit = await found(sha);
+      if (hit !== null) return hit;
+    }
+    // A force push removes commits from the PR, so the check may sit on a commit that the list no longer shows.
+    const data: { repository: { pullRequest: { timelineItems: { nodes: { beforeCommit: { oid: string } | null }[] } } } } =
+      await api.graphql(FORCE_PUSH_QUERY, { owner, repo, pr });
+    const removed = data.repository.pullRequest.timelineItems.nodes.reverse().flatMap((n) => (n.beforeCommit ? [n.beforeCommit.oid] : []));
+    for (const sha of [...new Set(removed)].filter((sha) => !seen.has(sha)).slice(0, STATE_COMMITS_MAX - newest.length)) {
+      const hit = await found(sha);
+      if (hit !== null) return hit;
+    }
+    return null;
+  }
 }
 
 function newestState(texts: string[]): unknown | null {
