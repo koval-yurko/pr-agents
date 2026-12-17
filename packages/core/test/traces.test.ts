@@ -48,3 +48,29 @@ test("a failing exporter does not stop the publish job", async (t) => {
   };
   await sendTrace(sampleContext(), sampleResult(), broken);
 });
+
+const experiment = { id: "e1", name: "abc push", datasetId: "ds1", itemId: "case-1", expectedOutput: { bugs: [{ path: "a.js", line: 3 }] } };
+
+test("with an experiment, the root span has the experiment and item attributes, and root_observation_id is its own span ID", async () => {
+  const exporter = new Keep();
+  const returned = await sendTrace(sampleContext(), sampleResult(), exporter, experiment);
+  const spans = exporter.getFinishedSpans();
+  const root = spans.find((s) => s.attributes["langfuse.observation.type"] === "agent")!;
+  const child = spans.find((s) => s !== root)!;
+  const rootId = root.spanContext().spanId;
+  assert.equal(returned, rootId);
+  for (const s of [root, child]) {
+    assert.equal(s.attributes["langfuse.experiment.id"], "e1");
+    assert.equal(s.attributes["langfuse.experiment.name"], "abc push");
+    assert.equal(s.attributes["langfuse.experiment.dataset.id"], "ds1");
+    assert.equal(s.attributes["langfuse.experiment.item.id"], "case-1");
+    assert.equal(s.attributes["langfuse.experiment.item.root_observation_id"], rootId);
+  }
+  assert.deepEqual(JSON.parse(String(root.attributes["langfuse.experiment.item.expected_output"])), experiment.expectedOutput);
+});
+
+test("without an experiment, no langfuse.experiment attribute is set", async () => {
+  const exporter = new Keep();
+  await sendTrace(sampleContext(), sampleResult(), exporter);
+  for (const s of exporter.getFinishedSpans()) assert.ok(!Object.keys(s.attributes).some((k) => k.startsWith("langfuse.experiment")));
+});

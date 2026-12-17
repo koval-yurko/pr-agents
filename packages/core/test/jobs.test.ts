@@ -295,7 +295,7 @@ function publishJob(result: AgentResult | string | null, over: Partial<PublishIn
     gh: fakeGh(r.add),
     store: fakeStore(r, down),
     remote: { url: "https://github.com/o/r.git", token: null },
-    sendTrace: r.add("sendTrace") as PublishInput["sendTrace"],
+    sendTrace: async (...args) => { await r.add("sendTrace")(...args); return null; },
     sendScores: r.add("sendScores") as PublishInput["sendScores"],
     ...over,
   };
