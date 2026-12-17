@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { withOpenCode as WithOpenCode } from "../packages/core/src/opencode.ts";
 import { reviewLocal } from "../packages/reviewer/src/local.ts";
-import { type EvalCase, loadCases, replay } from "./replay.ts";
+import { type EvalCase, loadCases, replay, selectCases } from "./replay.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "replay-test-"));
 after(() => rmSync(tmp, { recursive: true, force: true }));
@@ -92,4 +92,10 @@ test("the real reviewLocal checks out the worktree of a blobless clone", async (
   assert.equal(text, "two\n");
   assert.equal(r!.status, "error"); // the fake gives no review, so the case fails after its retry
   assert.match(r!.error!, /no result/);
+});
+
+test("--only runs only these cases", () => {
+  const all = ["a", "b", "c"].map((id) => mk(id));
+  assert.deepEqual(selectCases(all, "a,b".split(",")).map((c) => c.id), ["a", "b"]);
+  assert.equal(selectCases(all).length, 3);
 });

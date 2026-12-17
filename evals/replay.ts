@@ -34,8 +34,8 @@ async function twice<T>(job: () => Promise<T>): Promise<T> {
 
 async function cloneBare(url: string, dir: string): Promise<void> {
   // No prompt, so a wrong URL or a private repo fails instead of waiting for a password.
-  const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
-  await run("git", ["clone", "--quiet", "--bare", "--filter=blob:none", url, dir], { env, maxBuffer: 64 * 1024 * 1024 });
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", SSH_ASKPASS: "" };
+  await run("git", ["clone", "--quiet", "--bare", "--filter=blob:none", url, dir], { env, maxBuffer: 64 * 1024 * 1024, timeout: 10 * 60_000 });
 }
 
 export async function replay(cases: EvalCase[], opts: {
@@ -76,7 +76,7 @@ export async function replay(cases: EvalCase[], opts: {
             const findings = r.review.findings.map(({ path, line, severity, title }) => ({ path, line, severity, title }));
             return { id: c.id, status: "complete", error: null, findings, costUsd, traceId, ...last };
           }
-        } catch (e) { error = (e as Error).message; }
+        } catch (e) { error = (e as Error).message; last = { usage: noUsage(), context: null }; }
       }
     } catch (e) { error = `cannot clone ${c.repo}: ${(e as Error).message}`; }
     return { id: c.id, status: "error", error, findings: [], costUsd, traceId, ...last };
@@ -90,6 +90,10 @@ export async function replay(cases: EvalCase[], opts: {
   return results;
 }
 
+export function selectCases(cases: EvalCase[], only?: string[]): EvalCase[] {
+  return cases.filter((c) => !only || only.includes(c.id));
+}
+
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(name);
   return i < 0 ? undefined : process.argv[i + 1];
@@ -101,7 +105,7 @@ async function main(): Promise<number> {
   const out = arg("--out");
   if (!out) { console.error("usage: node evals/replay.ts --out <file> [--only <id,id>]"); return 2; }
   const only = arg("--only")?.split(",");
-  const cases = loadCases().filter((c) => !only || only.includes(c.id));
+  const cases = selectCases(loadCases(), only);
   const results = await replay(cases, { cacheDir: mkdtempSync(join(tmpdir(), "pr-agents-replay-")), modelApiKey: key });
   writeFileSync(out, JSON.stringify(results, null, 2));
   for (const r of results) console.log(`${r.id}: ${r.status}, ${r.findings.length} findings, $${r.costUsd.toFixed(4)}${r.error ? ` (${r.error})` : ""}`);
