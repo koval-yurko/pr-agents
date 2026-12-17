@@ -19,7 +19,8 @@ export interface SyncStore {
   decide(traceId: string, status: "confirmed" | "rejected"): Promise<void>;
   /** Does not change an existing row. */
   saveEvalCase(row: Omit<EvalCaseRow, "created_at">): Promise<void>;
-  removeEvalCase(failedCaseId: string): Promise<void>;
+  /** Returns the number of removed rows. */
+  removeEvalCase(failedCaseId: string): Promise<number>;
   unqueued(limit: number): Promise<FailedCaseRow[]>;
   markQueued(traceId: string, queueItemId: string): Promise<boolean>;
   /** Does not change existing rows, so a signal makes 1 candidate. */
@@ -45,7 +46,7 @@ export async function stewardCandidates(signals: SignalRow[]): Promise<FailedCas
   }));
 }
 
-export async function sync({ store, langfuse, queueCases }: SyncDeps): Promise<{ confirmed: number; rejected: number; queued: number }> {
+export async function sync({ store, langfuse, queueCases }: SyncDeps): Promise<{ confirmed: number; rejected: number; queued: number; failed: number }> {
   // 2 days, so 1 failed night loses no signal. The unique key keeps a second save out.
   await store.saveFailedCases(await stewardCandidates(await store.badStewardFixes(2)));
   const queued = await queueCases(await store.unqueued(50), { markQueued: store.markQueued });
@@ -57,29 +58,36 @@ export async function sync({ store, langfuse, queueCases }: SyncDeps): Promise<{
     const seen = latest.get(s.traceId);
     if (!seen || Date.parse(s.at) > Date.parse(seen.at)) latest.set(s.traceId, s);
   }
-  let confirmed = 0, rejected = 0;
+  let confirmed = 0, rejected = 0, failed = 0;
   for (const row of await store.cases([...latest.keys()])) {
     const { value } = latest.get(row.trace_id)!;
     if (row.status === value) continue;
     const caseId = `fc-${row.id.slice(0, 8)}`;
     // The row changes last, so a failure before it is done again by the next sync.
     if (value === "confirmed" && row.agent === "reviewer") {
+      // The insert would fail on each night and stop all later confirmations.
+      if (!row.base_sha || !row.head_sha) {
+        console.error(`::error::failed case ${row.id} has no base or head SHA, so it cannot become an eval case`);
+        failed++;
+        continue;
+      }
       const expected = row.expected as { bugs: EvalCaseRow["bugs"]; notBugs: EvalCaseRow["not_bugs"] };
       const evalCase = {
-        id: caseId, failed_case_id: row.id, agent: row.agent, repo: row.repo, pr: row.pr, base_sha: row.base_sha!, head_sha: row.head_sha!,
+        id: caseId, failed_case_id: row.id, agent: row.agent, repo: row.repo, pr: row.pr, base_sha: row.base_sha, head_sha: row.head_sha,
         title: row.title, bugs: expected.bugs, not_bugs: expected.notBugs,
       };
       await store.saveEvalCase(evalCase);
       await langfuse.upsertItems(DATASET, realCases([{ ...evalCase, created_at: "" }]));
     }
-    if (value === "rejected" && row.status === "confirmed" && row.agent === "reviewer") {
-      await store.removeEvalCase(row.id);
-      await langfuse.archiveItem(DATASET, caseId);
+    // Also for a candidate: an earlier sync can have saved the eval case and then failed before decide.
+    if (value === "rejected" && row.agent === "reviewer") {
+      const removed = await store.removeEvalCase(row.id);
+      if (row.status === "confirmed" || removed) await langfuse.archiveItem(DATASET, caseId);
     }
     await store.decide(row.trace_id, value);
     if (value === "confirmed") confirmed++; else rejected++;
   }
-  return { confirmed, rejected, queued };
+  return { confirmed, rejected, queued, failed };
 }
 
 export function supabaseStore(url: string, key: string): SyncStore {
@@ -107,7 +115,7 @@ export function supabaseStore(url: string, key: string): SyncStore {
       check("write eval_cases", await db.from("eval_cases").upsert(row, { onConflict: "id", ignoreDuplicates: true }).abortSignal(limit()));
     },
     async removeEvalCase(failedCaseId) {
-      check("delete eval_cases", await db.from("eval_cases").delete().eq("failed_case_id", failedCaseId).abortSignal(limit()));
+      return (check("delete eval_cases", await db.from("eval_cases").delete().eq("failed_case_id", failedCaseId).select("id").abortSignal(limit())) as unknown[]).length;
     },
     async unqueued(n) {
       return check("read failed_cases", await db.from("failed_cases").select("*").is("queue_item_id", null).order("created_at").limit(n).abortSignal(limit())) as FailedCaseRow[];
@@ -135,7 +143,7 @@ async function main(): Promise<number> {
     store: supabaseStore(SUPABASE_URL, SUPABASE_SERVICE_KEY), langfuse: { queueId: () => queueId(), queueScores, upsertItems, archiveItem }, queueCases,
   });
   console.log(`queued ${out.queued}, confirmed ${out.confirmed}, rejected ${out.rejected}`);
-  return 0;
+  return out.failed ? 1 : 0;
 }
 
 if (import.meta.main) {

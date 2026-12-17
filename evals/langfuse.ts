@@ -1,5 +1,5 @@
 // The Langfuse dataset of the eval cases and the scores of the experiment items.
-// Reads LANGFUSE_BASE_URL, LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY. No function throws, as sendScores, but queueScores.
+// Reads LANGFUSE_BASE_URL, LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY. Only queueScores throws.
 import type { EvalCase } from "./replay.ts";
 
 export const DATASET = "pr-agents-reviewer";
@@ -55,10 +55,13 @@ export async function queueScores(queueId: string): Promise<{ traceId: string; v
   do {
     const query = new URLSearchParams({ queueId, name: "failed_case", fields: "details,subject,annotation", limit: "100", ...(cursor ? { cursor } : {}) });
     const page = await call(`/api/public/v3/scores?${query}`) as {
-      data: { subject: { kind: string; id: string }; value: unknown; timestamp: string }[]; meta: { cursor?: string };
+      data: { subject: { kind: string; id: string }; value: unknown; timestamp: string; updatedAt: string }[]; meta: { cursor?: string };
     };
     for (const s of page.data) {
-      if (s.subject.kind === "trace" && (s.value === "confirmed" || s.value === "rejected")) out.push({ traceId: s.subject.id, value: s.value, at: s.timestamp });
+      if (s.subject.kind !== "trace" || (s.value !== "confirmed" && s.value !== "rejected")) continue;
+      // An edited annotation can keep its timestamp, so the later of the 2 times counts.
+      const at = Date.parse(s.updatedAt) > Date.parse(s.timestamp) ? s.updatedAt : s.timestamp;
+      out.push({ traceId: s.subject.id, value: s.value, at });
     }
     cursor = page.meta.cursor;
   } while (cursor);
