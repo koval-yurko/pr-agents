@@ -15,7 +15,7 @@ const gitIn = (cwd: string): Git => (args) =>
   execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
 
 /** The rules come from the base, as in a PR. */
-export function localRules(git: Git, base: string, head: string): Promise<Pick<ReviewInput, "rules" | "rulesLeftOut" | "reviewMdHash">> {
+export function localRules(git: Git, base: string, head: string): Promise<Pick<ReviewInput, "rules" | "rulesLeftOut" | "reviewMdHash" | "includesMissing">> {
   const lines = (args: string[]) => git(args).split("\n").filter(Boolean);
   return readRules({
     changedPaths: async () => lines(["diff", "--name-only", base, head]),

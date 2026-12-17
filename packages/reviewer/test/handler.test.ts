@@ -416,6 +416,12 @@ test("files over the size limit and rules that were left out are in the notes", 
   assert.match(long.notes[1]!, /: d+ and 1 more\.$/);
 });
 
+test("missing included files are named in the notes", async () => {
+  const { dir, context } = pr();
+  const { notes } = await review(context({ includesMissing: ["A.md", "B.md"] }), runner().oc, dir);
+  assert.ok(notes.includes("Included files that were not found: A.md, B.md."));
+});
+
 test("the final judgement gives an outcome for each known finding", async () => {
   const { dir, context } = pr();
   const statuses: KnownFinding["status"][] = ["open", "fixed", "withdrawn", "resolved_by_person"];

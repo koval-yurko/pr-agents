@@ -68,6 +68,8 @@ export const reviewInputSchema = z.strictObject({
   reviewMdHash: z.string().nullable(),
   // Whether the default branch is protected. Rules that lower the review count only then. Old artifacts have no field.
   rulesProtected: z.boolean().default(true),
+  // Files named in an include line of the root REVIEW.md that do not exist. Old artifacts have no field.
+  includesMissing: z.array(z.string()).default([]),
   // The review comments of writers at close. Untrusted text.
   comments: z.array(z.strictObject({ githubId: z.string(), by: personSchema, path, line, commitId: z.string(), body: z.string() })).max(30).default([]),
 });

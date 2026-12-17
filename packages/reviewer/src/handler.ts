@@ -146,6 +146,7 @@ export async function runReview(context: RunContext, oc: Runner, dir: string, no
       ...(ignored ? [`${ignored} generated or binary ${ignored > 1 ? "files were" : "file was"} not reviewed.`] : []),
       ...(leftOut.length ? [nameNote("Not reviewed, because the diff or the path is too long", leftOut)] : []),
       ...(input.rulesLeftOut.length ? [nameNote("Rules that were not used, because they are too large", input.rulesLeftOut)] : []),
+      ...(input.includesMissing.length ? [nameNote("Included files that were not found", input.includesMissing)] : []),
       ...(found.failed.length ? [nameNote("The search for bugs did not finish for these topics", found.failed)] : []),
       ...(failed ? [`Possible findings whose check failed: ${failed}.`] : []),
       ...(skipped ? [`Possible findings that were not checked because of the limits of a review: ${skipped}.`] : []),
