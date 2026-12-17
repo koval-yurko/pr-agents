@@ -65,7 +65,7 @@ The workflow `.github/workflows/eval.yml` replays the 10 planted-bug cases of `e
 
 **The result.** The job summary has the totals of the PR and of `master`, the cases that changed and a link to the experiment run in Langfuse (dataset `pr-agents-reviewer`). The row goes to `eval_runs`.
 
-**The cost.** 1 run of the 10 cases costs about $0.50 to $0.80. A failed PR adds a run of only the worse cases.
+**The cost.** 1 run of the 10 cases costs about $0.80 to $0.90 (seen in the first 2 runs). A failed PR adds a run of only the worse cases.
 
 **The secrets.** Set these in the `pr-agents` repo: `MODEL_API_KEY`, `LANGFUSE_BASE_URL`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`. The step "Secrets check" prints `set` or `empty` for each one, never the value. The review runs as the user `pr-agent` and sees only `MODEL_API_KEY`; a later step with the other keys writes the scores. A PR from a fork gets no secrets, so the job fails when a gate path changed. A maintainer then runs the eval with `workflow_dispatch` on the branch.
 
