@@ -33,6 +33,7 @@ test("an agent reads only its own artifacts, by ID", () => {
 
 const names = (value: unknown) => [...JSON.stringify(value).matchAll(/secrets\.(\w+)/g)].map((m) => m[1]);
 const tokens = (job: any) => (job.steps ?? []).filter((s: any) => s.uses?.startsWith("actions/create-github-app-token"));
+const DISPATCH_IF = "(inputs.agent == 'steward' && github.event_name == 'push') || (inputs.agent == 'reviewer' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'))";
 const asked = (step: any) => Object.fromEntries(Object.entries(step.with).filter(([k]) => k.startsWith("permission-")));
 
 test("the Reviewer collect token only reads, and the Steward one writes only labels and comments", () => {
@@ -51,7 +52,7 @@ test("the Reviewer collect token only reads, and the Steward one writes only lab
 test("contents: write is asked for 3 times: resolve, push and dispatch, each alone in its step", () => {
   const writers = jobs.flatMap((job) => tokens(job).filter((s: any) => s.with["permission-contents"] === "write").map((step: any) => ({ job, step })));
   assert.deepEqual(writers.map(({ job, step }) => [job === run.jobs.prepare ? "prepare" : job === execute.jobs.publish ? "publish" : "other", step.id, step.if, asked(step)]), [
-    ["prepare", "dispatch", "inputs.agent == 'steward' && github.event_name == 'push'", { "permission-contents": "write" }],
+    ["prepare", "dispatch", DISPATCH_IF, { "permission-contents": "write" }],
     ["publish", "resolve", "inputs.agent == 'reviewer'", { "permission-contents": "write" }],
     ["publish", "push", "inputs.agent == 'steward'", { "permission-contents": "write", "permission-actions": "write" }],
   ]);
@@ -64,7 +65,7 @@ test("contents: write is asked for 3 times: resolve, push and dispatch, each alo
   for (const token of jobs.flatMap(tokens)) assert.notDeepEqual(asked(token), {});
 });
 
-test("the dispatch token exists only for a push event of the Steward", () => {
+test("the dispatch token exists for a push of the Steward and for the nightly run of the Reviewer", () => {
   const users = run.jobs.prepare.steps.filter((s: any) => JSON.stringify(s).includes("steps.dispatch."));
   assert.deepEqual(users.map((s: any) => [s.id, s.env.SECOND_TOKEN]), [["prepare", "${{ steps.dispatch.outputs.token }}"]]);
   assert.equal(run.jobs.execute.with.own_app_ids, "${{ inputs.own_app_ids }}");
@@ -180,8 +181,7 @@ const event = (event_name: string, ev: object) => ({ event_name, repository: "o/
 
 test("a push, a dispatch and a label start only the steward job", () => {
   assert.deepEqual(thin.on.push, { branches: ["**"] });
-  assert.deepEqual(thin.on.repository_dispatch, { types: ["pr-agents-steward"] });
-  assert.ok(thin.on.pull_request.types.includes("labeled") && thin.on.pull_request.types.includes("unlabeled"));
+    assert.ok(thin.on.pull_request.types.includes("labeled") && thin.on.pull_request.types.includes("unlabeled"));
   const label = { name: "pr-agents-steward-watching" };
   for (const github of [
     event("push", { ref: "refs/heads/main" }),
@@ -350,4 +350,37 @@ test("the failed-cases workflow runs at night and by hand, with read access only
   // The read token of the job, to list the fix PRs. Only the sync step gets it.
   assert.equal(sync.env.GITHUB_TOKEN, "${{ github.token }}");
   assert.deepEqual(steps.filter((s) => JSON.stringify(s).includes("github.token")), [sync]);
+});
+
+// Evaluates the `if` of a thin-workflow job for an event. The expression syntax is a subset of JavaScript.
+const runs = (job: string, github: Record<string, unknown>) =>
+  new Function("github", "startsWith", `return (${String(thin.jobs[job].if)});`)(github, (a: string, b: string) => a.startsWith(b));
+const repo = { event_name: "x", repository: "o/r" };
+const dispatch = (action: string) => ({ ...repo, event_name: "repository_dispatch", event: { action } });
+
+test("the thin workflow has the nightly schedule and workflow_dispatch", () => {
+  assert.deepEqual(thin.on.schedule, [{ cron: "23 2 * * *" }]);
+  assert.ok("workflow_dispatch" in thin.on);
+});
+
+test("repository_dispatch has the types of the Steward, the judge and the retry", () => {
+  assert.deepEqual(thin.on.repository_dispatch.types, ["pr-agents-steward", "pr-agents-judge", "pr-agents-retry"]);
+});
+
+test("the reviewer job runs for schedule, workflow_dispatch, the judge and the retry, and not for push or the Steward dispatch", () => {
+  for (const name of ["schedule", "workflow_dispatch"]) assert.equal(runs("reviewer", { ...repo, event_name: name, event: {} }), true, name);
+  for (const action of ["pr-agents-judge", "pr-agents-retry"]) assert.equal(runs("reviewer", dispatch(action)), true, action);
+  assert.equal(runs("reviewer", dispatch("pr-agents-steward")), false);
+  assert.equal(runs("reviewer", { ...repo, event_name: "push", event: {} }), false);
+});
+
+test("the steward job runs only for the Steward dispatch, and not for schedule or workflow_dispatch", () => {
+  assert.equal(runs("steward", dispatch("pr-agents-steward")), true);
+  for (const action of ["pr-agents-judge", "pr-agents-retry"]) assert.equal(runs("steward", dispatch(action)), false, action);
+  for (const name of ["schedule", "workflow_dispatch"]) assert.equal(runs("steward", { ...repo, event_name: name, event: {} }), false, name);
+});
+
+test("the approvals job runs for none of schedule, workflow_dispatch and repository_dispatch", () => {
+  for (const name of ["schedule", "workflow_dispatch"]) assert.equal(runs("approvals", { ...repo, event_name: name, event: {} }), false, name);
+  for (const action of ["pr-agents-steward", "pr-agents-judge", "pr-agents-retry"]) assert.equal(runs("approvals", dispatch(action)), false, action);
 });

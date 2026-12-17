@@ -40,9 +40,18 @@ It looks for bugs, not for style. Each finding is a comment on its line. GitHub 
 
 - **Push:** it checks the open findings again, resolves the fixed ones and posts only new Important findings. When the PR has the same changes as before, it repeats nothing and uses no model. Exception: when an Important finding was resolved since then, it does 1 full review.
 - **Reply in a thread:** on the next push or review, it resolves the finding or answers 1 time.
-- **`@pr-agents review`:** a new full review.
+- **`@pr-agents review`:** a new full review. It keeps the subscription of the PR.
+- **`@pr-agents review always`:** a review now. Later pushes get a review in every mode, also with `reviewer.mode: manual` or `once`.
+- **`@pr-agents review once`:** a review now. Later pushes get none.
+- **`@pr-agents review stop`:** no review now. The Reviewer comments "Reviews of each push are stopped. `@pr-agents review always` starts them again." and copies the newest check to the same commit with the new subscription, so Approvals keeps its severity line. It uses no model. The final judgement at close runs in all cases. When the Reviewer cannot read the subscription of the PR, the repo mode decides.
 - **`@pr-agents feedback <text>`:** saves a note about the Reviewer. A 👎 on a finding counts too.
 - **Closed PR:** it judges if each finding was fixed, and sends the scores to the Langfuse dashboard "Reviewer".
+
+**Tips.** When a PR opens or becomes ready for review, the Reviewer posts 1 comment if no automatic review follows. With `reviewer.mode: manual` it says "Automatic reviews are off in this repo. Comment `@pr-agents review` for a review." When the author has no write access it says "No automatic review, because the author has no write access. A person with write access can comment `@pr-agents review`." A reopened PR, a draft and a fork PR get no tip. `reviewer.tips: false` turns the tips off.
+
+**Retry.** When a run of a new PR, a push, `@pr-agents review` or a close fails, the Reviewer starts it once more with 1 `repository_dispatch` event `pr-agents-retry`. The first check then says "A second attempt starts now." If the second run fails too, the check ends with "Comment `@pr-agents review` to run the review again." A cancelled run or an invalid result starts no retry. `review always` and `review once` start none either, because the retry would lose the subscription.
+
+**Nightly judge.** A run at 02:23 UTC (`schedule`, or `workflow_dispatch` by hand) finds PRs that closed in the last 30 days, had a Reviewer run and have no close run with the status `done`. A close run that started in the last 6 hours counts as done. It takes at most 5 PRs, the highest number first, and only while the monthly budget allows. For each PR it sends 1 `repository_dispatch` event `pr-agents-judge`, which starts a normal close run. So a missed close event, for example from a PR with a merge conflict, still gets its judgement.
 
 **Rule files.** It reads `CLAUDE.md`, `AGENTS.md` and `REVIEW.md` from the default branch, in the root and in the folders of the changed files. A PR cannot change the rules of its own review. Each list item under a heading "Always check" in `REVIEW.md` gets its own check. `REVIEW.md` can also limit the nits and name paths or categories to skip.
 
@@ -290,7 +299,7 @@ models:
   steward: { model: claude-sonnet-5-5 }
 capsUsd: { reviewer: 3, steward: 6, approvals: 1 } # for each run; you can only lower them
 monthlyCapUsd: 40 # for each repo and UTC month; you can only lower it
-reviewer: { mode: every_push } # once: no review after a push. manual: only `@pr-agents review`
+reviewer: { mode: every_push, tips: true } # mode once: no review after a push. manual: only `@pr-agents review`. tips: false posts no tip comment
 steward: { mode: auto } # manual: only after `@pr-agents fix` or the label. off: never
 ```
 
