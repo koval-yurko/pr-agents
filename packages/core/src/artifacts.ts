@@ -12,6 +12,7 @@ const MAX_BYTES = 5_000_000;
 export const TRIGGERS = [
   "pr_opened", "pr_pushed", "pr_edited", "pr_closed", "review", "review_comment",
   "ci_completed", "reviewer_result", "command", "suggest", "conflict", "label_added", "label_removed",
+  "nightly", "retry",
 ] as const;
 export type Trigger = (typeof TRIGGERS)[number];
 
@@ -48,6 +49,8 @@ export const contextSchema = z.strictObject({
   config: configSchema,
   agentVersion: z.string(),
   traceId: z.string(),
+  /** 2: this run is the one retry of a failed run. */
+  attempt: z.literal(2).optional(),
   state: z.unknown(),
   /** A push by a person started this run. */
   push: z.strictObject({ before: z.string(), after: z.string() }).optional(),
