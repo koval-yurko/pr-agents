@@ -208,6 +208,22 @@ test("a nightly steward run calls learnedRules and starts no agent job", async (
   assert.deepEqual(reads, ["o/r"]);
 });
 
+test("the nightly run passes the level and the protection to learnedRules", async () => {
+  const old = { id: "abcdef12-0000-4000-8000-000000000000", repo: "o/r", kind: "always_check", text: "Always check Y", status: "active", pr: null,
+    active_at: "2026-01-01T00:00:00Z", last_matched_at: null, created_at: "2026-01-01T00:00:00Z", support: [] };
+  const run = async (configVariable: string | null, prot: boolean) => {
+    const updates: unknown[] = [];
+    const { input } = setup({ agent: "steward", eventName: "schedule", payload: {}, configVariable },
+      { defaultBranchProtected: async () => prot, defaultBranchFile: async (path: string) => (path === "REVIEW.md" ? "- x <!-- pr-agents-rule:abcdef12 -->\n" : null), openFilePr: async () => 7, prOutcome: async () => "open" as const },
+      { candidateRules: async () => [old] as any, updateCandidateRule: async (_id: string, p: any) => (updates.push(p), true) });
+    await prepare(input);
+    return updates;
+  };
+  assert.deepEqual(Object.keys((await run("reviewer:\n  level: quick", true))[0] as object), ["last_matched_at"]);
+  assert.deepEqual(await run(null, true), [{ status: "removing", pr: 7 }]);
+  assert.deepEqual(await run(null, false), [{ status: "removing", pr: 7 }]);
+});
+
 test("steward mode off skips learned rules", async () => {
   const { input, reads } = stewardNight("steward:\n  mode: off");
   assert.deepEqual(await prepare(input), { run: "false" });

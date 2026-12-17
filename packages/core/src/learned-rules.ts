@@ -1,3 +1,4 @@
+import type { Level } from "./config.ts";
 import { learnedId } from "./findings.ts";
 import type { GitHub } from "./github.ts";
 import { supportCount, type CandidateRule, type Store } from "./store.ts";
@@ -43,6 +44,9 @@ export async function learnedRules(input: {
   gh: Pick<GitHub, "defaultBranchFile" | "openFilePr" | "prOutcome">;
   store: Pick<Store, "candidateRules" | "updateCandidateRule">;
   now: Date;
+  /** The Reviewer level and the branch protection decide which rules can match at all. */
+  level: Level;
+  rulesProtected: boolean;
 }): Promise<void> {
   const { gh, store, now } = input;
   const at = now.toISOString();
@@ -78,9 +82,11 @@ export async function learnedRules(input: {
       if (!await store.updateCandidateRule(next.id, { status: "proposed", pr })) console.warn(`::warning::The learned-rule PR #${pr} opened, but its status was not saved`);
       return;
     }
-    // shortcut: at level `quick` no "Always check" lens runs, and on an unprotected default branch no `skip` rule can match, so such rules get a removal PR after 90 days; upgrade by passing the level and the protection to the nightly run.
     const idle = rows.filter((r) => r.status === "active" && now.getTime() - newest(r) > IDLE_DAYS * DAY_MS).sort((a, b) => newest(a) - newest(b));
-    for (const r of idle) {
+    // A rule that could not match gets no removal PR: its 90 days start again from today.
+    const canMatch = (r: CandidateRule) => (r.kind === "skip" ? input.rulesProtected : input.level !== "quick");
+    for (const r of idle.filter((r) => !canMatch(r))) await store.updateCandidateRule(r.id, { last_matched_at: at });
+    for (const r of idle.filter(canMatch)) {
       const text = removeLearnedRule(await gh.defaultBranchFile("REVIEW.md") ?? "", r.id.slice(0, 8));
       if (text === null) {
         await store.updateCandidateRule(r.id, { status: "removed" });

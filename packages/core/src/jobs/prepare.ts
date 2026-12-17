@@ -28,7 +28,7 @@ export interface PrepareInput {
   configVariable: string | null;
   contextDir: string;
   gh: Pick<GitHub, "pr" | "prForSha" | "permission" | "defaultBranchFile" | "readState" | "react" | "comment" | "checkRun"> & Partial<StewardPrepareGitHub>
-    & Partial<Pick<GitHub, "dispatch" | "closedPrs" | "newestCheck" | "openFilePr" | "prOutcome">>;
+    & Partial<Pick<GitHub, "dispatch" | "closedPrs" | "newestCheck" | "openFilePr" | "prOutcome" | "defaultBranchProtected">>;
   /** `watch` and `saveWatch` are needed for the Steward only, `unjudgedPrs` for the nightly judge only. */
   store: Pick<Store, "monthCost" | "startRun"> & Partial<Pick<Store, "watch" | "saveWatch" | "unjudgedPrs" | "candidateRules" | "updateCandidateRule">>;
   handlers?: Record<string, Handler>;
@@ -66,8 +66,12 @@ export async function prepare(input: PrepareInput): Promise<Record<string, strin
         monthlyCapUsd: (await readConfig()).monthlyCapUsd, now: new Date(),
       });
     }
-    if (agent === "steward" && (await readConfig()).steward.mode !== "off") {
-      await learnedRules({ repo: input.repo, gh: gh as Pick<GitHub, "defaultBranchFile" | "openFilePr" | "prOutcome">, store: store as Pick<Store, "candidateRules" | "updateCandidateRule">, now: new Date() });
+    const config = agent === "steward" ? await readConfig() : null;
+    if (config && config.steward.mode !== "off") {
+      await learnedRules({
+        repo: input.repo, gh: gh as Pick<GitHub, "defaultBranchFile" | "openFilePr" | "prOutcome">, store: store as Pick<Store, "candidateRules" | "updateCandidateRule">, now: new Date(),
+        level: config.reviewer.level, rulesProtected: (await gh.defaultBranchProtected?.()) ?? false,
+      });
     }
     return skip("the nightly run starts no agent job");
   }

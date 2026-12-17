@@ -49,7 +49,7 @@ const row = (over: Partial<CandidateRule> = {}): CandidateRule => ({
   support: [1, 2, 3].map((pr) => ({ failedCaseId: `f${pr}`, pr, url: `https://github.com/o/r/pull/${pr}` })), ...over,
 });
 
-function setup(rows: CandidateRule[] | null, outcome: "open" | "merged" | "closed" = "open", md: string | null = "# R\n", o: { saved?: boolean; openFails?: boolean } = {}) {
+function setup(rows: CandidateRule[] | null, outcome: "open" | "merged" | "closed" = "open", md: string | null = "# R\n", o: { saved?: boolean; openFails?: boolean; level?: "quick" | "standard" | "deep"; rulesProtected?: boolean } = {}) {
   const opened: any[] = [];
   const updates: [string, any][] = [];
   const gh = {
@@ -58,7 +58,7 @@ function setup(rows: CandidateRule[] | null, outcome: "open" | "merged" | "close
     prOutcome: async () => outcome,
   };
   const store = { candidateRules: async () => rows, updateCandidateRule: async (id: string, p: any) => (updates.push([id, p]), o.saved !== false) };
-  return { opened, updates, run: () => learnedRules({ repo: "o/r", gh, store, now }) };
+  return { opened, updates, run: () => learnedRules({ repo: "o/r", gh, store, now, level: o.level ?? "standard", rulesProtected: o.rulesProtected ?? true }) };
 }
 
 test("support from 3 PRs opens 1 PR and sets proposed", async () => {
@@ -166,4 +166,24 @@ test("the removal starts after more than 90 days, not at exactly 90", async () =
   const b = setup([row({ status: "active", active_at: at(91), last_matched_at: null })], "open", md);
   await b.run();
   assert.equal(b.opened.length, 1);
+});
+
+test("a rule that could not match gets no removal PR, and its 90 days start again", async () => {
+  const md = `- x ${marker}\n`;
+  const quick = setup([row({ ...old, kind: "always_check" })], "open", md, { level: "quick" });
+  await quick.run();
+  assert.deepEqual([quick.opened, quick.updates], [[], [[ID, { last_matched_at: now.toISOString() }]]]);
+  const open = setup([row(old)], "open", md, { rulesProtected: false });
+  await open.run();
+  assert.deepEqual([open.opened, open.updates], [[], [[ID, { last_matched_at: now.toISOString() }]]]);
+});
+
+test("a rule that could match still gets its removal PR", async () => {
+  const md = `- x ${marker}\n`;
+  const skipQuick = setup([row(old)], "open", md, { level: "quick" });
+  await skipQuick.run();
+  assert.equal(skipQuick.opened.length, 1);
+  const checkOpen = setup([row({ ...old, kind: "always_check" })], "open", md, { rulesProtected: false });
+  await checkOpen.run();
+  assert.equal(checkOpen.opened.length, 1);
 });
