@@ -133,10 +133,11 @@ jobs:
       - name: Agent
         run: >-
           sudo --preserve-env=MODEL_API_KEY -u pr-agent -H
-          env PATH="$PATH" CONTEXT_DIR=/opt/pr-agents-context RESULT_DIR=/home/pr-agent/result PR_DIR=/home/pr-agent/pr
+          env PATH="$PATH" PR_AGENTS_TEST_FAIL="$PR_AGENTS_TEST_FAIL" CONTEXT_DIR=/opt/pr-agents-context RESULT_DIR=/home/pr-agent/result PR_DIR=/home/pr-agent/pr
           node /opt/pr-agents/packages/core/src/jobs/agent.ts
         env:
           MODEL_API_KEY: ${{ secrets.model_api_key }}
+          PR_AGENTS_TEST_FAIL: ${{ vars.PR_AGENTS_TEST_FAIL }} # test only: a variable of the caller repo, empty in normal repos
       # Before upload-artifact and the post steps: they get ACTIONS_RUNTIME_TOKEN.
       - name: Stop the agent
         if: always()

@@ -13,6 +13,8 @@ export interface AgentInput {
   modelApiKey: string;
   handlers?: Record<string, Handler>;
   withOpenCode?: typeof realWithOpenCode;
+  /** Test only: the repo variable PR_AGENTS_TEST_FAIL. Its agent fails the first attempt, so a live test can prove the retry. */
+  testFail?: string;
 }
 
 /** Untrusted job: the only secret here is the model key. */
@@ -29,6 +31,9 @@ export async function runAgent(input: AgentInput): Promise<void> {
   // A failed result is on disk from the start, so a killed job still reports its cost.
   const saveFailed = (usage: Usage) => save({ status: "failed", actions: [], usage });
   saveFailed({ costUsd: 0, estimated: false, sessions: [] });
+  if (input.testFail && input.testFail === context.agent && !context.attempt) {
+    throw new Error(`test fault: PR_AGENTS_TEST_FAIL=${input.testFail} fails the first attempt`);
+  }
 
   const handler = handlers[handlerKey(context)];
   if (!handler) throw new Error("there is no handler for this run");
@@ -54,6 +59,6 @@ if (import.meta.main) {
     console.error("The run reached its time limit.");
     process.exit(1);
   }, TIME_LIMIT_MS).unref();
-  await runAgent({ contextDir: env.CONTEXT_DIR!, resultDir: env.RESULT_DIR!, prDir: env.PR_DIR!, modelApiKey: env.MODEL_API_KEY! });
+  await runAgent({ contextDir: env.CONTEXT_DIR!, resultDir: env.RESULT_DIR!, prDir: env.PR_DIR!, modelApiKey: env.MODEL_API_KEY!, testFail: env.PR_AGENTS_TEST_FAIL });
   process.exit(0);
 }

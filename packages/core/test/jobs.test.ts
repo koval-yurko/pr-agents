@@ -355,6 +355,24 @@ async function agentJob(handler: Handler["run"], open = asWithOpenCode(async (_o
   return { result: readArtifact(resultDir, "result"), error };
 }
 
+test("PR_AGENTS_TEST_FAIL fails only the first attempt of its agent", async () => {
+  const run = async (testFail: string | undefined, over: Partial<RunContext> = {}) => {
+    const contextDir = dir(), resultDir = dir();
+    writeArtifact(contextDir, "context", sampleContext(over));
+    let ran = false;
+    const handlers = { "command:ping": { stage: "suggest" as const, run: async () => ((ran = true), { actions: [] }) } };
+    const open = asWithOpenCode(async (_o, fn) => ({ value: await fn({}), status: "done", usage: usage(0) }));
+    const error = await runAgent({ contextDir, resultDir, prDir: "/pr", modelApiKey: "k", withOpenCode: open, handlers, testFail }).then(() => undefined, (e) => e);
+    return { ran, status: readArtifact(resultDir, "result").status, error };
+  };
+  const failed = await run("reviewer");
+  assert.deepEqual([failed.ran, failed.status], [false, "failed"]);
+  assert.match((failed.error as Error).message, /test fault/);
+  for (const [testFail, over] of [[undefined, {}], ["", {}], ["steward", {}], ["reviewer", { attempt: 2 as const }]] as const) {
+    assert.deepEqual(await run(testFail, over), { ran: true, status: "done", error: undefined });
+  }
+});
+
 test("agent writes the actions, the state and the cost, without the key", async () => {
   const { result, error } = await agentJob(async () => ({ actions: [{ type: "comment", body: "key sk-1" }], state: { n: 1 } }));
   assert.equal(error, undefined);
