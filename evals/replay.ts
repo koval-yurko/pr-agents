@@ -38,8 +38,18 @@ async function twice<T>(job: () => Promise<T>): Promise<T> {
 // No prompt, so a wrong URL or a private repo fails instead of waiting for a password.
 const gitEnv = () => ({ ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", SSH_ASKPASS: "" });
 
-export async function cloneBare(url: string, dir: string): Promise<void> {
-  await run("git", ["clone", "--quiet", "--bare", "--filter=blob:none", url, dir], { env: gitEnv(), maxBuffer: 64 * 1024 * 1024, timeout: 10 * 60_000 });
+export async function cloneBare(url: string, dir: string, timeout = 10 * 60_000): Promise<void> {
+  await run("git", ["clone", "--quiet", "--bare", "--filter=blob:none", url, dir], { env: gitEnv(), maxBuffer: 64 * 1024 * 1024, timeout });
+}
+
+/** Whether the replay can fetch the pull ref of a PR. The cwd is outside any checkout, so no saved token is used. */
+export async function pullReadable(repo: string, pr: number, url = `https://github.com/${repo}`): Promise<boolean> {
+  try {
+    await run("git", ["ls-remote", "--exit-code", url, `refs/pull/${pr}/head`], { env: gitEnv(), cwd: tmpdir(), timeout: 30_000 });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** 1 fetch for all PRs of a repo: the branch of a merged PR is often deleted, its pull ref stays. */
@@ -56,7 +66,7 @@ export async function replay(cases: EvalCase[], opts: {
   const prs = new Map<string, number[]>();
   for (const c of cases) if (c.pr !== null) prs.set(c.repo, [...new Set([...(prs.get(c.repo) ?? []), c.pr])]);
   // The folder of the clone, and whether its pull refs are there. A failed fetch fails only the cases with a PR.
-  const clones = new Map<string, Promise<{ dir: string; pulls: boolean }>>();
+  const clones = new Map<string, Promise<{ dir: string; pullError: string | null }>>();
   const clone = (repo: string) => {
     let p = clones.get(repo);
     if (!p) {
@@ -65,8 +75,10 @@ export async function replay(cases: EvalCase[], opts: {
       let n = 0;
       p = twice(async () => { const d = n++ ? `${dir}-retry` : dir; await cloneBare(url(repo), d); return d; }).then(async (d) => {
         const numbers = prs.get(repo);
-        if (!numbers) return { dir: d, pulls: true };
-        return twice(() => fetchPulls(d, numbers)).then(() => ({ dir: d, pulls: true }), () => ({ dir: d, pulls: false }));
+        if (!numbers) return { dir: d, pullError: null };
+        // The first line of the git error, so the case names why.
+        return twice(() => fetchPulls(d, numbers)).then(() => ({ dir: d, pullError: null }),
+          (e: { stderr?: string; message: string }) => ({ dir: d, pullError: (e.stderr || e.message).trim().split("\n")[0]! }));
       });
       clones.set(repo, p);
     }
@@ -82,7 +94,7 @@ export async function replay(cases: EvalCase[], opts: {
     try {
       const cloned = await clone(c.repo);
       repoDir = cloned.dir;
-      if (c.pr !== null && !cloned.pulls) error = `cannot fetch pull/${c.pr}/head of ${c.repo}`;
+      if (c.pr !== null && cloned.pullError !== null) error = `cannot fetch pull/${c.pr}/head of ${c.repo}: ${cloned.pullError}`;
     } catch (e) { error = `cannot clone ${c.repo}: ${(e as Error).message}`; }
     if (!error) {
       for (let i = 0; i < ATTEMPTS; i++) {

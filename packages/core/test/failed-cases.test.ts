@@ -60,7 +60,7 @@ const closeOf = (input: Partial<ReviewInput>) => {
   return { context, input: context.input as ReviewInput };
 };
 const down = (by: Person) => sampleKnown({ reactions: [{ githubId: "R1", by, value: "down" }] });
-const comment = (body = "This breaks the cart.") => ({ githubId: "PRRC_1", by: writer, path: "src/cart.js", line: 9, body });
+const comment = (body = "This breaks the cart.") => ({ githubId: "PRRC_1", by: writer, path: "src/cart.js", line: 9, commitId: "c".repeat(40), body });
 
 test("a writer thumbs down on a not_fixed finding makes a wrong-finding candidate", async () => {
   const { context, input } = closeOf({ known: [down(writer)] });
@@ -98,8 +98,8 @@ test("a fixed finding with a thumbs down makes no candidate", async () => {
 test("a missed comment makes a missed-bug candidate", async () => {
   const { context, input } = closeOf({ comments: [comment()] });
   const rows = await closeCandidates(context, input, [], [{ commentId: "PRRC_1", reason: "No finding covers it." }]);
-  assert.deepEqual(rows.map(({ source, key, finding_id, expected, evidence }) => ({ source, key, finding_id, expected, evidence })), [{
-    source: "missed_comment", key: "comment:PRRC_1", finding_id: null,
+  assert.deepEqual(rows.map(({ source, key, finding_id, head_sha, expected, evidence }) => ({ source, key, finding_id, head_sha, expected, evidence })), [{
+    source: "missed_comment", key: "comment:PRRC_1", finding_id: null, head_sha: "c".repeat(40),
     expected: { bugs: [{ path: "src/cart.js", line: 9, description: "This breaks the cart." }], notBugs: [] },
     evidence: { comment: "This breaks the cart.", reason: "No finding covers it." },
   }]);

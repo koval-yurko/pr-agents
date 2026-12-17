@@ -9,7 +9,7 @@ import { fakeRunner, sampleKnown } from "./samples.ts";
 
 const context = sampleContext();
 const comment = (githubId: string, body = "B"): PrComment =>
-  ({ githubId, by: { login: "ann", isBot: false, permission: "write" }, path: "src/a.ts", line: 5, body });
+  ({ githubId, by: { login: "ann", isBot: false, permission: "write" }, path: "src/a.ts", line: 5, commitId: "c1", body });
 const answer = (...comments: object[]) => ({ comments: comments.map((c) => ({ id: "c1", bug: true, coveredBy: null, reason: "R", ...c })) });
 const finding = sampleKnown();
 

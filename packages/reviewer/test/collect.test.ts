@@ -28,7 +28,7 @@ const finding = (id: string): CheckFinding => ({
   id, run: "r0", severity: "nit", category: "api", path: "b.ts", line: 2, title: "T", detail: "D", status: "open",
 });
 
-type Comment = { githubId: string; login: string; isBot: boolean; path: string; line: number; body: string };
+type Comment = { githubId: string; login: string; isBot: boolean; path: string; line: number; commitId: string; body: string };
 function fakeGh(over: { threads?: Thread[]; state?: unknown; merged?: boolean; perms?: Record<string, string>; comments?: Comment[] } = {}) {
   const asked: string[] = [];
   const commentCalls: number[] = [];
@@ -196,7 +196,7 @@ test("the comments that strangers can write keep context.json under its limit", 
 });
 
 const comment = (githubId: string, login: string, over: Partial<Comment> = {}): Comment =>
-  ({ githubId, login, isBot: false, path: "a.ts", line: 4, body: `text ${githubId}`, ...over });
+  ({ githubId, login, isBot: false, path: "a.ts", line: 4, commitId: "c0", body: `text ${githubId}`, ...over });
 
 test("collect at close keeps only the review comments of writers", async () => {
   const { gh, commentCalls } = fakeGh({
@@ -208,6 +208,7 @@ test("collect at close keeps only the review comments of writers", async () => {
   assert.deepEqual(commentCalls, [7]);
   assert.equal(input.comments.length, 1);
   assert.equal(input.comments[0]!.githubId, "C1");
+  assert.equal(input.comments[0]!.commitId, "c0");
   assert.deepEqual(input.comments[0]!.by, { login: "wes", isBot: false, permission: "write" });
   assert.ok(input.comments[0]!.body.length <= 1000);
 });

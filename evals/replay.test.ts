@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { withOpenCode as WithOpenCode } from "../packages/core/src/opencode.ts";
 import { reviewLocal } from "../packages/reviewer/src/local.ts";
-import { type EvalCase, loadCases, replay, selectCases } from "./replay.ts";
+import { type EvalCase, loadCases, pullReadable, replay, selectCases } from "./replay.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "replay-test-"));
 after(() => rmSync(tmp, { recursive: true, force: true }));
@@ -93,7 +93,7 @@ test("a case whose pull ref cannot be fetched gets an error that names the PR", 
   const review = (async () => { calls++; return result(null); }) as unknown as typeof reviewLocal;
   const out = await replay([mk("a", "good", 99), mk("b", "good", 7), mk("c")], opts(review));
   assert.deepEqual(out.map((r) => r.status), ["error", "error", "complete"]);
-  assert.match(out[0]!.error!, /^cannot fetch pull\/99\/head of good/);
+  assert.match(out[0]!.error!, /^cannot fetch pull\/99\/head of good: .*refs\/pull\/99\/head/);
   assert.match(out[1]!.error!, /^cannot fetch pull\/7\/head of good/);
   assert.equal(calls, 1);
 });
@@ -135,4 +135,10 @@ test("--only runs only these cases", () => {
   const all = ["a", "b", "c"].map((id) => mk(id));
   assert.deepEqual(selectCases(all, "a,b".split(",")).map((c) => c.id), ["a", "b"]);
   assert.equal(selectCases(all).length, 3);
+});
+
+test("pullReadable reads the pull ref without a token", async () => {
+  assert.equal(await pullReadable("good", 7, `file://${src}`), true);
+  assert.equal(await pullReadable("good", 99, `file://${src}`), false);
+  assert.equal(await pullReadable("bad", 7, `file://${join(tmp, "missing")}`), false);
 });

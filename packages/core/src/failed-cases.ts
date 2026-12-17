@@ -71,8 +71,8 @@ export async function closeCandidates(
   context: RunContext, input: ReviewInput, outcomes: FinalOutcome[], missed: { commentId: string; reason: string }[],
 ): Promise<FailedCaseRow[]> {
   const { repo, pr } = context;
-  const row = async (source: FailedCaseRow["source"], key: string, rest: Pick<FailedCaseRow, "finding_id" | "expected" | "evidence">): Promise<FailedCaseRow> => ({
-    repo, pr: pr.number, source, key, agent: "reviewer", ...rest, base_sha: pr.baseSha, head_sha: pr.headSha, title: cut(pr.title, 200),
+  const row = async (source: FailedCaseRow["source"], key: string, rest: Pick<FailedCaseRow, "finding_id" | "expected" | "evidence" | "head_sha">): Promise<FailedCaseRow> => ({
+    repo, pr: pr.number, source, key, agent: "reviewer", base_sha: pr.baseSha, ...rest, title: cut(pr.title, 200),
     review_trace_id: context.traceId, trace_id: await createTraceId(`failed-case:${repo}#${pr.number}:${source}:${key}`), queue_item_id: null,
   });
   const rows: FailedCaseRow[] = [];
@@ -83,15 +83,16 @@ export async function closeCandidates(
     const down = f.reactions.some((r) => r.value === "down" && isWriter(r.by));
     if (!down && !(o.disputed && replies.length)) continue;
     rows.push(await row("wrong_finding", f.id, {
-      finding_id: f.id, expected: { bugs: [], notBugs: [{ path: f.path, line: f.line }] },
+      finding_id: f.id, head_sha: pr.headSha, expected: { bugs: [], notBugs: [{ path: f.path, line: f.line }] },
       evidence: { finding: cut(f.title, 1000), replies: replies.map((r) => cut(r.body, 1000)) },
     }));
   }
   for (const m of missed) {
     const c = input.comments.find((c) => c.githubId === m.commentId && isWriter(c.by));
     if (!c) continue;
+    // The bug was in the commit of the comment; the final head may have fixed it already.
     rows.push(await row("missed_comment", `comment:${c.githubId}`, {
-      finding_id: null, expected: { bugs: [{ path: c.path, line: c.line, description: cut(c.body, 300) }], notBugs: [] },
+      finding_id: null, head_sha: c.commitId, expected: { bugs: [{ path: c.path, line: c.line, description: cut(c.body, 300) }], notBugs: [] },
       evidence: { comment: cut(c.body, 1000), reason: cut(m.reason, 1000) },
     }));
   }

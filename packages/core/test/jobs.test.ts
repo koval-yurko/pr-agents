@@ -685,7 +685,7 @@ const disputedClose = () => {
   const known = sampleKnown({ reactions: [{ githubId: "REA_1", by: person("ann"), value: "down" }] });
   const context = reviewContext({
     reviewed: true, merged: true, known: [known], reviewMdHash: "h1",
-    comments: [{ githubId: "PRRC_1", by: person("ann"), path: "src/a.js", line: 3, body: "Bug here." }],
+    comments: [{ githubId: "PRRC_1", by: person("ann"), path: "src/a.js", line: 3, commitId: "c1", body: "Bug here." }],
   }, { trigger: "pr_closed" });
   const result = reviewed({ kind: "final", outcomes: [{ id: A, outcome: "not_fixed", reason: "", disputed: false }], missed: [{ commentId: "PRRC_1", reason: "x" }] });
   return { context, result };

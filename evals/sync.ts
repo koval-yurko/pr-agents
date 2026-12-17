@@ -1,5 +1,5 @@
-// The nightly sync of the failed cases: makes candidates from bad Steward fixes and fix PRs, queues the rows that are not in the
-// Langfuse queue yet, and applies the scores that people set in the queue. Only a confirmed score makes an eval case.
+// The nightly sync of the failed cases: applies the scores that people set in the Langfuse queue, makes candidates from bad
+// Steward fixes and fix PRs, and queues the rows that are not in the queue yet. Only a confirmed score makes an eval case.
 // node evals/sync.ts. Reads SUPABASE_URL, SUPABASE_SERVICE_KEY, the LANGFUSE_* keys and GITHUB_TOKEN (optional). Exit 1 after an error.
 import { createClient } from "@supabase/supabase-js";
 import { createTraceId } from "@langfuse/tracing";
@@ -9,6 +9,7 @@ import type { FailedCaseRow } from "../packages/core/src/store.ts";
 import { type EvalCaseRow, realCases } from "./cases.ts";
 import { missedFixes } from "./fixes.ts";
 import { archiveItem, DATASET, queueScores, upsertItems } from "./langfuse.ts";
+import { pullReadable } from "./replay.ts";
 
 type Status = "candidate" | "confirmed" | "rejected";
 export type FailedCase = FailedCaseRow & { id: string; status: Status };
@@ -38,6 +39,8 @@ export interface SyncDeps {
   queueCases: typeof queueCases;
   /** Saves the candidates of the fix PRs. */
   missedFixes: (store: SyncStore) => Promise<void>;
+  /** Whether the replay can fetch the PR head without a token. */
+  canReadPull: (repo: string, pr: number) => Promise<boolean>;
 }
 
 export async function stewardCandidates(signals: SignalRow[]): Promise<FailedCaseRow[]> {
@@ -51,11 +54,8 @@ export async function stewardCandidates(signals: SignalRow[]): Promise<FailedCas
   }));
 }
 
-export async function sync({ store, langfuse, queueCases, missedFixes }: SyncDeps): Promise<{ confirmed: number; rejected: number; queued: number; failed: number }> {
-  // 2 days, so 1 failed night loses no signal. The unique key keeps a second save out.
-  await store.saveFailedCases(await stewardCandidates(await store.badStewardFixes(2)));
-  await missedFixes(store);
-  const queued = await queueCases(await store.unqueued(50), { markQueued: store.markQueued });
+export async function sync({ store, langfuse, queueCases, missedFixes, canReadPull }: SyncDeps): Promise<{ confirmed: number; rejected: number; queued: number; failed: number }> {
+  // The scores go first, so a slow or failed fix-PR step does not hold them back.
   const id = await langfuse.queueId();
   if (!id) throw new Error("the Langfuse queue is missing or did not answer");
   // shortcut: reads all scores of the queue each night; read only new ones when the queue has thousands.
@@ -77,6 +77,12 @@ export async function sync({ store, langfuse, queueCases, missedFixes }: SyncDep
         failed++;
         continue;
       }
+      // A private or deleted repo would turn the eval check red for every PR. A later sync tries again.
+      if (!await canReadPull(row.repo, row.pr)) {
+        console.error(`::error::failed case ${row.id} cannot become an eval case: pull/${row.pr}/head of ${row.repo} cannot be read without a token`);
+        failed++;
+        continue;
+      }
       const expected = row.expected as { bugs: EvalCaseRow["bugs"]; notBugs: EvalCaseRow["not_bugs"] };
       const evalCase = {
         id: caseId, failed_case_id: row.id, agent: row.agent, repo: row.repo, pr: row.pr, base_sha: row.base_sha, head_sha: row.head_sha,
@@ -93,6 +99,10 @@ export async function sync({ store, langfuse, queueCases, missedFixes }: SyncDep
     await store.decide(row.trace_id, value);
     if (value === "confirmed") confirmed++; else rejected++;
   }
+  // 2 days, so 1 failed night loses no signal. The unique key keeps a second save out.
+  await store.saveFailedCases(await stewardCandidates(await store.badStewardFixes(2)));
+  await missedFixes(store);
+  const queued = await queueCases(await store.unqueued(50), { markQueued: store.markQueued });
   return { confirmed, rejected, queued, failed };
 }
 
@@ -154,7 +164,7 @@ async function main(): Promise<number> {
   if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) { console.error("SUPABASE_URL and SUPABASE_SERVICE_KEY must be set"); return 1; }
   const out = await sync({
     store: supabaseStore(SUPABASE_URL, SUPABASE_SERVICE_KEY), langfuse: { queueId: () => queueId(), queueScores, upsertItems, archiveItem }, queueCases,
-    missedFixes: (store) => missedFixes(store, { token: process.env.GITHUB_TOKEN ?? "" }),
+    missedFixes: (store) => missedFixes(store, { token: process.env.GITHUB_TOKEN ?? "" }), canReadPull: (repo, pr) => pullReadable(repo, pr),
   });
   console.log(`queued ${out.queued}, confirmed ${out.confirmed}, rejected ${out.rejected}`);
   return out.failed ? 1 : 0;

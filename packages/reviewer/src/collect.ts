@@ -71,7 +71,7 @@ export async function collectReview(context: RunContext, gh: GitHub, appSlug: st
       if (comments.length >= MAX_COMMENTS) break;
       if (replies.has(c.githubId)) continue;
       const by = await person(c.login, c.isBot);
-      if (isWriter(by)) comments.push({ githubId: c.githubId, by, path: c.path, line: c.line, body: cut(c.body, 1000) });
+      if (isWriter(by)) comments.push({ githubId: c.githubId, by, path: c.path, line: c.line, commitId: c.commitId, body: cut(c.body, 1000) });
     }
   }
 

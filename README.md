@@ -77,18 +77,19 @@ A failed case is a mistake of an agent that a person confirms. A confirmed Revie
 
 **The 4 sources.** Only people with write access count; a bot never does.
 - **Wrong finding.** A finding is not fixed when the PR closes, and a writer gave it a 👎 or a reply that disputes it.
-- **Missed bug from a comment.** A writer names a bug in a review comment on a line, and the Reviewer did not flag it. The job reads at most 30 line comments of a PR review. A comment in a Reviewer thread is a reply, not a missed bug.
+- **Missed bug from a comment.** A writer names a bug in a review comment on a line, and the Reviewer did not flag it. The job reads at most 30 line comments of a PR review. A comment in a Reviewer thread is a reply, not a missed bug. The case uses the commit and the line of the comment as its head, because a later push can fix the bug.
 - **Missed bug from a fix PR.** A fix PR changes lines that a reviewed PR added (found with blame), and the reviewed PR merged at most 30 days before. Until the nightly judge exists, the sync reads the fix PRs from `pr-agents`, for each repo with a Reviewer run in the last 30 days.
 - **Bad Steward fix.** A person reverted a Steward commit, or the same check still fails after it.
 
 **The queue.** Each candidate goes to the Langfuse review queue `pr-agents-failed-cases`. To decide, a person sets the score `failed_case` on the queue item to `confirmed` or `rejected`. The latest score decides. A later `rejected` removes the eval case.
 
-**The nightly sync.** The workflow `.github/workflows/failed-cases.yml` runs at 03:17 UTC. It makes the candidates of the Steward and of the fix PRs, queues the rows that are not in the queue yet, and applies the scores. Start it by hand with `gh workflow run failed-cases.yml`. It exits with 1 on an error, and the next night does the work again. Its secrets: `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `LANGFUSE_BASE_URL`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and the built-in `GITHUB_TOKEN`.
+**The nightly sync.** The workflow `.github/workflows/failed-cases.yml` runs at 03:17 UTC. It applies the scores first, then makes the candidates of the Steward and of the fix PRs (the fix-PR step stops after 8 minutes), and queues the rows that are not in the queue yet. Start it by hand with `gh workflow run failed-cases.yml`. It exits with 1 on an error, and the next night does the work again. Its secrets: `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `LANGFUSE_BASE_URL`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and the built-in `GITHUB_TOKEN`.
 
 **A confirmed Reviewer case.** It goes to the table `eval_cases` and to the dataset `pr-agents-reviewer`. The step `Cases` of `eval.yml` reads it, so the next replay runs it. It counts for the gate after the first `master` run that has it.
 
 **Limits.**
 - Fix PRs and the replay of a real case work only for public repos, because the clones use no token.
+- A confirmed case whose PR head cannot be read without a token is not added. The sync logs an error and keeps it a candidate, so a person can reject it.
 - A real case that cannot be fetched is an error case. It fails the gate until a person rejects or removes it.
 
 ### Local mode

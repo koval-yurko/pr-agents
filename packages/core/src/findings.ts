@@ -64,7 +64,7 @@ export const reviewInputSchema = z.strictObject({
   rulesLeftOut: z.array(z.string()),
   reviewMdHash: z.string().nullable(),
   // The review comments of writers at close. Untrusted text.
-  comments: z.array(z.strictObject({ githubId: z.string(), by: personSchema, path, line, body: z.string() })).max(30).default([]),
+  comments: z.array(z.strictObject({ githubId: z.string(), by: personSchema, path, line, commitId: z.string(), body: z.string() })).max(30).default([]),
 });
 export type PrComment = ReviewInput["comments"][number];
 export type ReviewInput = z.infer<typeof reviewInputSchema>;

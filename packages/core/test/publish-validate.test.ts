@@ -67,7 +67,7 @@ test("1 bad action makes the whole result invalid", () => {
 });
 
 test("a final result with an unknown missed comment is not valid", () => {
-  const comment = { githubId: "c1", by: { login: "ann", isBot: false, permission: "write" as const }, path: "src/a.ts", line: 3, body: "B" };
+  const comment = { githubId: "c1", by: { login: "ann", isBot: false, permission: "write" as const }, path: "src/a.ts", line: 3, commitId: "c1", body: "B" };
   const closed = reviewContext({ reviewed: true, comments: [comment] }, { trigger: "pr_closed" });
   const final = (...ids: string[]) => ({ kind: "final" as const, outcomes: [], missed: ids.map((commentId) => ({ commentId, reason: "R" })) });
   checkReview(closed, final("c1"));

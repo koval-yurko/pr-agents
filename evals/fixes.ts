@@ -18,6 +18,9 @@ const DAY = 86_400_000;
 const WINDOW_DAYS = 30;
 // 2 days, so 1 failed night loses no fix PR. The unique key keeps a second save out.
 const FIX_DAYS = 2;
+/** The time of 1 git call, and of the whole step, so the job of 15 minutes still applies the scores. */
+const GIT_TIMEOUT_MS = 60_000;
+const BUDGET_MS = 8 * 60_000;
 const FIX_WORDS = new Set(["fix", "fixes", "fixed", "bug", "bugfix", "hotfix", "revert"]);
 
 export function isFixPr(pr: { title: string; headRef: string; labels: string[] }): boolean {
@@ -99,9 +102,11 @@ async function list(fetchFn: typeof fetch, token: string, path: string, more: (p
 /** The step of the nightly sync: saves the candidates of the fix PRs merged in the last days. A repo that cannot be read gives a warning. */
 export async function missedFixes(
   store: Pick<SyncStore, "reviewerPrs" | "saveFailedCases">,
-  opts: { token: string; fetch?: typeof fetch; cloneUrl?: (repo: string) => string },
+  opts: { token: string; fetch?: typeof fetch; cloneUrl?: (repo: string) => string; budgetMs?: number },
 ): Promise<void> {
   if (!opts.token) { console.log("GITHUB_TOKEN is empty, so the fix PRs are not read"); return; }
+  const deadline = Date.now() + (opts.budgetMs ?? BUDGET_MS);
+  const left = () => deadline - Date.now();
   const fetchFn = opts.fetch ?? fetch;
   const cloneUrl = opts.cloneUrl ?? ((repo: string) => `https://github.com/${repo}`);
   const now = Date.now();
@@ -112,6 +117,7 @@ export async function missedFixes(
   const tmp = mkdtempSync(join(tmpdir(), "fixes-"));
   try {
     for (const [repo, numbers] of reviewed) {
+      if (left() <= 0) break;
       const rows: FailedCaseRow[] = [];
       try {
         // updated_at is never before merged_at, so the read stops at the first page that ends before the window.
@@ -131,17 +137,23 @@ export async function missedFixes(
           });
         }
         const dir = join(tmp, repo.replaceAll("/", "__"));
-        await cloneBare(cloneUrl(repo), dir);
-        const git: Git = (args) => execFileSync("git", ["-C", dir, ...args], {
-          encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
-        });
-        for (const fix of fixes) rows.push(...await fixCandidates(git, fix, prsReviewed));
+        await cloneBare(cloneUrl(repo), dir, Math.max(1, left()));
+        // After the deadline each call throws at once, so fixCandidates ends fast and keeps the lines it found.
+        const git: Git = (args) => {
+          if (left() <= 0) throw new Error("the time of the fix-PR step is over");
+          return execFileSync("git", ["-C", dir, ...args], {
+            encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+            timeout: Math.min(GIT_TIMEOUT_MS, left()),
+          });
+        };
+        for (const fix of fixes) if (left() > 0) rows.push(...await fixCandidates(git, fix, prsReviewed));
       } catch (e) {
         console.warn(`::warning::could not read the fix PRs of ${repo}: ${(e as Error).message}`);
       }
       // Outside the catch: a lost write must fail the sync.
       await store.saveFailedCases(rows);
     }
+    if (left() <= 0) console.warn(`::warning::the fix-PR step stopped after ${(opts.budgetMs ?? BUDGET_MS) / 60_000} minutes; it keeps the candidates found so far`);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

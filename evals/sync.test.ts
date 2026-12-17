@@ -36,11 +36,14 @@ function fakes(rows: FailedCase[], signals: SignalRow[] = [], failDecides = 0) {
   const items: EvalCase[] = [];
   const archived: string[] = [];
   const queued: string[] = [];
+  const steps: string[] = [];
+  const pulls: string[] = [];
   const store: SyncStore = {
     cases: async (ids) => rows.filter((r) => ids.includes(r.trace_id)),
     decide: async (traceId, status) => {
       if (failDecides-- > 0) throw new Error("could not update failed_cases: down");
       rows.find((r) => r.trace_id === traceId)!.status = status;
+      steps.push("decide");
     },
     saveEvalCase: async (row) => { if (!evalCases.has(row.id)) evalCases.set(row.id, row); },
     removeEvalCase: async (id) => {
@@ -56,7 +59,7 @@ function fakes(rows: FailedCase[], signals: SignalRow[] = [], failDecides = 0) {
         rows.push({ ...r, id: `${rows.length}`.padStart(8, "0") + "-new", status: "candidate" });
       }
     },
-    badStewardFixes: async () => signals,
+    badStewardFixes: async () => (steps.push("steward"), signals),
     reviewerPrs: async () => [],
   };
   const deps = {
@@ -67,13 +70,15 @@ function fakes(rows: FailedCase[], signals: SignalRow[] = [], failDecides = 0) {
       upsertItems: async (_name: string, cases: EvalCase[]) => { items.push(...cases); },
       archiveItem: async (_name: string, id: string) => { archived.push(id); },
     },
-    missedFixes: async (_store: SyncStore) => {},
+    missedFixes: async (_store: SyncStore) => { steps.push("fixes"); },
+    canReadPull: async (repo: string, pr: number) => (pulls.push(`${repo}#${pr}`), true),
     queueCases: async (add: FailedCaseRow[], d: { markQueued: SyncStore["markQueued"] }) => {
+      steps.push("queue");
       for (const r of add) { queued.push(r.trace_id); await d.markQueued(r.trace_id, `item-${r.trace_id}`); }
       return add.length;
     },
   };
-  return { rows, evalCases, items, archived, queued, deps };
+  return { rows, evalCases, items, archived, queued, steps, pulls, deps };
 }
 
 test("queueScores reads all pages of the queue scores", async () => {
@@ -102,6 +107,7 @@ test("a confirmed score adds an eval case and a dataset item", async () => {
   const f = fakes([reviewerRow()]);
   assert.deepEqual(await sync(f.deps), { queued: 0, confirmed: 1, rejected: 0, failed: 0 });
   assert.equal(f.rows[0]!.status, "confirmed");
+  assert.deepEqual(f.pulls, ["o/r#7"]);
   assert.deepEqual([...f.evalCases.values()], [{
     id: "fc-1234abcd", failed_case_id: "1234abcd-0000-4000-8000-000000000001", agent: "reviewer", repo: "o/r", pr: 7,
     base_sha: "b".repeat(40), head_sha: "h".repeat(40), title: "feat: x",
@@ -234,4 +240,34 @@ test("a confirmed Reviewer row without SHAs is skipped with an error, and the ot
   assert.match(errors.join("\n"), /^::error::failed case 1234abcd-0000-4000-8000-000000000001 /);
   assert.deepEqual(f.rows.map((r) => r.status), ["candidate", "confirmed"]);
   assert.deepEqual([...f.evalCases.keys()], ["fc-5678abcd"]);
+});
+
+test("the sync applies the scores first, then makes the candidates, then queues", async () => {
+  serve([[score("t1", "confirmed", "2026-12-17T02:00:00Z")]]);
+  const f = fakes([reviewerRow()]);
+  await sync(f.deps);
+  assert.deepEqual(f.steps, ["decide", "steward", "fixes", "queue"]);
+});
+
+test("the scores are applied when the fix-PR step throws", async () => {
+  serve([[score("t1", "confirmed", "2026-12-17T02:00:00Z")]]);
+  const f = fakes([reviewerRow()]);
+  await assert.rejects(sync({ ...f.deps, missedFixes: async () => { throw new Error("could not write failed_cases: down"); } }), /down/);
+  assert.equal(f.rows[0]!.status, "confirmed");
+  assert.deepEqual([...f.evalCases.keys()], ["fc-1234abcd"]);
+});
+
+test("a confirmed Reviewer row whose PR head cannot be read without a token stays a candidate", async () => {
+  serve([[score("t1", "confirmed", "2026-12-17T02:00:00Z")]]);
+  const f = fakes([reviewerRow()]);
+  const errors: string[] = [];
+  const original = console.error;
+  console.error = (m: string) => { errors.push(m); };
+  try {
+    assert.deepEqual(await sync({ ...f.deps, canReadPull: async () => false }), { queued: 0, confirmed: 0, rejected: 0, failed: 1 });
+  } finally { console.error = original; }
+  assert.match(errors.join("\n"), /^::error::failed case 1234abcd-0000-4000-8000-000000000001 .*o\/r/);
+  assert.equal(f.rows[0]!.status, "candidate");
+  assert.equal(f.evalCases.size, 0);
+  assert.deepEqual(f.items, []);
 });

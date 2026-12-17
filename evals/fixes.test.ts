@@ -138,3 +138,14 @@ test("missedFixes does nothing without a token", async () => {
   await missedFixes({ reviewerPrs: async () => { throw new Error("must not read"); }, saveFailedCases: async () => { throw new Error("must not save"); } },
     { token: "", fetch: (async () => { throw new Error("must not fetch"); }) as typeof fetch });
 });
+
+test("missedFixes stops with a warning when its time is over", async () => {
+  const warn = console.warn;
+  const warnings: string[] = [];
+  console.warn = (m: string) => { warnings.push(m); };
+  try {
+    await missedFixes({ reviewerPrs: async () => [{ repo: "o/r", pr: 5 }], saveFailedCases: async () => { throw new Error("must not save"); } },
+      { token: "tok", budgetMs: 0, fetch: (async () => { throw new Error("must not fetch"); }) as typeof fetch });
+  } finally { console.warn = warn; }
+  assert.match(warnings.join("\n"), /^::warning::the fix-PR step/);
+});
