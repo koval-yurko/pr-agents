@@ -383,7 +383,7 @@ const fakeGh = (add: ReturnType<typeof recorder>["add"]): PublishInput["gh"] => 
   appSlug: "app", reviewThreads: async () => [], comment: add("comment"), checkRun: add("checkRun"), createReview: add("createReview"),
   createReviewComment: add("createReviewComment"), replyToComment: add("replyToComment"), editReviewComment: add("editReviewComment"), resolveThread: add("resolveThread"),
   pr: async () => prData({ headSha: "a".repeat(40), labels: [WATCH_LABEL] }), removeLabel: add("removeLabel"), upsertComment: async () => 1, rerunJob: add("rerunJob"),
-  readState: add("readState"),
+  readState: add("readState"), dispatch: add("dispatch"),
 });
 
 /** A store that records its rows. A name in `down` is a call that Supabase does not answer. */
@@ -476,8 +476,8 @@ test("publish counts no cost when collect failed or was cancelled", async () => 
     const { r, done } = publishJob(null, { collectJob, agentJob: "skipped" }, reviewContext({}, { input: undefined }));
     await done;
     const failed = collectJob === "failure";
-    assert.deepEqual(r.names(), failed ? ["checkRun", "sendTrace", "finishRun"] : ["finishRun"], collectJob);
-    if (failed) assert.match((r.log[0]![2] as any).title, /^Review did not finish/);
+    assert.deepEqual(r.names(), failed ? ["dispatch", "checkRun", "sendTrace", "finishRun"] : ["finishRun"], collectJob);
+    if (failed) assert.match((r.log[1]![2] as any).title, /^Review did not finish/);
     const end = r.log.at(-1)![2] as any;
     assert.equal(end.status, failed ? "failed" : "cancelled", collectJob);
     assert.equal(end.cost_usd, 0, collectJob);
@@ -488,7 +488,7 @@ test("a close run with a failed collect posts nothing and saves no outcomes or s
   const context = reviewContext({}, { trigger: "pr_closed", input: undefined });
   const { r, done } = publishJob(null, { collectJob: "failure", agentJob: "skipped" }, context);
   await done;
-  assert.deepEqual(r.names(), ["sendTrace", "finishRun"]);
+  assert.deepEqual(r.names(), ["dispatch", "sendTrace", "finishRun"]);
 });
 
 test("a GitHub error still records the run, then fails the job", async () => {
@@ -522,17 +522,82 @@ test("a failed Reviewer review writes a neutral check, a failed close run writes
   for (const context of [reviewContext(), reviewContext({}, { trigger: "pr_opened" }), commandRun("review")]) {
     const { r, done } = publishJob(failed, { agentJob: "failure" }, context);
     await done;
-    assert.deepEqual(r.names(), ["checkRun", "sendTrace", "finishRun"]);
-    const check = r.log[0]![2] as any;
+    assert.deepEqual(r.names(), ["dispatch", "checkRun", "sendTrace", "finishRun"]);
+    const check = r.log[1]![2] as any;
     assert.deepEqual([check.name, check.conclusion], ["PR Agents Review", "neutral"]);
     assert.match(check.title, /^Review did not finish/);
     assert.match(check.summary, /https:\/\/run/);
     assert.ok(!JSON.stringify(check).includes("<!--"));
   }
-  for (const [context, names] of [[closedRun, []], [sampleContext(), ["comment"]], [commandRun("feedback"), ["comment"]]] as const) {
+  for (const [context, names] of [[closedRun, ["dispatch"]], [sampleContext(), ["comment"]], [commandRun("feedback"), ["comment"]]] as const) {
     const { r, done } = publishJob(failed, { agentJob: "failure" }, context);
     await done;
     assert.deepEqual(r.names(), [...names, "sendTrace", "finishRun"]);
+  }
+});
+
+const retryRun = (context: RunContext, over: Partial<PublishInput> = {}, agentJob = "failure") =>
+  publishJob(sampleResult({ status: "failed", actions: [] }), { agentJob, ...over }, context);
+const FINAL = "Comment `@pr-agents review` to run the review again.";
+
+test("a failed review run sends 1 retry", async () => {
+  const { r, done } = retryRun(reviewContext({}, { trigger: "pr_pushed" }));
+  await done;
+  assert.deepEqual(r.log[0], ["dispatch", "pr-agents-retry", { pr: 7, trigger: "pr_pushed", attempt: 2 }]);
+  assert.match((r.log[1]![2] as any).summary, /A second attempt starts now\.$/);
+});
+
+test("a failed command run for review always sends a retry and writes the check", async () => {
+  const context = reviewContext({}, { trigger: "command", command: { name: "review always", agent: "reviewer", arg: "" } });
+  const { r, done } = retryRun(context);
+  await done;
+  assert.deepEqual(r.log[0], ["dispatch", "pr-agents-retry", { pr: 7, trigger: "command", attempt: 2 }]);
+  assert.equal(r.log[1]![0], "checkRun");
+});
+
+test("a failed close run sends a retry of the close", async () => {
+  const { r, done } = retryRun(closedRun);
+  await done;
+  assert.deepEqual(r.names(), ["dispatch", "sendTrace", "finishRun"]);
+  assert.deepEqual(r.log[0]![2], { pr: 7, trigger: "pr_closed", attempt: 2 });
+});
+
+test("attempt 2 sends no retry", async () => {
+  const { r, done } = retryRun(reviewContext({}, { trigger: "retry", attempt: 2 }));
+  await done;
+  assert.ok(!r.names().includes("dispatch"));
+  assert.ok((r.log[0]![2] as any).summary.endsWith(FINAL));
+});
+
+test("a cancelled run and an invalid result send no retry", async () => {
+  for (const [result, agentJob] of [[sampleResult({ status: "failed", actions: [] }), "cancelled"], ["{", "success"]] as const) {
+    const { r, done } = publishJob(result, { agentJob }, reviewContext({}, { trigger: "pr_pushed" }));
+    await done;
+    assert.ok(!r.names().includes("dispatch"), agentJob);
+  }
+});
+
+test("a failed dispatch writes the final failed check", async () => {
+  const errors: string[] = [];
+  const error = console.error;
+  console.error = (m: string) => void errors.push(m);
+  try {
+    const rec = recorder();
+    const gh = { ...fakeGh(rec.add), dispatch: async () => { throw new Error("no token"); } };
+    await retryRun(reviewContext({}, { trigger: "pr_pushed" }), { gh }).done;
+    assert.ok((rec.log[0]![2] as any).summary.endsWith(FINAL));
+  } finally {
+    console.error = error;
+  }
+  assert.ok(errors.some((e) => e.startsWith("::error::")));
+});
+
+test("the Steward and Approvals never send a retry", async () => {
+  for (const agent of ["steward", "approvals"] as const) {
+    const context = sampleContext({ agent, trigger: "pr_pushed" });
+    const { r, done } = retryRun(context, { expected: { agent, runId: context.runId, pr: 7, headSha: context.pr.headSha } });
+    await done.catch(() => {});
+    assert.ok(!r.names().includes("dispatch"), agent);
   }
 });
 

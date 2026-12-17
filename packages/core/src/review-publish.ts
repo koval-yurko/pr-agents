@@ -27,6 +27,7 @@ const UNFINISHED = {
   error: "Review did not finish: a part of this PR was not reviewed",
 };
 
+const AGAIN = "Comment `@pr-agents review` to run the review again.";
 const PART_LEFT = "A part of this PR was not reviewed.";
 
 /** Throws InvalidResult before any write. Does not throw on a GitHub error: the caller still has work to do. */
@@ -54,10 +55,12 @@ async function write(context: RunContext, review: Extract<ReviewResult, { kind: 
   }
   const open = known.filter((f) => f.status === "open" && (!f.inline || threads.get(f.id)?.isResolved === false));
   // The subscription is read just before the write, so a command from during the run is not lost.
-  const check = async (c: Parameters<typeof renderCheck>[0], annotations: Annotation[] = []) => {
+  const check = async (c: Parameters<typeof renderCheck>[0], annotations: Annotation[] = [], unfinished = false) => {
     const subscription = await currentSubscription(context, state, gh);
+    const rendered = renderCheck({ ...c, state: c.state && withSubscription(c.state, subscription) });
+    // The person who reads an unfinished check needs the way to ask again.
     await gh.checkRun(headSha, {
-      name: AGENTS.reviewer.checkName!, conclusion: "neutral", ...renderCheck({ ...c, state: c.state && withSubscription(c.state, subscription) }), annotations,
+      name: AGENTS.reviewer.checkName!, conclusion: "neutral", ...rendered, summary: unfinished ? `${rendered.summary} ${AGAIN}` : rendered.summary, annotations,
     });
   };
 
@@ -107,7 +110,7 @@ async function write(context: RunContext, review: Extract<ReviewResult, { kind: 
     ],
     state: next,
     severityLine: !review.incomplete && !next.partial,
-  }, withoutThread.map(annotation));
+  }, withoutThread.map(annotation), !!review.incomplete);
   posted.push(...withoutThread);
 }
 

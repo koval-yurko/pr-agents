@@ -240,6 +240,13 @@ test("an incomplete review has no severity line", async () => {
   }
 });
 
+test("each check Review did not finish ends with the line about @pr-agents review", async () => {
+  for (const incomplete of ["cost", "time", "error"] as const) {
+    const { check } = await run(reviewContext(), sampleReview({ incomplete }));
+    assert.ok(check.summary.includes("Comment `@pr-agents review` to run the review again."), incomplete);
+  }
+});
+
 test("each new finding without a thread becomes an annotation", async () => {
   const { names, check } = await run(reviewContext(), sampleReview({ findings: [
     sampleFinding({ id: A, inline: false }), sampleFinding({ id: B, inline: false, severity: "nit", fix: null }),
