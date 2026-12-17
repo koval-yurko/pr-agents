@@ -290,12 +290,19 @@ test("unjudgedPrs leaves out a PR with a done close run and a PR with a close ru
     json(res, 200, [{ pr: 1 }, { pr: 2 }, { pr: 3 }, { pr: 4 }, { pr: 4 }]);
   });
   assert.deepEqual(await openStore(url, "key").unjudgedPrs("o/r", new Date("2026-12-17T02:23:00Z")), [1, 4]);
-  assert.match(urls[0]!, /runs\?select=pr&repo=eq\.o\/r&agent=eq\.reviewer&trigger=in\.\(pr_opened,pr_pushed,command,retry\)&started_at=gte\.2026-09-18T02:23:00\.000Z/);
-  assert.match(urls[1]!, /trigger=eq\.pr_closed&or=\(status\.eq\.done,started_at\.gte\.2026-12-16T20:23:00\.000Z\)/);
+  assert.match(urls[0]!, /runs\?select=pr&repo=eq\.o\/r&agent=eq\.reviewer&trigger=in\.\(pr_opened,pr_pushed,command,retry\)&started_at=gte\.2026-09-18T02:23:00\.000Z&order=started_at\.desc&limit=1000/);
+  assert.match(urls[1]!, /trigger=eq\.pr_closed&pr=in\.\(1,2,3,4\)&or=\(status\.eq\.done,started_at\.gte\.2026-12-16T20:23:00\.000Z\)/);
 });
 
 test("unjudgedPrs gives null without Supabase", async (t) => {
   t.mock.method(console, "warn", () => {});
   const url = await fakeSupabase(t, (_req, _body, res) => json(res, 500, { message: "x" }));
   assert.equal(await openStore(url, "key").unjudgedPrs("o/r", new Date()), null);
+});
+
+test("unjudgedPrs makes no close read when no PR has a review run", async (t) => {
+  const urls: string[] = [];
+  const url = await fakeSupabase(t, (req, _body, res) => (urls.push(req.url!), json(res, 200, [])));
+  assert.deepEqual(await openStore(url, "key").unjudgedPrs("o/r", new Date()), []);
+  assert.equal(urls.length, 1);
 });

@@ -52,3 +52,9 @@ test("a failed dispatch does not stop the others", async (t) => {
   assert.deepEqual(await s.run(), [7, 5, 4, 3]);
   assert.match(String(err.mock.calls[0]!.arguments[0]), /^::error::.*6/);
 });
+
+test("no unjudged PR: no GitHub call", async () => {
+  const s = setup({ unjudged: [] });
+  assert.deepEqual(await s.run(), []);
+  assert.deepEqual(s.asked, []);
+});

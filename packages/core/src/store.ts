@@ -235,15 +235,18 @@ export function openStore(url: string, key: string, timeoutMs = 5_000): Store {
     },
     async unjudgedPrs(repo, now) {
       const ago = (ms: number) => new Date(now.getTime() - ms).toISOString();
-      const [runs, closes] = await Promise.all([
-        call<{ pr: number }[]>("review runs read", (db) => db.from("runs").select("pr").eq("repo", repo).eq("agent", "reviewer")
-          .in("trigger", ["pr_opened", "pr_pushed", "command", "retry"]).gte("started_at", ago(90 * DAY_MS)) as PromiseLike<{ data: { pr: number }[]; error: unknown }>),
-        call<{ pr: number }[]>("close runs read", (db) => db.from("runs").select("pr").eq("repo", repo).eq("agent", "reviewer").eq("trigger", "pr_closed")
-          .or(`status.eq.done,started_at.gte.${ago(6 * 3_600_000)}`) as PromiseLike<{ data: { pr: number }[]; error: unknown }>),
-      ]);
-      if (!runs || !closes) return null;
+      // Newest first, so a cut at the 1000 rows of PostgREST keeps the newest runs.
+      const runs = await call<{ pr: number }[]>("review runs read", (db) => db.from("runs").select("pr").eq("repo", repo).eq("agent", "reviewer")
+        .in("trigger", ["pr_opened", "pr_pushed", "command", "retry"]).gte("started_at", ago(90 * DAY_MS))
+        .order("started_at", { ascending: false }).limit(HISTORY_ROWS) as PromiseLike<{ data: { pr: number }[]; error: unknown }>);
+      if (!runs) return null;
+      const candidates = [...new Set(runs.map((r) => r.pr))];
+      if (!candidates.length) return [];
+      const closes = await call<{ pr: number }[]>("close runs read", (db) => db.from("runs").select("pr").eq("repo", repo).eq("agent", "reviewer").eq("trigger", "pr_closed")
+        .in("pr", candidates).or(`status.eq.done,started_at.gte.${ago(6 * 3_600_000)}`) as PromiseLike<{ data: { pr: number }[]; error: unknown }>);
+      if (!closes) return null;
       const judged = new Set(closes.map((r) => r.pr));
-      return [...new Set(runs.map((r) => r.pr))].filter((pr) => !judged.has(pr));
+      return candidates.filter((pr) => !judged.has(pr));
     },
     async markReverted(repo, pr) {
       const rows = await call<{ run_id: string; reverted_at: string | null }[]>("decision read", (db) => db.from("approvals_decisions").select("run_id,reverted_at")

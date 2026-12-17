@@ -23,6 +23,7 @@ export async function judgeClosed(input: {
     console.warn("::warning::The nightly judge did not run: Supabase did not answer.");
     return [];
   }
+  if (!unjudged.length) return [];
   const closed = new Set(await gh.closedPrs(new Date(now.getTime() - CLOSED_DAYS * 86_400_000)));
   const chosen = unjudged.filter((pr) => closed.has(pr)).sort((a, b) => b - a).slice(0, PER_NIGHT);
   const sent: number[] = [];
