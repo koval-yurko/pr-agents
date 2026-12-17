@@ -3,8 +3,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import { test, type TestContext } from "node:test";
 import type { SignalRow } from "../src/steward.ts";
-import { sampleAttempt, sampleWatch } from "./samples.ts";
-import { type DecisionRow, type FailedCaseRow, type FeedbackRow, type FindingRow, openStore, type OutcomeRow, type RunStart } from "../src/store.ts";
+import { sampleContext, sampleAttempt, sampleWatch } from "./samples.ts";
+import { type DecisionRow, type FailedCaseRow, type FeedbackRow, type FindingRow, openStore, type OutcomeRow, type RunStart, runStart } from "../src/store.ts";
 
 async function fakeSupabase(t: TestContext, handler: (req: IncomingMessage, body: string, res: ServerResponse) => void) {
   const server = createServer((req, res) => {
@@ -305,4 +305,10 @@ test("unjudgedPrs makes no close read when no PR has a review run", async (t) =>
   const url = await fakeSupabase(t, (req, _body, res) => (urls.push(req.url!), json(res, 200, [])));
   assert.deepEqual(await openStore(url, "key").unjudgedPrs("o/r", new Date()), []);
   assert.equal(urls.length, 1);
+});
+
+test("a reviewer run writes its level and a steward run writes null", () => {
+  const config = { ...sampleContext().config, reviewer: { ...sampleContext().config.reviewer, level: "deep" as const } };
+  assert.equal(runStart(sampleContext({ agent: "reviewer", config }), "reviewer.find").level, "deep");
+  assert.equal(runStart(sampleContext({ agent: "steward", config }), "steward").level, null);
 });

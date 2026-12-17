@@ -69,7 +69,7 @@ test("a rules file in a folder applies only to that folder, and files that are n
 });
 
 test("there are 4 lenses, a rules lens with CLAUDE.md, and at most 5 always-check lenses", () => {
-  const names = (rules: { path: string; text: string }[]) => lenses(rules).map((l) => l.name);
+  const names = (rules: { path: string; text: string }[]) => lenses(rules, "standard").map((l) => l.name);
   const base = ["logic", "security", "concurrency", "api"];
   assert.deepEqual(names([]), base);
   assert.deepEqual(names([{ path: "REVIEW.md", text: "Be kind" }]), base);
@@ -80,10 +80,18 @@ test("there are 4 lenses, a rules lens with CLAUDE.md, and at most 5 always-chec
   const all = lenses([
     { path: "REVIEW.md", text: `## Always check\n${list(1, 5)}` },
     { path: "pkg/REVIEW.md", text: `## Always check\n${list(6, 7)}` },
-  ]);
+  ], "standard");
   assert.deepEqual(all.slice(4).map((l) => l.name), [1, 2, 3, 4, 5].map((n) => `always-check-${n}`));
   assert.deepEqual(all.slice(4).map((l) => l.focus.match(/rule \d/g)), [["rule 1"], ["rule 2"], ["rule 3"], ["rule 4"], ["rule 5", "rule 6", "rule 7"]]);
   assert.match(all[8]!.focus, /- rule 7 \(only for files in the folder "pkg"\)/);
+});
+
+test("quick has only logic and security, deep has 8 always-check lenses at most", () => {
+  const rules = [{ path: "REVIEW.md", text: `## Always check\n${Array.from({ length: 10 }, (_, i) => `- rule ${i + 1}`).join("\n")}` }, { path: "CLAUDE.md", text: "x" }];
+  assert.deepEqual(lenses(rules, "quick").map((l) => l.name), ["logic", "security"]);
+  const deep = lenses(rules, "deep").filter((l) => l.name.startsWith("always-check"));
+  assert.equal(deep.length, 8);
+  assert.equal(deep[7]!.focus.match(/rule \d+/g)!.length, 3);
 });
 
 test("find keeps 10 candidates per finder and names failed finders", async () => {

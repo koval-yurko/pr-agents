@@ -80,13 +80,14 @@ export async function runReview(context: RunContext, oc: Runner, dir: string, no
   const important = (state?.openImportant ?? []).map((id) => known.find((f) => f.id === id)?.status);
   // Only a push is reviewed incrementally. An opened, reopened or ready PR gets a full review.
   // A finding that was fixed after this state can be back in old lines, for example after a force push to an earlier commit.
-  let diff = readDiff(dir, context.pr, context.trigger === "pr_pushed" && !important.includes("fixed") ? state : null);
+  const contextLines = context.config.reviewer.level === "deep" ? 6 : 3;
+  let diff = readDiff(dir, context.pr, context.trigger === "pr_pushed" && !important.includes("fixed") ? state : null, contextLines);
   // A retry is a full review, so it is never "not repeated".
   if (!context.command && context.trigger !== "retry" && diff.fingerprint === state?.reviewed?.fingerprint) {
     // A withdrawn finding is no bug and is never posted again, so a full review would not change the result.
     if (important.every((status) => status === "open" || status === "withdrawn")) return { kind: "kept", fingerprint: diff.fingerprint };
     // With the state, the diff would have no changed lines to review.
-    diff = readDiff(dir, context.pr, null);
+    diff = readDiff(dir, context.pr, null, contextLines);
   }
 
   const { files, leftOut, ignored } = selectFiles(diff.files);

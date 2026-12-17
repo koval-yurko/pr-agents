@@ -12,6 +12,15 @@ export const MODELS: Record<string, { cost: { input: number; output: number } }>
 export const STAGES = ["reviewer.find", "reviewer.verify", "reviewer.rank", "steward", "approvals.classify", "judge", "suggest"] as const;
 export type Stage = (typeof STAGES)[number];
 
+export const LEVELS = ["quick", "standard", "deep"] as const;
+export type Level = (typeof LEVELS)[number];
+
+/** The reviewer models of a level. `standard` keeps the configured models. */
+const LEVEL_MODELS: Record<Exclude<Level, "standard">, Partial<Record<Stage, string>>> = {
+  quick: { "reviewer.find": "claude-haiku-5-5", "reviewer.verify": "claude-sonnet-5-5", "reviewer.rank": "claude-haiku-5-5" },
+  deep: { "reviewer.find": "claude-opus-5-5", "reviewer.verify": "claude-fable-5-2", "reviewer.rank": "claude-sonnet-5-5" },
+};
+
 const modelName = z.string().refine((m) => Object.hasOwn(MODELS, m), { error: `must be one of ${Object.keys(MODELS).join(", ")}` });
 const modelChoice = z.strictObject({ model: modelName, effort: z.enum(["low", "medium", "high"]).optional() });
 const usd = z.number().min(0);
@@ -20,7 +29,7 @@ export const configSchema = z.strictObject({
   models: z.record(z.enum(STAGES), modelChoice),
   capsUsd: z.strictObject({ reviewer: usd, steward: usd, approvals: usd }),
   monthlyCapUsd: usd,
-  reviewer: z.strictObject({ mode: z.enum(["every_push", "once", "manual"]), tips: z.boolean() }),
+  reviewer: z.strictObject({ mode: z.enum(["every_push", "once", "manual"]), tips: z.boolean(), level: z.enum(LEVELS) }),
   steward: z.strictObject({ mode: z.enum(["auto", "manual", "off"]) }),
 });
 export type Config = z.infer<typeof configSchema>;
@@ -46,7 +55,7 @@ const DEFAULTS: Config = {
   },
   capsUsd: { reviewer: AGENTS.reviewer.capUsd, steward: AGENTS.steward.capUsd, approvals: AGENTS.approvals.capUsd },
   monthlyCapUsd: 40,
-  reviewer: { mode: "every_push", tips: true },
+  reviewer: { mode: "every_push", tips: true, level: "standard" },
   steward: { mode: "auto" },
 };
 
@@ -73,9 +82,13 @@ export function loadConfig(fileYaml: string | null, variableYaml: string | null)
     if (value > limit) warnings.push(`${key}: ${value} is above the limit, so ${limit} applies`);
     return Math.min(value, limit);
   };
+  const modelSet = new Set<Stage>();
   for (const [source, yaml] of [[".pr-agents/config.yml", fileYaml], ["variable PR_AGENTS_CONFIG", variableYaml]] as const) {
     const over = parseOverride(source, yaml);
-    for (const stage of STAGES) Object.assign(config.models[stage], over.models?.[stage]);
+    for (const stage of STAGES) {
+      Object.assign(config.models[stage], over.models?.[stage]);
+      if (over.models?.[stage]?.model) modelSet.add(stage);
+    }
     Object.assign(config.reviewer, over.reviewer);
     Object.assign(config.steward, over.steward);
     for (const agent of Object.keys(AGENTS) as AgentName[]) {
@@ -83,6 +96,11 @@ export function loadConfig(fileYaml: string | null, variableYaml: string | null)
       if (cap !== undefined) config.capsUsd[agent] = lower(`capsUsd.${agent}`, cap, DEFAULTS.capsUsd[agent]);
     }
     if (over.monthlyCapUsd !== undefined) config.monthlyCapUsd = lower("monthlyCapUsd", over.monthlyCapUsd, DEFAULTS.monthlyCapUsd);
+  }
+  if (config.reviewer.level !== "standard") {
+    for (const [stage, model] of Object.entries(LEVEL_MODELS[config.reviewer.level]) as [Stage, string][]) {
+      if (!modelSet.has(stage)) config.models[stage].model = model;
+    }
   }
   return { config, warnings };
 }

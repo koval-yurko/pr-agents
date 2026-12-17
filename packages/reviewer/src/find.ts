@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { Level } from "../../core/src/config.ts";
 import { type Category, categorySchema, newFindingSchema, type ReviewInput, type Severity, severitySchema } from "../../core/src/findings.ts";
 import type { Runner } from "../../core/src/opencode.ts";
 import { askJson, isLimit } from "./ask.ts";
@@ -64,11 +65,14 @@ const RULES_LENS: Lens = {
 - These are not candidates: general advice, text that only describes the project, rules about how a person or an AI tool must work (commits, branches, commands), and old code that breaks a rule.`,
 };
 
-export function lenses(rules: ReviewInput["rules"]): Lens[] {
+const MAX_LENSES: Record<Level, number> = { quick: 0, standard: MAX_ALWAYS_LENSES, deep: 8 };
+
+export function lenses(rules: ReviewInput["rules"], level: Level): Lens[] {
+  if (level === "quick") return LENSES.filter((l) => l.name === "logic" || l.name === "security");
   const name = (path: string) => path.split("/").pop();
   const checks = rules.filter((r) => name(r.path) === "REVIEW.md")
     .flatMap((r) => alwaysChecks(r.text).map((check) => `- ${check} (${ruleScope(r.path)})`));
-  const split = MAX_ALWAYS_LENSES - 1;
+  const split = MAX_LENSES[level] - 1;
   const groups = [...checks.slice(0, split).map((c) => [c]), ...(checks.length > split ? [checks.slice(split)] : [])];
   return [
     ...LENSES,
@@ -143,7 +147,7 @@ function answerSchema(category: Category) {
 
 /** `failed` has the names of the lenses without an answer. Throws when no lens has one. */
 export async function find(oc: Runner, s: Shared): Promise<{ candidates: Candidate[]; failed: string[] }> {
-  const all = lenses(s.input.rules);
+  const all = lenses(s.input.rules, s.context.config.reviewer.level);
   const results = await Promise.allSettled(all.map((lens) =>
     askJson(oc, { name: `find:${lens.name}`, model: s.context.config.models["reviewer.find"], prompt: finderPrompt(s, lens) }, answerSchema(lens.category))));
   const errors = results.flatMap((r) => (r.status === "rejected" ? [r.reason] : []));

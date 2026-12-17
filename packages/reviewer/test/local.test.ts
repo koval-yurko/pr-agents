@@ -93,3 +93,11 @@ test("reviewLocal works on a bare clone with branch names", async () => {
   assert.equal(context.pr.baseSha, base);
   assert.equal(git(bare, "worktree", "list").split("\n").length, 1);
 });
+
+test("--level deep sets the deep models in the context", async () => {
+  const { dir, base, head } = repo();
+  const input = { reviewed: false, merged: false, state: null, known: [], comments: [], rulesProtected: true, ...(await localRules((a) => git(dir, ...a), base, head)) };
+  const context = localContext({ repo: "o/r", base, head, title: "t", input, level: "deep" });
+  assert.equal(context.config.reviewer.level, "deep");
+  assert.equal(context.config.models["reviewer.find"].model, "claude-opus-5-5");
+});

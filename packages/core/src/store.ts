@@ -23,7 +23,7 @@ export interface RunStart {
 /** The row of a run that starts now. */
 export const runStart = (c: RunContext, stage: Stage): RunStart => ({
   id: c.runId, repo: c.repo, pr: c.pr.number, agent: c.agent, trigger: c.trigger, head_sha: c.pr.headSha, agent_version: c.agentVersion,
-  model: c.config.models[stage].model, level: null, review_md_hash: null, cap_usd: c.config.capsUsd[c.agent], trace_id: c.traceId,
+  model: c.config.models[stage].model, level: c.agent === "reviewer" ? c.config.reviewer.level : null, review_md_hash: null, cap_usd: c.config.capsUsd[c.agent], trace_id: c.traceId,
 });
 
 export interface RunEnd {

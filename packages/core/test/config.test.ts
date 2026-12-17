@@ -17,7 +17,7 @@ test("the defaults are the model table and the caps of the PRD", () => {
     },
     capsUsd: { reviewer: 3, steward: 6, approvals: 1 },
     monthlyCapUsd: 40,
-    reviewer: { mode: "every_push", tips: true },
+    reviewer: { mode: "every_push", tips: true, level: "standard" },
     steward: { mode: "auto" },
   });
 });
@@ -87,5 +87,33 @@ test("the config file can set reviewer.tips to false", () => {
 
 test("PR_AGENTS_CONFIG can set reviewer.tips alone, and the mode stays the default", () => {
   const { config } = loadConfig(null, "reviewer: { tips: false }");
-  assert.deepEqual(config.reviewer, { mode: "every_push", tips: false });
+  assert.deepEqual(config.reviewer, { mode: "every_push", tips: false, level: "standard" });
+});
+
+const levelModels = (c: ReturnType<typeof loadConfig>["config"]) => [c.models["reviewer.find"].model, c.models["reviewer.verify"].model, c.models["reviewer.rank"].model];
+
+test("the default level is standard", () => {
+  assert.equal(loadConfig(null, null).config.reviewer.level, "standard");
+});
+
+test("level quick and level deep set the 3 reviewer models", () => {
+  assert.deepEqual(levelModels(loadConfig("reviewer: { level: quick }", null).config), ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]);
+  assert.deepEqual(levelModels(loadConfig(null, "reviewer: { level: deep }").config), ["claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5"]);
+});
+
+test("a set model wins over the level, and an effort alone does not", () => {
+  const file = loadConfig("reviewer: { level: quick }\nmodels:\n  reviewer.find: { model: claude-sonnet-5-5 }", null).config;
+  assert.deepEqual(levelModels(file), ["claude-sonnet-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]);
+  const variable = loadConfig("reviewer: { level: deep }", "models:\n  reviewer.verify: { model: claude-haiku-5-5 }").config;
+  assert.deepEqual(levelModels(variable), ["claude-opus-5-5", "claude-haiku-5-5", "claude-sonnet-5-5"]);
+  const effort = loadConfig("reviewer: { level: quick }\nmodels:\n  reviewer.find: { effort: high }", null).config;
+  assert.deepEqual(effort.models["reviewer.find"], { model: "claude-haiku-5-5", effort: "high" });
+});
+
+test("standard keeps the configured models", () => {
+  assert.deepEqual(levelModels(loadConfig("reviewer: { level: standard }\nmodels:\n  reviewer.rank: { model: claude-opus-5-5 }", null).config), ["claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5"]);
+});
+
+test("a bad level is rejected like other bad values", () => {
+  assert.throws(() => loadConfig("reviewer: { level: max }", null), (e) => e instanceof ConfigError && /reviewer\.level/.test(e.message));
 });
