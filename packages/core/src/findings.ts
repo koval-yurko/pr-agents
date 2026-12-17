@@ -63,7 +63,10 @@ export const reviewInputSchema = z.strictObject({
   rules: z.array(z.strictObject({ path: z.string(), text: z.string() })),
   rulesLeftOut: z.array(z.string()),
   reviewMdHash: z.string().nullable(),
+  // The review comments of writers at close. Untrusted text.
+  comments: z.array(z.strictObject({ githubId: z.string(), by: personSchema, path, line, body: z.string() })).max(30).default([]),
 });
+export type PrComment = ReviewInput["comments"][number];
 export type ReviewInput = z.infer<typeof reviewInputSchema>;
 
 // The result of the agent job is untrusted, so each text has a limit.

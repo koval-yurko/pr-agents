@@ -28,18 +28,21 @@ const finding = (id: string): CheckFinding => ({
   id, run: "r0", severity: "nit", category: "api", path: "b.ts", line: 2, title: "T", detail: "D", status: "open",
 });
 
-function fakeGh(over: { threads?: Thread[]; state?: unknown; merged?: boolean; perms?: Record<string, string> } = {}) {
+type Comment = { githubId: string; login: string; isBot: boolean; path: string; line: number; body: string };
+function fakeGh(over: { threads?: Thread[]; state?: unknown; merged?: boolean; perms?: Record<string, string>; comments?: Comment[] } = {}) {
   const asked: string[] = [];
+  const commentCalls: number[] = [];
   const gh = {
     pr: async () => ({ merged: over.merged ?? false }),
     readState: async () => over.state ?? null,
     reviewThreads: async () => over.threads ?? [],
+    reviewComments: async (n: number) => (commentCalls.push(n), over.comments ?? []),
     permission: async (login: string) => (asked.push(login), over.perms?.[login] ?? "none"),
     changedPaths: async () => [],
     defaultBranchPaths: async () => ["CLAUDE.md"],
     defaultBranchFile: async () => "rules",
   } as unknown as GitHub;
-  return { gh, asked };
+  return { gh, asked, commentCalls };
 }
 const run = (gh: GitHub) => collectReview(sampleContext(), gh, SLUG);
 
@@ -190,4 +193,28 @@ test("the comments that strangers can write keep context.json under its limit", 
   writeArtifact(dir, "context", { ...context, input: await collectReview(context, { ...gh, defaultBranchFile: async () => "r".repeat(100 * 1024) } as GitHub, SLUG) });
   t.diagnostic(`${statSync(join(dir, "context.json")).size} bytes`);
   assert.equal(reviewInputSchema.parse(readArtifact(dir, "context").input).known.length, 80);
+});
+
+const comment = (githubId: string, login: string, over: Partial<Comment> = {}): Comment =>
+  ({ githubId, login, isBot: false, path: "a.ts", line: 4, body: `text ${githubId}`, ...over });
+
+test("collect at close keeps only the review comments of writers", async () => {
+  const { gh, commentCalls } = fakeGh({
+    threads: [thread({ replies: [{ githubId: "C4", login: "wes", isBot: false, body: "reply" }] })],
+    perms: { wes: "write", rita: "read" },
+    comments: [comment("C1", "wes", { body: "x".repeat(2000) }), comment("C2", "bot", { isBot: true }), comment("C3", "rita"), comment("C4", "wes")],
+  });
+  const input = await collectReview(sampleContext({ trigger: "pr_closed" }), gh, SLUG);
+  assert.deepEqual(commentCalls, [7]);
+  assert.equal(input.comments.length, 1);
+  assert.equal(input.comments[0]!.githubId, "C1");
+  assert.deepEqual(input.comments[0]!.by, { login: "wes", isBot: false, permission: "write" });
+  assert.ok(input.comments[0]!.body.length <= 1000);
+});
+
+test("collect of a push reads no review comments", async () => {
+  const { gh, commentCalls } = fakeGh({ comments: [comment("C1", "wes")], perms: { wes: "write" } });
+  const input = await collectReview(sampleContext({ trigger: "pr_pushed" }), gh, SLUG);
+  assert.equal(commentCalls.length, 0);
+  assert.deepEqual(input.comments, []);
 });

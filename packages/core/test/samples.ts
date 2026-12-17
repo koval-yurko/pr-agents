@@ -59,7 +59,7 @@ export const sampleState = (over: Partial<ReviewState> = {}): ReviewState => ({
 /** The context of a review run, as the collect job makes it. */
 export const reviewContext = (input: Partial<ReviewInput> = {}, over: Partial<RunContext> = {}): RunContext => sampleContext({
   trigger: "pr_pushed", command: null, commentText: "", commentId: null,
-  input: { reviewed: false, merged: false, state: null, known: [], rules: [], rulesLeftOut: [], reviewMdHash: null, ...input }, ...over,
+  input: { reviewed: false, merged: false, state: null, known: [], comments: [], rules: [], rulesLeftOut: [], reviewMdHash: null, ...input }, ...over,
 });
 
 export const sampleWatch = (over: Partial<Watch> = {}): Watch => ({
