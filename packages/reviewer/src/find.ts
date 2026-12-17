@@ -19,15 +19,6 @@ const MAX_ALWAYS_LENSES = 5;
 
 const LENSES: Lens[] = [
   {
-    name: "logic", category: "logic",
-    focus: `Logic and edge cases: the code gives a wrong result or crashes.
-- Take 1 normal input and the edge inputs (empty, 1 item, zero, negative, missing, very large), and follow each through the changed code line by line.
-- Check conditions and their negation, the first and the last step of loops and ranges, the order of arguments, units, types and default values.
-- Check the error paths: is an error lost, or does the code continue with a wrong value?
-- Look at the removed lines: which case did the old code handle that the new code does not handle?
-- Compare the code with its name, its documentation, its tests and the PR text: does it do what they say?`,
-  },
-  {
     name: "security", category: "security",
     focus: `Security: a person can do, read or change something that they must not.
 - Follow each value that a user or another system controls, from the place where it enters to the place where it is used: queries, commands, file paths, URLs, HTML, templates, parsers.
