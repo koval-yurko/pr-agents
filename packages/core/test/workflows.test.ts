@@ -325,3 +325,26 @@ test("each action of eval.yml has a full commit SHA, and no script contains an e
   assert.equal(checkout.with["fetch-depth"], 0);
   assert.equal(checkout.with["persist-credentials"], false);
 });
+
+test("the failed-cases workflow runs at night and by hand, with read access only", () => {
+  const wf = load(".github/workflows/failed-cases.yml");
+  assert.deepEqual(wf.on.schedule, [{ cron: "17 3 * * *" }]);
+  assert.ok("workflow_dispatch" in wf.on);
+  assert.deepEqual(Object.keys(wf.on).sort(), ["schedule", "workflow_dispatch"]);
+  assert.deepEqual(wf.permissions, { contents: "read" });
+  assert.equal(wf.concurrency, "failed-cases");
+  const jobs = Object.values(wf.jobs) as any[];
+  assert.equal(jobs.length, 1);
+  assert.deepEqual(jobs[0].permissions, { contents: "read" });
+  assert.equal(jobs[0]["timeout-minutes"], 15);
+  const steps: any[] = jobs[0].steps;
+  // The same pins as eval.yml.
+  const pins = evalSteps.filter((s) => s.uses).map((s) => s.uses);
+  assert.deepEqual(steps.filter((s) => s.uses).map((s) => s.uses), pins);
+  assert.equal(steps.find((s) => s.uses?.startsWith("actions/setup-node")).with["node-version"], 24);
+  for (const step of steps) if (step.run) assert.ok(!step.run.includes("${{"), step.run);
+  assert.match(steps.find((s) => s.run?.startsWith("npm ci")).run, /^npm ci --ignore-scripts/);
+  const sync = steps.find((s) => s.run === "node evals/sync.ts");
+  assert.deepEqual(names(wf), names(sync));
+  assert.deepEqual(names(sync).sort(), ["LANGFUSE_BASE_URL", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "SUPABASE_SERVICE_KEY", "SUPABASE_URL"]);
+});

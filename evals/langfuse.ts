@@ -1,5 +1,5 @@
 // The Langfuse dataset of the eval cases and the scores of the experiment items.
-// Reads LANGFUSE_BASE_URL, LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY. No function throws, as sendScores.
+// Reads LANGFUSE_BASE_URL, LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY. No function throws, as sendScores, but queueScores.
 import type { EvalCase } from "./replay.ts";
 
 export const DATASET = "pr-agents-reviewer";
@@ -37,8 +37,32 @@ export async function upsertItems(name: string, cases: EvalCase[]): Promise<void
       input: { repo: c.repo, base: c.base, head: c.head, title: c.title },
       expectedOutput: { bugs: c.bugs, notBugs: c.notBugs },
       metadata: { branch: c.branch },
+      // An upsert without a status keeps an archived item archived.
+      status: "ACTIVE",
     }).catch(warn);
   }
+}
+
+/** Archives the item. The other fields of the item stay. */
+export async function archiveItem(name: string, id: string): Promise<void> {
+  await call("/api/public/dataset-items", { datasetName: name, id, status: "ARCHIVED" }).catch(warn);
+}
+
+/** All failed_case scores of the review queue. Throws, because a lost read must fail the sync. */
+export async function queueScores(queueId: string): Promise<{ traceId: string; value: "confirmed" | "rejected"; at: string }[]> {
+  const out: { traceId: string; value: "confirmed" | "rejected"; at: string }[] = [];
+  let cursor: string | undefined;
+  do {
+    const query = new URLSearchParams({ queueId, name: "failed_case", fields: "details,subject,annotation", limit: "100", ...(cursor ? { cursor } : {}) });
+    const page = await call(`/api/public/v3/scores?${query}`) as {
+      data: { subject: { kind: string; id: string }; value: unknown; timestamp: string }[]; meta: { cursor?: string };
+    };
+    for (const s of page.data) {
+      if (s.subject.kind === "trace" && (s.value === "confirmed" || s.value === "rejected")) out.push({ traceId: s.subject.id, value: s.value, at: s.timestamp });
+    }
+    cursor = page.meta.cursor;
+  } while (cursor);
+  return out;
 }
 
 /** 1 request for each score: the endpoint takes 1 score. */
