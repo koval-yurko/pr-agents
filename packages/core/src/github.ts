@@ -449,6 +449,20 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
       return data.tree.filter((t) => t.type === "blob").map((t) => t.path!);
     },
 
+    /** False when GitHub does not say: rules that skip findings then stay off, which is the safe side. */
+    async defaultBranchProtected(): Promise<boolean> {
+      try {
+        const { data: info } = await api.rest.repos.get({ owner, repo });
+        const rules = await orNull(api.rest.repos.getBranchRules({ owner, repo, branch: info.default_branch }));
+        if (rules?.data.some((r) => r.type === "pull_request")) return true;
+        const { data } = await api.rest.repos.getBranch({ owner, repo, branch: info.default_branch });
+        return data.protected;
+      } catch (e) {
+        console.log(`::warning::Could not read the protection of the default branch: ${e instanceof Error ? e.message : String(e)}`);
+        return false;
+      }
+    },
+
     async createReview(pr: number, headSha: string, body: string, comments: ReviewComment[]): Promise<void> {
       await asInvalid(api.rest.pulls.createReview({
         owner, repo, pull_number: pr, commit_id: headSha, event: "COMMENT", body, comments: comments.map(rightSide),

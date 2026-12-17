@@ -526,3 +526,29 @@ test("prFiles, compareFiles and reviews map the API, and compareFiles gives [] f
   assert.deepEqual(await gh.compareFiles("main", "gone"), []);
   assert.deepEqual(await gh.reviews(7), [{ login: "Bob", isBot: false, state: "APPROVED", commitId: "c1" }]);
 });
+
+const protection = (rules: Reply, branch: Reply) => fake({
+  "GET /repos/o/r": { body: { default_branch: "main" } },
+  "GET /repos/o/r/rules/branches/main": rules,
+  "GET /repos/o/r/branches/main": branch,
+}).gh.defaultBranchProtected();
+
+test("a pull_request rule means protected", async () => {
+  assert.equal(await protection({ body: [{ type: "deletion" }, { type: "pull_request" }] }, { body: { protected: false } }), true);
+});
+
+test("protected: true without rules means protected", async () => {
+  assert.equal(await protection({ status: 404, body: { message: "Not Found" } }, { body: { protected: true } }), true);
+  assert.equal(await protection({ body: [{ type: "deletion" }] }, { body: { protected: true } }), true);
+});
+
+test("no rule and protected: false means not protected", async () => {
+  assert.equal(await protection({ body: [] }, { body: { protected: false } }), false);
+  assert.equal(await protection({ status: 404, body: { message: "Not Found" } }, { body: { protected: false } }), false);
+});
+
+test("a failed protection call means not protected", async () => {
+  assert.equal(await protection({ status: 403, body: { message: "Forbidden" } }, { status: 403, body: { message: "Forbidden" } }), false);
+  const gh = openGitHub("token", "o/r", 1, (async () => { throw new Error("network"); }) as typeof globalThis.fetch);
+  assert.equal(await gh.defaultBranchProtected(), false);
+});
