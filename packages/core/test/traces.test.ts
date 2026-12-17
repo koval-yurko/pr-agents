@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { InMemorySpanExporter, type SpanExporter } from "@opentelemetry/sdk-trace-node";
-import { sendTrace } from "../src/traces.ts";
+import type { FailedCaseRow } from "../src/store.ts";
+import { sendCaseTrace, sendTrace } from "../src/traces.ts";
 import { sampleContext, sampleResult } from "./samples.ts";
 
 /** Keeps the spans after shutdown, which empties the real in-memory exporter. */
@@ -73,4 +74,18 @@ test("without an experiment, no langfuse.experiment attribute is set", async () 
   const exporter = new Keep();
   await sendTrace(sampleContext(), sampleResult(), exporter);
   for (const s of exporter.getFinishedSpans()) assert.ok(!Object.keys(s.attributes).some((k) => k.startsWith("langfuse.experiment")));
+});
+
+test("sendCaseTrace sends 1 span named failed-case with the trace ID of the row", async () => {
+  const exporter = new Keep();
+  const row = {
+    repo: "o/r", pr: 3, source: "wrong_finding", key: "f1", agent: "reviewer", finding_id: "f1", base_sha: null, head_sha: null,
+    title: "t", expected: "x", evidence: { a: 1 }, review_trace_id: "r".repeat(32), trace_id: "ab".repeat(16), queue_item_id: null,
+  } as FailedCaseRow;
+  assert.equal(await sendCaseTrace(row, exporter), true);
+  const spans = exporter.getFinishedSpans();
+  assert.equal(spans.length, 1);
+  assert.equal(spans[0]!.name, "failed-case");
+  assert.equal(spans[0]!.spanContext().traceId, row.trace_id);
+  assert.match(JSON.stringify(spans[0]!.attributes), /o\/r#3:wrong_finding:f1/);
 });
