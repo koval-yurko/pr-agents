@@ -10,7 +10,7 @@ import { withOpenCode as realWithOpenCode, type Usage } from "../../core/src/ope
 import { runReview } from "./handler.ts";
 import { readRules } from "./rules.ts";
 
-type Git = (args: string[]) => string;
+export type Git = (args: string[]) => string;
 const gitIn = (cwd: string): Git => (args) =>
   execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
 
@@ -51,7 +51,7 @@ export async function reviewLocal(opts: {
   const sha = (ref: string) => git(["rev-parse", `${ref}^{commit}`]).trim();
   const base = sha(opts.base);
   const head = sha(opts.head);
-  const input: ReviewInput = { reviewed: false, merged: false, state: null, known: [], ...(await localRules(git, base, head)) };
+  const input: ReviewInput = { reviewed: false, merged: false, state: null, known: [], comments: [], ...(await localRules(git, base, head)) };
   const context = localContext({ repo: opts.repo ?? "local", base, head, title: opts.title ?? "Local review", input });
   if (opts.traceId) context.traceId = opts.traceId;
   // withOpenCode deletes AGENTS.md files in its directory, so it never gets the checkout of the user.

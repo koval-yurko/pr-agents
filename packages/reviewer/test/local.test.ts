@@ -45,7 +45,7 @@ test("localRules reads REVIEW.md from the base, not from the head", async () => 
 
 test("localContext is a full review by command", async () => {
   const { dir, base, head } = repo();
-  const input = { reviewed: false, merged: false, state: null, known: [], ...(await localRules((a) => git(dir, ...a), base, head)) };
+  const input = { reviewed: false, merged: false, state: null, known: [], comments: [], ...(await localRules((a) => git(dir, ...a), base, head)) };
   const context = localContext({ repo: "o/r", base, head, title: "t", input });
   assert.equal(context.trigger, "command");
   assert.equal(context.command?.name, "review");

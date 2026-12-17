@@ -199,6 +199,22 @@ test("a thread without a line uses its original line", async () => {
   assert.equal((await gh.reviewThreads(7, "pr-agents-reviewer"))[0]!.line, 12);
 });
 
+test("reviewComments reads all pages, uses node_id and the line in the commit of the comment", async () => {
+  const c = (over: object) => ({ id: 1, node_id: "N1", user: { login: "ann", type: "User" }, path: "a.ts", line: 3, original_line: 9, original_commit_id: "c0", body: "b", ...over });
+  const { gh } = fake({
+    "GET /repos/o/r/pulls/7/comments?per_page=100": {
+      body: [c({}), c({ node_id: "N2", line: 4, original_line: null, user: { login: "bot", type: "Bot" } }), c({ node_id: "N3", line: null, original_line: null })],
+      headers: { link: '<https://api.github.com/repos/o/r/pulls/7/comments?per_page=100&page=2>; rel="next"' },
+    },
+    "GET /repos/o/r/pulls/7/comments?per_page=100&page=2": { body: [c({ node_id: "N4", user: null })] },
+  });
+  assert.deepEqual(await gh.reviewComments(7), [
+    { githubId: "N1", login: "ann", isBot: false, path: "a.ts", line: 9, commitId: "c0", body: "b" },
+    { githubId: "N2", login: "bot", isBot: true, path: "a.ts", line: 4, commitId: "c0", body: "b" },
+    { githubId: "N4", login: "", isBot: false, path: "a.ts", line: 9, commitId: "c0", body: "b" },
+  ]);
+});
+
 test("createReview sends COMMENT with RIGHT side lines, and 422 becomes InvalidReviewComment", async () => {
   const ok = fake({ "POST /repos/o/r/pulls/7/reviews": { status: 200, body: {} } });
   await ok.gh.createReview(7, "h", "body", [{ path: "a.ts", line: 3, body: "c" }]);

@@ -6,3 +6,4 @@ result/
 *.pem
 spike/secrets/
 supabase/.temp/
+evals/cases-all.json

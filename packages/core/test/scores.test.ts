@@ -17,7 +17,7 @@ test("finding_fixed: 1, 0, and no score for unclear; finding_thumbs_down is 0 wi
     sampleKnown({ id: C }),
   ];
   const { scores } = await closeScores(close(known), [
-    { id: A, outcome: "fixed", reason: "" }, { id: B, outcome: "not_fixed", reason: "" }, { id: C, outcome: "unclear", reason: "" },
+    { id: A, outcome: "fixed", reason: "", disputed: false }, { id: B, outcome: "not_fixed", reason: "", disputed: false }, { id: C, outcome: "unclear", reason: "", disputed: false },
   ], 1.5);
   const values = (name: Score["name"]) => scores.filter((s) => s.name === name).map((s) => [s.value, s.dataType]);
   assert.deepEqual(values("finding_fixed"), [[1, "BOOLEAN"], [0, "BOOLEAN"]]);
@@ -29,7 +29,7 @@ test("finding_fixed: 1, 0, and no score for unclear; finding_thumbs_down is 0 wi
 
 test("finding scores use the trace of the run that found them, PR scores the close run", async () => {
   const context = close([sampleKnown({ run: "r1" })]);
-  const { scores } = await closeScores(context, [{ id: A, outcome: "fixed", reason: "" }], 0);
+  const { scores } = await closeScores(context, [{ id: A, outcome: "fixed", reason: "", disputed: false }], 0);
   const found = await createTraceId("r1");
   assert.deepEqual(scores.map((s) => [s.name, s.traceId]), [
     ["finding_thumbs_down", found], ["finding_fixed", found], ["pr_findings", context.traceId], ["pr_cost_usd", context.traceId],
@@ -39,7 +39,7 @@ test("finding scores use the trace of the run that found them, PR scores the clo
 test("a second close, also on a later day, replaces the scores of the first one", async () => {
   // Langfuse replaces a score only when the ID, the name and the day are the same.
   const keys = async (runId?: string) =>
-    (await closeScores(close([sampleKnown({ id: A }), sampleKnown({ id: B })], runId), [{ id: A, outcome: "fixed", reason: "" }], 1)).scores.map((s) => [s.id, s.name, s.timestamp]);
+    (await closeScores(close([sampleKnown({ id: A }), sampleKnown({ id: B })], runId), [{ id: A, outcome: "fixed", reason: "", disputed: false }], 1)).scores.map((s) => [s.id, s.name, s.timestamp]);
   const first = await keys();
   assert.deepEqual(first, await keys("1b6f3c9e-5f0e-4b51-9a55-6d1f5c0a1b2c"));
   assert.equal(new Set(first.map(([id]) => id)).size, 5);
@@ -48,9 +48,9 @@ test("a second close, also on a later day, replaces the scores of the first one"
 
 test("a close names the scores that it leaves out: fixed, then unclear, and a cost that is not known", async () => {
   const context = close([sampleKnown()]);
-  const first = await closeScores(context, [{ id: A, outcome: "fixed", reason: "" }], 1);
+  const first = await closeScores(context, [{ id: A, outcome: "fixed", reason: "", disputed: false }], 1);
   assert.deepEqual(first.remove, []);
-  const second = await closeScores(context, [{ id: A, outcome: "unclear", reason: "" }], null);
+  const second = await closeScores(context, [{ id: A, outcome: "unclear", reason: "", disputed: false }], null);
   assert.deepEqual(second.scores.map((s) => s.name), ["finding_thumbs_down", "pr_findings"]);
   assert.deepEqual(second.remove, first.scores.filter((s) => ["finding_fixed", "pr_cost_usd"].includes(s.name)).map((s) => s.id));
 });

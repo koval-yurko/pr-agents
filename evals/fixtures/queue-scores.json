@@ -1,0 +1,28 @@
+{
+  "data": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "projectId": "project-fixture",
+      "name": "failed_case",
+      "source": "API",
+      "timestamp": "2026-12-17T09:32:12.429Z",
+      "environment": "default",
+      "createdAt": "2026-12-17T09:32:13.000Z",
+      "updatedAt": "2026-12-17T09:32:12.501Z",
+      "comment": null,
+      "configId": "00000000-0000-4000-8000-0000000000c0",
+      "metadata": {},
+      "authorUserId": null,
+      "queueId": "queue-fixture",
+      "subject": {
+        "kind": "trace",
+        "id": "0123456789abcdef0123456789abcdef"
+      },
+      "dataType": "CATEGORICAL",
+      "value": "confirmed"
+    }
+  ],
+  "meta": {
+    "limit": 50
+  }
+}

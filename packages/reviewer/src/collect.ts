@@ -1,4 +1,4 @@
-import { decodeFindingMarker, isWriter, reviewStateSchema, type KnownFinding, type Person, type ReviewInput } from "../../core/src/findings.ts";
+import { decodeFindingMarker, isWriter, reviewStateSchema, type KnownFinding, type Person, type PrComment, type ReviewInput } from "../../core/src/findings.ts";
 import type { RunContext } from "../../core/src/artifacts.ts";
 import type { GitHub, Thread } from "../../core/src/github.ts";
 import { cut } from "./prompt.ts";
@@ -7,6 +7,8 @@ import { readRules } from "./rules.ts";
 const MARKER = /<!-- pr-agents-finding:v1 [\s\S]*? -->/g;
 /** The limit of 1 reply. */
 const MAX_REPLY = 4000;
+/** The limit of review comments of writers at close. */
+const MAX_COMMENTS = 30;
 /**
  * The limit of all replies of a PR from bots and from people without write access. Anybody can write them on a public repo.
  * shortcut: each reply still has an entry with its ID, so more than about 95 threads, each with 100 such comments
@@ -61,11 +63,24 @@ export async function collectReview(context: RunContext, gh: GitHub, appSlug: st
     known.set(f.id, { ...rest, body: detail, inline: false, replies: [], reactions: [] });
   }
 
+  // A reply in a Reviewer thread is not a missed bug.
+  const replies = new Set([...known.values()].flatMap((k) => k.replies.map((r) => r.githubId)));
+  const comments: PrComment[] = [];
+  if (context.trigger === "pr_closed") {
+    for (const c of await gh.reviewComments(number)) {
+      if (comments.length >= MAX_COMMENTS) break;
+      if (replies.has(c.githubId)) continue;
+      const by = await person(c.login, c.isBot);
+      if (isWriter(by)) comments.push({ githubId: c.githubId, by, path: c.path, line: c.line, commitId: c.commitId, body: cut(c.body, 1000) });
+    }
+  }
+
   return {
     reviewed: state !== null || known.size > 0,
     merged: (await gh.pr(number)).merged,
     state,
     known: [...known.values()],
+    comments,
     ...(await readRules(gh, number)),
   };
 }

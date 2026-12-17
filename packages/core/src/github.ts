@@ -271,6 +271,18 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
       return threads;
     },
 
+    /**
+     * The line comments of the PR reviews, replies included, oldest first. A comment without a line is left out.
+     * The line is the one in the commit of the comment, because a later push can fix the bug and make the comment outdated.
+     */
+    async reviewComments(pr: number) {
+      const all = await api.paginate(api.rest.pulls.listReviewComments, { owner, repo, pull_number: pr, per_page: 100 });
+      return all.flatMap((c) => {
+        const line = c.original_line ?? c.line;
+        return line ? [{ githubId: c.node_id, login: c.user?.login ?? "", isBot: c.user?.type === "Bot", path: c.path, line, commitId: c.original_commit_id, body: c.body }] : [];
+      });
+    },
+
     /** Every page of every source. An error throws: "no permission" must not read as "no checks". */
     async rawChecks(sha: string): Promise<RawChecks> {
       const [runs, combined, workflows] = await Promise.all([

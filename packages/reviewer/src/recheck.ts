@@ -10,7 +10,12 @@ import { cut, data, DATA_RULE } from "./prompt.ts";
 const MAX_TEXT = 1000;
 const MAX_DIFF_BYTES = 200 * 1024;
 
-const answerSchema = z.object({ verdict: verdictSchema, reason: z.string(), reply: z.string().nullable().default(null) });
+const answerSchema = z.object({
+  verdict: verdictSchema, reason: z.string(), reply: z.string().nullable().default(null), disputed: z.boolean().catch(false),
+});
+
+/** `disputed` is true only in the final judgement, when a writer said in the thread that the finding is not a bug. */
+export type Checked = Recheck & { disputed: boolean };
 
 /** The thread ends with a comment that gets 1 reply when the thread stays open. */
 export function writerWroteLast(f: KnownFinding): boolean {
@@ -81,21 +86,22 @@ When you think that the finding was never a bug, do not use fixed: nothing was f
 
 Your last message is only 1 JSON object, without other text:
 
-{"verdict": "not_fixed", "reason": "..."${answerPerson ? `, "reply": "..."` : ""}}
+{"verdict": "not_fixed", "reason": "..."${answerPerson ? `, "reply": "..."` : ""}${final ? `, "disputed": false` : ""}}
 
 - verdict: 1 of the verdicts above.
 - reason: what you read that proves the verdict, in 1 or 2 short sentences with simple words. Name the file and the function.${answerPerson ? `
-- reply: the thread ends with a comment from a person with write access. When the verdict is not_fixed or unclear, answer this person in at most 3 short sentences with simple words: answer what they said or asked, and say what is still wrong or what you could not check. Be polite, and do not promise anything. null when the verdict is another one.` : ""}`;
+- reply: the thread ends with a comment from a person with write access. When the verdict is not_fixed or unclear, answer this person in at most 3 short sentences with simple words: answer what they said or asked, and say what is still wrong or what you could not check. Be polite, and do not promise anything. null when the verdict is another one.` : ""}${final ? `
+- disputed: true when a person with write access said in the thread that this finding is not a bug, and did not agree later that it is a bug. A comment that only asks a question or agrees that it is a bug is not enough, and a wish to fix it later is not enough. Else false. This does not change the verdict.` : ""}`;
 }
 
 /** 1 new session for each finding. A finding without an answer because of a limit is left out. Never throws. */
 export async function recheck(oc: Runner, input: {
   context: RunContext; findings: KnownFinding[]; changes: (path: string) => string; final: boolean; limit: number | null;
-}): Promise<Recheck[]> {
+}): Promise<Checked[]> {
   const { context, final } = input;
   const findings = [...input.findings].sort((a, b) => severityRank(a) - severityRank(b)).slice(0, input.limit ?? undefined);
 
-  const results = await askEach(findings, async (f): Promise<Recheck> => {
+  const results = await askEach(findings, async (f): Promise<Checked> => {
     const answerPerson = !final && writerWroteLast(f);
     const answer = await askJson(oc, {
       name: `recheck:${f.id}`, model: context.config.models.judge, prompt: recheckPrompt(f, input.changes(f.path), final, answerPerson),
@@ -114,11 +120,14 @@ export async function recheck(oc: Runner, input: {
     return {
       id: f.id, verdict, reason: cut(reason, MAX_TEXT),
       reply: (answerPerson && staysOpen && cut(answer.reply?.trim() ?? "", MAX_TEXT)) || null,
+      // Only the word of a writer counts, whatever the model says.
+      disputed: final && answer.disputed && f.replies.some(byWriter),
     };
   });
-  return results.flatMap((r, i): Recheck | [] => (r === "failed" ? {
+  return results.flatMap((r, i): Checked | [] => (r === "failed" ? {
     id: findings[i]!.id, verdict: "unclear", reason: "The check of this finding failed.",
     reply: !final && writerWroteLast(findings[i]!)
       ? "Thank you for your comment. This finding could not be checked again in this review, so this thread stays open." : null,
+    disputed: false,
   } : r ?? []));
 }

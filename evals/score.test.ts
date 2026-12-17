@@ -4,7 +4,7 @@ import type { EvalCase, CaseResult } from "./replay.ts";
 import { gate, scoreCase, totals, type CaseScore } from "./score.ts";
 
 const bug = (path: string, line: number) => ({ path, line, description: "d" });
-const planted = (id: string, bugs: EvalCase["bugs"]): EvalCase => ({ id, branch: "b", title: "t", base: "x", head: "y", bugs, repo: "r", notBugs: null });
+const planted = (id: string, bugs: EvalCase["bugs"]): EvalCase => ({ id, branch: "b", title: "t", base: "x", head: "y", bugs, repo: "r", pr: null, notBugs: null });
 const result = (findings: [string, number][], status: CaseResult["status"] = "complete"): CaseResult => ({
   id: "x", status, error: null, findings: findings.map(([path, line]) => ({ path, line, severity: "nit", title: "t" })),
   costUsd: 0.5, traceId: "t", usage: { costUsd: 0.5, estimated: false, sessions: [] }, context: null,

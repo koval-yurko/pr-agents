@@ -69,6 +69,29 @@ The workflow `.github/workflows/eval.yml` replays the 10 planted-bug cases of `e
 
 **The secrets.** Set these in the `pr-agents` repo: `MODEL_API_KEY`, `LANGFUSE_BASE_URL`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`. The step "Secrets check" prints `set` or `empty` for each one, never the value. The review runs as the user `pr-agent` and sees only `MODEL_API_KEY`; a later step with the other keys writes the scores. A PR from a fork gets no secrets, so the job fails when a gate path changed. A maintainer then runs the eval with `workflow_dispatch` on the branch.
 
+**The required check.** The ruleset "Score gate" requires the check `eval` on `master`.
+
+### The failed-case loop
+
+A failed case is a mistake of an agent that a person confirms. A confirmed Reviewer case becomes an eval case, so the next replay runs it.
+
+**The 4 sources.** Only people with write access count; a bot never does.
+- **Wrong finding.** A finding is not fixed when the PR closes, and a writer gave it a 👎 or a reply that disputes it.
+- **Missed bug from a comment.** A writer names a bug in a review comment on a line, and the Reviewer did not flag it. The job reads at most 30 line comments of a PR review. A comment in a Reviewer thread is a reply, not a missed bug. The case uses the commit and the line of the comment as its head, because a later push can fix the bug.
+- **Missed bug from a fix PR.** A fix PR changes lines that a reviewed PR added (found with blame), and the reviewed PR merged at most 30 days before. Until the nightly judge exists, the sync reads the fix PRs from `pr-agents`, for each repo with a Reviewer run in the last 30 days.
+- **Bad Steward fix.** A person reverted a Steward commit, or the same check still fails after it.
+
+**The queue.** Each candidate goes to the Langfuse review queue `pr-agents-failed-cases`. To decide, a person sets the score `failed_case` on the queue item to `confirmed` or `rejected`. The latest score decides. A later `rejected` removes the eval case.
+
+**The nightly sync.** The workflow `.github/workflows/failed-cases.yml` runs at 03:17 UTC. It applies the scores first, then makes the candidates of the Steward and of the fix PRs (the fix-PR step stops after 8 minutes), and queues the rows that are not in the queue yet. Start it by hand with `gh workflow run failed-cases.yml`. It exits with 1 on an error, and the next night does the work again. Its secrets: `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `LANGFUSE_BASE_URL`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and the built-in `GITHUB_TOKEN`.
+
+**A confirmed Reviewer case.** It goes to the table `eval_cases` and to the dataset `pr-agents-reviewer`. The step `Cases` of `eval.yml` reads it, so the next replay runs it. It counts for the gate after the first `master` run that has it.
+
+**Limits.**
+- Fix PRs and the replay of a real case work only for public repos, because the clones use no token.
+- A confirmed case is added only when its base and head commits can be read without a token, from the branches or the pull ref, as the replay reads them. A private repo or a commit that a force push removed fails this check. The sync logs an error and keeps the case a candidate, so a person can reject it.
+- A real case that cannot be fetched is an error case. It fails the gate until a person rejects or removes it.
+
 ### Local mode
 
 Run the Reviewer on your own machine, with no GitHub:
@@ -279,9 +302,9 @@ The marker does not stay on a Dependabot PR. When Dependabot rebases or updates 
 
 ## Proven mechanics
 
-The first 4 facts were tested on 13 Dec 2026 in [pr-agents-sandbox](https://github.com/koval-yurko/pr-agents-sandbox), on PR 6. The Reviewer facts were tested on 14 Dec 2026. The next 6 facts were tested on 14 and 15 Dec 2026 for the Steward. The last 12 facts are the live tests of the Steward MVP on 15 Dec 2026, on PRs 6 and 71 to 79. All 18 Steward runs with model work cost $0.67 together. The last 25 facts are the live tests of the Approvals MVP on 16 Dec 2026, on PRs 82 to 104. Only 1 Approvals run asked the model, for $0.0005.
+The first 4 facts were tested on 13 Dec 2026 in [pr-agents-sandbox](https://github.com/koval-yurko/pr-agents-sandbox), on PR 6. The Reviewer facts were tested on 14 Dec 2026. The next 6 facts were tested on 14 and 15 Dec 2026 for the Steward. The last 12 facts are the live tests of the Steward MVP on 15 Dec 2026, on PRs 6 and 71 to 79. All 18 Steward runs with model work cost $0.67 together. The next 25 facts are the live tests of the Approvals MVP on 16 Dec 2026, on PRs 82 to 104. Only 1 Approvals run asked the model, for $0.0005.
 
-The last 4 facts are the live tests of the score gate on 17 Dec 2026, in `pr-agents`, on PRs 11 to 13.
+The 4 facts after them are the live tests of the score gate on 17 Dec 2026, in `pr-agents`, on PRs 11 to 13. The last 4 facts are the live test of the failed-case loop on 17 Dec 2026, on sandbox PR 108 and `pr-agents` PR 15.
 
 | Fact | Run |
 | --- | --- |
@@ -351,6 +374,10 @@ The last 4 facts are the live tests of the score gate on 17 Dec 2026, in `pr-age
 | The push to `master` writes the first baseline row in `eval_runs` and a Langfuse experiment run with 10 items in the dataset `pr-agents-reviewer`. It costs $0.81 | [50006349678](https://github.com/koval-yurko/pr-agents/actions/runs/50006349678) |
 | A Reviewer with only the security lens finds 5 of 7 bugs. The gate runs the 2 worse cases again, then fails with 6 of 7 against 7 of 7 on master. A Reviewer without the logic lens still finds 7 of 7 and passes | [50007428590](https://github.com/koval-yurko/pr-agents/actions/runs/50007428590) |
 | A PR that changes only the README passes the eval check in 8 seconds, with no model | [50006945332](https://github.com/koval-yurko/pr-agents/actions/runs/50006945332) |
+| **Close with mistakes.** A 👎 with a reply "Not a bug" and a person's line comment on a bug that the Reviewer missed give 2 rows in `failed_cases` (`wrong_finding` and `missed_comment`). Each row has a `failed-case` trace and an item in the queue `pr-agents-failed-cases`. The `missed_comment` row uses the commit of the comment, before the Steward commits | [50037566934](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/50037566934) |
+| **Sync with no labels.** The sync before a person sets a label reports `queued 0, confirmed 0, rejected 0` and changes nothing | local run of `node evals/sync.ts`: `workflow_dispatch` needs the workflow file on `master` |
+| **Sync with labels.** After a person set `confirmed` on 1 item and `rejected` on the other, the sync reports `confirmed 1, rejected 1`. It writes 1 row in `eval_cases` and the ACTIVE item `fc-a97e9c82` in the dataset `pr-agents-reviewer`, which then has 11 items | local run of `node evals/sync.ts` |
+| **New case in the gate.** The eval run on the branch replays 11 cases, finds 8 of 8 bugs with 0 false positives, and shows `fc-a97e9c82` as "not in master (complete, found 1)". It costs $0.99 | [50044539010](https://github.com/koval-yurko/pr-agents/actions/runs/50044539010) |
 
 ## Develop
 

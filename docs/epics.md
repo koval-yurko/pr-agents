@@ -84,6 +84,8 @@ Epics Reviewer complete, Steward MVP and Approvals MVP can run in parallel after
 - A prompt change with lower scores fails its gate.
 - A confirmed failed case goes into the eval dataset.
 
+**Failed-case loop (built).** The 4 sources are in the PRD section "Feedback and evals". The tables `failed_cases` and `eval_cases` hold the candidates and the confirmed cases. A separate workflow `failed-cases.yml` runs the nightly sync. Until the nightly judge of phase 3 (reliable runs) exists, the sync reads the fix PRs from `pr-agents`. Only public repos work for fix PRs and for the replay of a real case.
+
 ## Steward MVP
 
 **Goal:** the Steward fixes failing checks, merge conflicts and Important findings on a PR.

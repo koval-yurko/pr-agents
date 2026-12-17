@@ -279,6 +279,12 @@ Goal: know when each agent was wrong, and turn each failed case into an improvem
 11. **Learned rules.** Replies that explain why a finding was wrong, and human comments that name missed bugs, become candidate rules in the store. A candidate with support from at least 3 different PRs becomes a bot PR to `REVIEW.md`, with links to the supporting cases. The rule is active only after a human merges that PR (trust boundary; Approvals: protected files). The same process proposes removal of a rule that matched no finding in 90 days.
 12. **Feedback trust.** Feedback from users without write access and from bots is stored, but it never feeds learned rules or the eval dataset.
 
+**Failed-case loop (built).** Each candidate is a row in the Supabase table `failed_cases`, with a Langfuse queue item in `pr-agents-failed-cases`. A person sets the score `failed_case` to `confirmed` or `rejected`; the latest score decides. A confirmed Reviewer case is a row in `eval_cases` and an item in the dataset `pr-agents-reviewer`, so the next replay runs it. A later `rejected` removes it. The rules and limits are in the README section "The failed-case loop". Calls that change the plan:
+- The nightly sync is its own workflow `failed-cases.yml` (03:17 UTC), so the required check `eval` keeps its triggers.
+- Until the nightly judge of phase 3 (reliable runs) exists, the sync reads fix PRs from `pr-agents`, for each repo with a Reviewer run in the last 30 days.
+- Fix PRs and the replay of a real case work for public repos only.
+- Missed bugs from comments use only the line comments of a PR review, at most 30, from writers.
+
 ## Delivery phases
 
 The delivery phases are the epics in [epics.md](epics.md), from epic Platform to epic Approvals complete.

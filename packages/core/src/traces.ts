@@ -2,6 +2,7 @@ import { LangfuseSpanProcessor } from "@langfuse/otel";
 import { setLangfuseTracerProvider, startObservation } from "@langfuse/tracing";
 import { NodeTracerProvider, type SpanExporter } from "@opentelemetry/sdk-trace-node";
 import type { AgentResult, RunContext } from "./artifacts.ts";
+import type { FailedCaseRow } from "./store.ts";
 
 const TIME_LIMIT_MS = 10_000;
 
@@ -16,16 +17,38 @@ export interface Experiment {
  * Does not throw: a lost trace must not stop the publish job.
  */
 export async function sendTrace(context: RunContext, result: AgentResult, exporter?: SpanExporter, experiment?: Experiment): Promise<string | null> {
+  return exportSpans(exporter, () => record(context, result, experiment));
+}
+
+/** Sends 1 small trace for a failed-case candidate, with the trace ID of the row. Does not throw. */
+export async function sendCaseTrace(row: FailedCaseRow, exporter?: SpanExporter): Promise<boolean> {
+  const { repo, pr, source, key, title, expected, evidence, agent } = row;
+  const sent = await exportSpans(exporter, () => {
+    startObservation(
+      "failed-case",
+      {
+        input: { repo, pr, source, title, expected, evidence },
+        metadata: { candidate: `${repo}#${pr}:${source}:${key}`, source, agent, findingId: row.finding_id, reviewTraceId: row.review_trace_id },
+      },
+      { asType: "span", parentSpanContext: { traceId: row.trace_id, spanId: "0000000000000001", traceFlags: 1 } },
+    ).end();
+    return true;
+  });
+  return sent === true;
+}
+
+/** Runs `make` on a fresh provider, flushes it within the time limit, and returns its result or null after a failure. */
+async function exportSpans<T>(exporter: SpanExporter | undefined, make: () => T): Promise<T | null> {
   try {
     const provider = new NodeTracerProvider({ spanProcessors: [new LangfuseSpanProcessor(exporter ? { exporter } : {})] });
     setLangfuseTracerProvider(provider);
-    const rootId = record(context, result, experiment);
+    const made = make();
     let timer: NodeJS.Timeout | undefined;
     const limit = new Promise((_, reject) => {
       timer = setTimeout(() => reject(new Error("time limit")), TIME_LIMIT_MS);
     });
     await Promise.race([provider.shutdown(), limit]).finally(() => clearTimeout(timer));
-    return rootId;
+    return made;
   } catch (e) {
     console.warn(`::warning::Langfuse failed: ${(e as Error).message}`);
     return null;

@@ -229,6 +229,9 @@ flowchart LR
 - The judge needs an LLM and reads code, so it uses the same `prepare` / `agent` / `publish` split.
 - **Learned-rule PRs** need contents write, so the Steward App opens them (Proposal). Root `REVIEW.md` is a protected file (Approvals: protected files), so a human must approve.
 - **Eval replay** is the workflow `eval.yml` in `pr-agents` that writes to Langfuse Cloud (tested in the eval spike). A PR or a push to `master` that changes `packages/reviewer`, `opencode/`, `evals/` or the model and config code of `packages/core` starts it; it can also start by hand. The prompts are in `packages/reviewer/src`, not in a `prompts/` folder. It upserts the cases into the Langfuse dataset `pr-agents-reviewer`. It does not call `dataset.runExperiment`: it marks the trace of each case with the OpenTelemetry attributes `langfuse.experiment.*` (the dataset is made over REST), with the run name `<commit SHA> <event>`. The task checks out the case head in a git worktree and runs the orchestrator in Reviewer local mode through one `opencode serve`. The scores of each case (precision, recall, false positives, cost; a finding matches a known bug on the same file within 3 lines) and the totals go to Langfuse, and the row goes to the Supabase table `eval_runs`. Langfuse stores the runs, so 2 commits compare side by side. The review step runs as the user `pr-agent` with only the model key, and a later step with the Langfuse and Supabase keys writes the scores. The first cases are about 10 planted-bug PRs in the sandbox.
+- **Failed-case tables.** `failed_cases` has 1 row for each candidate (unique on repo, PR, source and key; status `candidate`, `confirmed` or `rejected`; `trace_id` and `queue_item_id` link it to Langfuse). `eval_cases` has 1 row for each confirmed Reviewer case: the PR number, the base and head SHA, the expected bugs and the not-bugs. The step `Cases` of `eval.yml` merges `eval_cases` with the planted cases. A real case fetches `refs/pull/<number>/head`, because the branch of a merged PR is often deleted.
+- **Failed-case sync.** The close publish job queues each new row in the Langfuse queue `pr-agents-failed-cases` at once. The workflow `failed-cases.yml` (03:17 UTC, `workflow_dispatch`, secrets `SUPABASE_*`, `LANGFUSE_*` and `GITHUB_TOKEN`) is separate from `eval.yml`, so the job of the required check keeps its triggers. It queues the rows that Langfuse missed at close, makes candidates from bad Steward fixes and from fix PRs, and applies the scores `failed_case`. The latest score decides; `rejected` after `confirmed` removes the `eval_cases` row and archives the dataset item. It exits with 1 on an error, and the next run does the work again.
+- **Limits.** Until the nightly judge of phase 3 (reliable runs) exists, fix PRs are read from `pr-agents` for each repo with a Reviewer run in the last 30 days. Fix PRs and real-case replays need public repos, because the clones use no token. A real case that cannot be fetched is an error case and fails the gate until it is removed.
 
 ## 7. Data and state
 
@@ -257,6 +260,7 @@ erDiagram
   findings ||--o| finding_outcomes : "judged as"
   candidate_rules }o--o{ feedback_events : "supported by"
   eval_cases }o--|| findings : "from (optional)"
+  failed_cases ||--o| eval_cases : "confirmed as"
   runs {
     uuid id
     text repo

@@ -10,6 +10,7 @@ import { type Candidate, find } from "./find.ts";
 import { baseId, group } from "./group.ts";
 import { cut, type Shared } from "./prompt.ts";
 import { rank } from "./rank.ts";
+import { findMissed } from "./missed.ts";
 import { recheck, writerWroteLast } from "./recheck.ts";
 import { selectFiles } from "./scope.ts";
 import { verify } from "./verify.ts";
@@ -131,7 +132,8 @@ export async function runReview(context: RunContext, oc: Runner, dir: string, no
     incomplete: stopped() ?? (found.failed.length || failed || (!files.length && leftOut.length) ? "error" : null),
     summary: cut(ranked.summary, 1500),
     findings,
-    rechecks: checked.map((r) => (r.verdict === "fixed" && found.stillOpen.includes(r.id) ? {
+    // recheckSchema is strict, and disputed is only for the final judgement.
+    rechecks: checked.map(({ disputed: _, ...r }) => (r.verdict === "fixed" && found.stillOpen.includes(r.id) ? {
       ...r, verdict: "not_fixed", reason: "The review of this commit found the same bug again.",
       reply: known.some((f) => f.id === r.id && writerWroteLast(f))
         ? "Thank you for your comment. The review of the latest commit found the same bug again, so this thread stays open." : null,
@@ -158,13 +160,16 @@ export async function runFinal(context: RunContext, oc: Runner, dir: string): Pr
   // The whole cost cap, because no other step follows.
   const { late } = limited(oc, context.config.capsUsd[context.agent], Date.now() + WORK_MS);
   const checked = await recheck(late, { context, findings, changes: changesIn(dir, context, input), final: true, limit: null });
+  // Without a review there is no missed bug.
+  const missed = await findMissed(late, context, input.reviewed ? input.comments : [], findings);
   return {
     kind: "final",
     outcomes: findings.map(({ id }) => {
       const r = checked.find((c) => c.id === id);
-      if (!r) return { id, outcome: "unclear", reason: "The run reached its limit before the check of this finding." };
-      return { id, outcome: r.verdict === "withdrawn" ? "not_fixed" : r.verdict, reason: r.reason };
+      if (!r) return { id, outcome: "unclear", reason: "The run reached its limit before the check of this finding.", disputed: false };
+      return { id, outcome: r.verdict === "withdrawn" ? "not_fixed" : r.verdict, reason: r.reason, disputed: r.disputed };
     }),
+    missed,
   };
 }
 

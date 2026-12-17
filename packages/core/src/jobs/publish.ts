@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { type ApprovalsPublishGitHub, publishApprovals } from "../approvals-publish.ts";
 import { type AgentResult, readArtifact, type RunContext } from "../artifacts.ts";
+import { closeCandidates, type FinalOutcome, queueCases as realQueueCases } from "../failed-cases.ts";
 import { type GitHub, openGitHub } from "../github.ts";
 import { isWriter, type Person, type ReviewInput, reviewInputSchema, type ReviewResult } from "../findings.ts";
 import { agentTitle, handlerKey } from "../handlers.ts";
@@ -30,6 +31,7 @@ export interface PublishInput {
   remote: Remote;
   sendTrace?: typeof realSendTrace;
   sendScores?: typeof realSendScores;
+  queueCases?: typeof realQueueCases;
 }
 
 /** Without a state, so the next push covers the same changes again. Without a severity line, so nobody reads it as a result. */
@@ -57,8 +59,15 @@ function findingRows(context: RunContext, findings: Published["findings"]): Find
 
 const author = (by: Person) => ({ author: by.login, permission: by.permission, trusted: isWriter(by) });
 
-/** Saves what a closed PR tells about its findings. The order matters: an outcome needs the row of its finding. */
-async function saveClose(context: RunContext, { known, merged }: ReviewInput, outcomes: Extract<ReviewResult, { kind: "final" }>["outcomes"], store: PublishInput["store"]): Promise<void> {
+/**
+ * Saves what a closed PR tells about its findings. The order matters: an outcome needs the row of its finding.
+ * `missed` is null without a final result: then nothing judged the PR, so it makes no candidate.
+ */
+async function saveClose(
+  context: RunContext, input: ReviewInput, outcomes: FinalOutcome[], missed: { commentId: string; reason: string }[] | null,
+  store: PublishInput["store"], queueCases: typeof realQueueCases,
+): Promise<void> {
+  const { known, merged } = input;
   const base = { repo: context.repo, pr: context.pr.number };
   await store.saveFindings(known.map((f) => ({
     ...base, finding_id: f.id, run_id: f.run, severity: f.severity, category: f.category, path: f.path, line: f.line,
@@ -70,6 +79,10 @@ async function saveClose(context: RunContext, { known, merged }: ReviewInput, ou
     ...f.replies.filter((r) => !r.isReviewer)
       .map((r) => ({ github_id: r.githubId, ...base, finding_id: f.id, kind: "reply" as const, value: null, body: r.body, ...author(r.by) })),
   ]));
+  if (!missed) return;
+  await store.saveFailedCases(await closeCandidates(context, input, outcomes, missed));
+  // Also the rows of an earlier close that Langfuse did not take.
+  await queueCases(await store.unqueuedCases(context.repo, context.pr.number) ?? [], { markQueued: store.markQueued });
 }
 
 /** Saves the text of the feedback command. Returns the reply. */
@@ -84,7 +97,7 @@ async function saveCommand(context: RunContext, store: PublishInput["store"]): P
 
 /** Trusted job: checks the result of the untrusted job, then writes. */
 export async function publish(input: PublishInput): Promise<void> {
-  const { gh, store, expected, sendTrace = realSendTrace, sendScores = realSendScores } = input;
+  const { gh, store, expected, sendTrace = realSendTrace, sendScores = realSendScores, queueCases = realQueueCases } = input;
   const context = readArtifact(input.contextDir, "context");
   if (context.agent !== expected.agent || context.runId !== expected.runId
     || context.pr.number !== expected.pr || context.pr.headSha !== expected.headSha) {
@@ -182,9 +195,9 @@ export async function publish(input: PublishInput): Promise<void> {
   const judged = review?.kind === "final" ? review.outcomes : null;
   // The result is untrusted and can leave out a finding.
   const outcomes = judged && close?.known.map(({ id }) =>
-    judged.find((o) => o.id === id) ?? { id, outcome: "unclear" as const, reason: "The result has no judgement of this finding." });
+    judged.find((o) => o.id === id) ?? { id, outcome: "unclear" as const, reason: "The result has no judgement of this finding.", disputed: false });
   if (review?.kind === "review") await store.saveFindings(findingRows(context, posted));
-  if (close) await saveClose(context, close, outcomes ?? [], store);
+  if (close) await saveClose(context, close, outcomes ?? [], outcomes && review?.kind === "final" ? review.missed : null, store, queueCases);
   if (result) await sendTrace(context, result);
   if (outcomes) {
     const others = await store.prCost(context.repo, context.pr.number, context.runId);

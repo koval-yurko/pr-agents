@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { withOpenCode as WithOpenCode } from "../packages/core/src/opencode.ts";
 import { reviewLocal } from "../packages/reviewer/src/local.ts";
-import { type EvalCase, loadCases, replay, selectCases } from "./replay.ts";
+import { caseReadable, type EvalCase, loadCases, replay, selectCases } from "./replay.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "replay-test-"));
 after(() => rmSync(tmp, { recursive: true, force: true }));
@@ -14,7 +14,7 @@ const ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM:
 const git = (dir: string, ...args: string[]) =>
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: dir, env: ENV, encoding: "utf8" }).trim();
 
-let src: string, base: string, head: string;
+let src: string, base: string, head: string, prHead: string, gone: string;
 before(() => {
   src = join(tmp, "src");
   execFileSync("git", ["init", "-q", "-b", "main", src], { env: ENV });
@@ -25,9 +25,24 @@ before(() => {
   writeFileSync(join(src, "a.txt"), "two\n");
   git(src, "commit", "-qam", "two");
   head = git(src, "rev-parse", "HEAD");
+  // A commit only on refs/pull/7/head, as on GitHub after the branch of a merged PR is deleted.
+  git(src, "checkout", "-qb", "side");
+  writeFileSync(join(src, "a.txt"), "three\n");
+  git(src, "commit", "-qam", "three");
+  prHead = git(src, "rev-parse", "HEAD");
+  git(src, "update-ref", "refs/pull/7/head", prHead);
+  git(src, "checkout", "-q", "main");
+  git(src, "branch", "-qD", "side");
+  // A commit that a force push removed: the object stays in the repo, but no ref reaches it.
+  git(src, "checkout", "-qb", "gone");
+  writeFileSync(join(src, "a.txt"), "four\n");
+  git(src, "commit", "-qam", "four");
+  gone = git(src, "rev-parse", "HEAD");
+  git(src, "checkout", "-q", "main");
+  git(src, "branch", "-qD", "gone");
 });
 
-const mk = (id: string, repo = "good"): EvalCase => ({ id, repo, branch: "b", title: "t", base, head, bugs: [], notBugs: null });
+const mk = (id: string, repo = "good", pr: number | null = null): EvalCase => ({ id, repo, pr, branch: "b", title: "t", base, head, bugs: [], notBugs: null });
 const cloneUrl = (repo: string) => repo === "bad" ? `file://${join(tmp, "missing")}` : `file://${src}`;
 const usage = { costUsd: 0.5, estimated: false, sessions: [] };
 const result = (incomplete: "error" | null) => ({
@@ -67,6 +82,29 @@ test("a repo that cannot be cloned gives error, and the other cases still run", 
   assert.match(seen[0]!, /good$/);
 });
 
+test("a case with a PR number fetches its pull ref once for its repo", async () => {
+  const dirs: string[] = [];
+  const review = (async (o: { repoDir: string; head: string }) => {
+    dirs.push(o.repoDir);
+    assert.equal(git(o.repoDir, "rev-parse", "refs/pull/7/head"), prHead);
+    git(o.repoDir, "cat-file", "-e", `${o.head}^{commit}`);
+    return result(null);
+  }) as unknown as typeof reviewLocal;
+  const out = await replay([{ ...mk("a", "good", 7), head: prHead }, { ...mk("b", "good", 7), head: prHead }, mk("c")], opts(review));
+  assert.deepEqual(out.map((r) => r.status), ["complete", "complete", "complete"]);
+  assert.equal(new Set(dirs).size, 1);
+});
+
+test("a case whose pull ref cannot be fetched gets an error that names the PR", async () => {
+  let calls = 0;
+  const review = (async () => { calls++; return result(null); }) as unknown as typeof reviewLocal;
+  const out = await replay([mk("a", "good", 99), mk("b", "good", 7), mk("c")], opts(review));
+  assert.deepEqual(out.map((r) => r.status), ["error", "error", "complete"]);
+  assert.match(out[0]!.error!, /^cannot fetch pull\/99\/head of good: .*refs\/pull\/99\/head/);
+  assert.match(out[1]!.error!, /^cannot fetch pull\/7\/head of good/);
+  assert.equal(calls, 1);
+});
+
 test("at most 3 reviews run at the same time", async () => {
   let open = 0, max = 0;
   const review = (async () => { max = Math.max(max, ++open); await new Promise((r) => setTimeout(r, 20)); open--; return result(null); }) as unknown as typeof reviewLocal;
@@ -78,7 +116,13 @@ test("at most 3 reviews run at the same time", async () => {
 test("loadCases marks the planted cases", () => {
   const cases = loadCases();
   assert.ok(cases.length > 0);
-  assert.ok(cases.every((c) => c.repo === "koval-yurko/pr-agents-sandbox" && c.notBugs === null));
+  assert.ok(cases.every((c) => c.repo === "koval-yurko/pr-agents-sandbox" && c.notBugs === null && c.pr === null));
+});
+
+test("loadCases reads the list of a cases file", () => {
+  const file = join(tmp, "cases-all.json");
+  writeFileSync(file, JSON.stringify([mk("a"), mk("b", "o/r", 7)]));
+  assert.deepEqual(loadCases(file).map((c) => [c.id, c.pr]), [["a", null], ["b", 7]]);
 });
 
 test("the real reviewLocal checks out the worktree of a blobless clone", async () => {
@@ -98,4 +142,13 @@ test("--only runs only these cases", () => {
   const all = ["a", "b", "c"].map((id) => mk(id));
   assert.deepEqual(selectCases(all, "a,b".split(",")).map((c) => c.id), ["a", "b"]);
   assert.equal(selectCases(all).length, 3);
+});
+
+test("caseReadable accepts only commits that the branches or the pull ref reach", async () => {
+  const url = `file://${src}`;
+  assert.equal(await caseReadable("good", 7, [base, head], url), true);
+  assert.equal(await caseReadable("good", 7, [base, prHead], url), true);
+  assert.equal(await caseReadable("good", 7, [base, gone], url), false);
+  assert.equal(await caseReadable("good", 99, [base, head], url), false);
+  assert.equal(await caseReadable("bad", 7, [base, head], `file://${join(tmp, "missing")}`), false);
 });

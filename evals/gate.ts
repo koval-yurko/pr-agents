@@ -1,5 +1,5 @@
 // The gate step: scores the replay results, compares them with the last master run, writes eval_runs and a Langfuse experiment run.
-// node evals/gate.ts --results <file> [--rerun <file>] --event <push|pull_request|workflow_dispatch> --branch <name> --commit <sha>
+// node evals/gate.ts --results <file> [--rerun <file>] [--cases <file>] --event <push|pull_request|workflow_dispatch> --branch <name> --commit <sha>
 // Reads SUPABASE_URL, SUPABASE_SERVICE_KEY and the LANGFUSE_* keys. Exit 1: the gate failed or the replay is broken.
 import { appendFileSync, readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -50,7 +50,7 @@ export async function runGate(o: GateInput): Promise<{ exitCode: number; rerun: 
     false_positives: t.falsePositives, recall: t.recall, precision: t.precision, cost_usd: t.costUsd, results: scores, status: broken ? "error" : t.status,
   });
   url = await sendExperiment(o, merged, scores, name);
-  if (broken) return { exitCode: 1, rerun: null, summary: text("Failed: the results have no case of evals/cases.json, so the replay is broken.") };
+  if (broken) return { exitCode: 1, rerun: null, summary: text("Failed: the results have no case of the cases list (evals/cases.json and eval_cases), so the replay is broken.") };
   // An error case never passes, also on a push: the row is not a baseline.
   if (push && t.status === "error") return { exitCode: 1, rerun: null, summary: text(`Not a baseline: ${verdict.reason}.`) };
   if (push) return { exitCode: 0, rerun: null, summary: text(`The new master baseline. ${verdict.pass ? "" : "Drop: "}${verdict.reason}.`) };
@@ -143,15 +143,15 @@ function readResults(file: string): CaseResult[] {
 }
 
 async function main(): Promise<number> {
-  const [results, rerun, event, branch, commit] = ["--results", "--rerun", "--event", "--branch", "--commit"].map(arg);
+  const [results, rerun, casesFile, event, branch, commit] = ["--results", "--rerun", "--cases", "--event", "--branch", "--commit"].map(arg);
   if (!results || !event || !["push", "pull_request", "workflow_dispatch"].includes(event) || !branch || !commit) {
-    console.error("usage: node evals/gate.ts --results <file> [--rerun <file>] --event <push|pull_request|workflow_dispatch> --branch <name> --commit <sha>");
+    console.error("usage: node evals/gate.ts --results <file> [--rerun <file>] [--cases <file>] --event <push|pull_request|workflow_dispatch> --branch <name> --commit <sha>");
     return 2;
   }
   const { SUPABASE_URL, SUPABASE_SERVICE_KEY, GITHUB_STEP_SUMMARY, GITHUB_OUTPUT } = process.env;
   if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) { console.error("SUPABASE_URL and SUPABASE_SERVICE_KEY must be set"); return 2; }
   const out = await runGate({
-    results: readResults(results), rerun: rerun ? readResults(rerun) : null, event, branch, commit, cases: loadCases(),
+    results: readResults(results), rerun: rerun ? readResults(rerun) : null, event, branch, commit, cases: loadCases(casesFile),
     store: supabaseStore(SUPABASE_URL, SUPABASE_SERVICE_KEY), langfuse: { ensureDataset, upsertItems, sendTrace, sendItemScores, runUrl },
   });
   console.log(out.summary);

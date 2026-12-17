@@ -63,7 +63,10 @@ export const reviewInputSchema = z.strictObject({
   rules: z.array(z.strictObject({ path: z.string(), text: z.string() })),
   rulesLeftOut: z.array(z.string()),
   reviewMdHash: z.string().nullable(),
+  // The review comments of writers at close. Untrusted text.
+  comments: z.array(z.strictObject({ githubId: z.string(), by: personSchema, path, line, commitId: z.string(), body: z.string() })).max(30).default([]),
 });
+export type PrComment = ReviewInput["comments"][number];
 export type ReviewInput = z.infer<typeof reviewInputSchema>;
 
 // The result of the agent job is untrusted, so each text has a limit.
@@ -101,7 +104,13 @@ export const reviewResultSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("kept"), fingerprint: z.string().regex(/^[0-9a-f]{64}$/) }),
   z.strictObject({
     kind: z.literal("final"),
-    outcomes: z.array(z.strictObject({ id, outcome: z.enum(["fixed", "not_fixed", "unclear"]), reason: z.string().max(1000) })).max(1000),
+    outcomes: z.array(z.strictObject({
+      id, outcome: z.enum(["fixed", "not_fixed", "unclear"]), reason: z.string().max(1000),
+      /** A writer said in the thread that the finding is not a bug. */
+      disputed: z.boolean(),
+    })).max(1000),
+    /** Review comments of writers that name a bug that no finding covers. */
+    missed: z.array(z.strictObject({ commentId: z.string(), reason: z.string().max(1000) })).max(30),
   }),
   z.strictObject({ kind: z.literal("feedback") }),
 ]);

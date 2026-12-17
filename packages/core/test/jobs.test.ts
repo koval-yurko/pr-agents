@@ -13,7 +13,7 @@ import { prepare, type PrepareInput } from "../src/jobs/prepare.ts";
 import { publish, type PublishInput } from "../src/jobs/publish.ts";
 import type { withOpenCode } from "../src/opencode.ts";
 import type { CloseScores } from "../src/scores.ts";
-import type { FeedbackRow, FindingRow, OutcomeRow, Store } from "../src/store.ts";
+import type { FailedCaseRow, FeedbackRow, FindingRow, OutcomeRow, Store } from "../src/store.ts";
 import { WATCH_LABEL, WORK_LABEL } from "../src/steward.ts";
 import { ZERO_SHA } from "../../approvals/src/people.ts";
 import { reviewContext, sampleContext, sampleFinding, sampleKnown, samplePlan, sampleResult, sampleReview } from "./samples.ts";
@@ -279,7 +279,8 @@ const fakeStore = (r: ReturnType<typeof recorder>, down: (keyof Store)[] = []): 
       return down.includes("prCost") ? null : 1.5;
     },
     watch: async () => "none", saveWatch: async () => true, history: async () => ({ attempts: [], signals: [] }),
-    saveAttempts: async () => true, saveSignals: async () => true, markReverted: async () => true, saveDecision: async (row) => (r.log.push(["saveDecision", row]), true),
+    saveAttempts: async () => true, saveSignals: async () => true, markReverted: async () => true,
+    saveFailedCases: async (rows) => (r.log.push(["saveFailedCases", rows]), true), unqueuedCases: async () => [], markQueued: async () => true, saveDecision: async (row) => (r.log.push(["saveDecision", row]), true),
   };
 };
 
@@ -297,6 +298,7 @@ function publishJob(result: AgentResult | string | null, over: Partial<PublishIn
     remote: { url: "https://github.com/o/r.git", token: null },
     sendTrace: async (...args) => { await r.add("sendTrace")(...args); return null; },
     sendScores: r.add("sendScores") as PublishInput["sendScores"],
+    queueCases: async (rows) => (r.log.push(["queueCases", rows]), rows.length),
     ...over,
   };
   return { r, done: publish(input), runId: context.runId };
@@ -541,7 +543,8 @@ const person = (login: string, permission: "write" | "read" | "none" = "write", 
 const A = "a".repeat(12), B = "b".repeat(12);
 const closed = (known = [sampleKnown()], reviewed = true) =>
   reviewContext({ reviewed, merged: true, known, reviewMdHash: "h1" }, { trigger: "pr_closed" });
-const final = (outcomes: { id: string; outcome: "fixed" | "not_fixed" | "unclear"; reason: string }[]) => reviewed({ kind: "final", outcomes });
+const final = (outcomes: { id: string; outcome: "fixed" | "not_fixed" | "unclear"; reason: string }[]) =>
+  reviewed({ kind: "final", outcomes: outcomes.map((o) => ({ ...o, disputed: false })), missed: [] });
 
 test("a review saves its findings after the GitHub writes", async () => {
   const inline = sampleFinding();
@@ -578,7 +581,7 @@ test("the close run saves missing findings, outcomes and feedback, and posts not
   });
   const { r, done, runId } = publishJob(final([{ id: A, outcome: "fixed", reason: "ok" }]), {}, closed([known]));
   await done;
-  assert.deepEqual(r.names(), ["saveFindings", "saveOutcomes", "saveFeedback", "sendTrace", "prCost", "sendScores", "finishRun"]);
+  assert.deepEqual(r.names(), ["saveFindings", "saveOutcomes", "saveFeedback", "saveFailedCases", "queueCases", "sendTrace", "prCost", "sendScores", "finishRun"]);
   assert.deepEqual(rowsOf<FindingRow>(r, "saveFindings"), [{
     repo: "o/r", pr: 7, finding_id: A, run_id: "r0", severity: "important", category: "logic", path: "src/old.js", line: 5,
     title: "Old bug", body: "B", reasoning: null, inline: true,
@@ -654,6 +657,69 @@ test("a close run that failed or is invalid still saves the findings and the fee
     assert.deepEqual(rowsOf<FeedbackRow>(r, "saveFeedback").map((f) => f.github_id), ["REA_1"]);
     assert.deepEqual(rowsOf(r, "saveOutcomes"), []);
     assert.ok(!r.names().includes("sendScores"));
+  }
+});
+
+/** A store that keeps the failed cases between runs, as the table does. */
+function caseStore() {
+  const rows = new Map<string, FailedCaseRow>();
+  return (r: ReturnType<typeof recorder>): PublishInput["store"] => ({
+    ...fakeStore(r),
+    saveFailedCases: async (saved) => {
+      r.log.push(["saveFailedCases", saved]);
+      for (const row of saved) if (!rows.has(row.key)) rows.set(row.key, { ...row });
+      return true;
+    },
+    unqueuedCases: async () => [...rows.values()].filter((row) => !row.queue_item_id),
+    markQueued: async (traceId, item) => {
+      for (const row of rows.values()) if (row.trace_id === traceId) row.queue_item_id = item;
+      return true;
+    },
+  });
+}
+const queueAll: PublishInput["queueCases"] = async (rows, { markQueued }) => {
+  for (const row of rows) await markQueued(row.trace_id, `item-${row.key}`);
+  return rows.length;
+};
+const disputedClose = () => {
+  const known = sampleKnown({ reactions: [{ githubId: "REA_1", by: person("ann"), value: "down" }] });
+  const context = reviewContext({
+    reviewed: true, merged: true, known: [known], reviewMdHash: "h1",
+    comments: [{ githubId: "PRRC_1", by: person("ann"), path: "src/a.js", line: 3, commitId: "c1", body: "Bug here." }],
+  }, { trigger: "pr_closed" });
+  const result = reviewed({ kind: "final", outcomes: [{ id: A, outcome: "not_fixed", reason: "", disputed: false }], missed: [{ commentId: "PRRC_1", reason: "x" }] });
+  return { context, result };
+};
+
+test("publish of a close saves the candidates and queues them", async () => {
+  const { context, result } = disputedClose();
+  const store = caseStore();
+  const r = recorder();
+  const { done } = publishJob(result, { store: store(r), queueCases: async (rows, deps) => (r.log.push(["queueCases", rows]), queueAll!(rows, deps)) }, context);
+  await done;
+  assert.deepEqual(rowsOf<FailedCaseRow>(r, "saveFailedCases").map((c) => [c.source, c.key]), [["wrong_finding", A], ["missed_comment", "comment:PRRC_1"]]);
+  assert.deepEqual(rowsOf<FailedCaseRow>(r, "queueCases").map((c) => c.key), [A, "comment:PRRC_1"]);
+  assert.ok(r.names().indexOf("saveOutcomes") < r.names().indexOf("saveFailedCases"));
+});
+
+test("publish of the same close twice queues each candidate once", async () => {
+  const { context, result } = disputedClose();
+  const store = caseStore();
+  const queued: string[] = [];
+  for (let i = 0; i < 2; i++) {
+    const { done } = publishJob(result, { store: store(recorder()), queueCases: async (rows, deps) => (queued.push(...rows.map((c) => c.key)), queueAll!(rows, deps)) }, context);
+    await done;
+  }
+  assert.deepEqual(queued, [A, "comment:PRRC_1"]);
+});
+
+test("publish of a failed close makes no candidate", async () => {
+  const { context } = disputedClose();
+  for (const [result, agentJob] of [[sampleResult({ status: "failed", actions: [] }), "failure"], [null, "failure"]] as const) {
+    const { r, done } = publishJob(result, { agentJob }, context);
+    await done;
+    assert.ok(!r.names().includes("saveFailedCases"));
+    assert.ok(!r.names().includes("queueCases"));
   }
 });
 
