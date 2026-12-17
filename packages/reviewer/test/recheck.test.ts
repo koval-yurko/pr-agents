@@ -49,7 +49,7 @@ test("recheck gives 1 session to each finding, important first, up to the limit"
   const result = await run(slow, findings);
   const expected = [...many(15), ...many(15, {}, 100)].map((f) => f.id);
   assert.deepEqual(asks.map((a) => a.name), expected.map((id) => `recheck:${id}`));
-  assert.deepEqual(result, expected.map((id) => ({ id, verdict: "not_fixed", reason: "R", reply: null })));
+  assert.deepEqual(result, expected.map((id) => ({ id, verdict: "not_fixed", reason: "R", reply: null, disputed: false })));
   assert.equal(highest, 4);
   assert.deepEqual(asks[0]!.model, context.config.models.judge);
   assert.equal((await run(oc, findings, { limit: null })).length, 35);
@@ -88,9 +88,9 @@ test("a reply is kept only when the thread stays open and a writer wrote last", 
 test("a failed session gives unclear", async () => {
   const { oc, asks } = fakeRunner((name) => (name.endsWith("0") ? new Error("broken") : { verdict: "fixed", reason: "R", reply: null }));
   const reply = "Thank you for your comment. This finding could not be checked again in this review, so this thread stays open.";
-  const failed = { verdict: "unclear", reason: "The check of this finding failed.", reply: null };
+  const failed = { verdict: "unclear", reason: "The check of this finding failed.", reply: null, disputed: false };
   assert.deepEqual(await run(oc, many(2, { replies: [writer] })), [
-    { id: idOf(0), ...failed, reply }, { id: idOf(1), verdict: "fixed", reason: "R", reply: null },
+    { id: idOf(0), ...failed, reply }, { id: idOf(1), verdict: "fixed", reason: "R", reply: null, disputed: false },
   ]);
   assert.equal(asks.length, 3);
   // Only a writer who wrote last gets an answer, and nobody in the final judgement.
@@ -121,7 +121,7 @@ test("at the cap the findings without an answer are left out", async () => {
 test("the final judgement has no withdrawn and no reply", async () => {
   for (const replies of [[writer], []]) {
     const { result, prompt } = await one({ verdict: "withdrawn", reason: "R", reply: "A" }, replies, { final: true });
-    assert.deepEqual(result, { id: known().id, verdict: "not_fixed", reason: "The check found no correction of this finding. The check said: R", reply: null });
+    assert.deepEqual(result, { id: known().id, verdict: "not_fixed", reason: "The check found no correction of this finding. The check said: R", reply: null, disputed: false });
     assert.match(prompt, /The PR is closed/);
     assert.doesNotMatch(prompt, /- withdrawn:|- reply:/);
   }
@@ -168,4 +168,25 @@ test("the prompt judges the problem in the title, also for a fix in another way,
     assert.match(prompt, /- not_fixed: .*also when only a part of the main problem is fixed/);
     assert.match(prompt, /The worst mistake is to call a bug fixed while it is still there/);
   }
+});
+
+test("the final recheck asks for disputed", async () => {
+  const { result, prompt } = await one({ verdict: "not_fixed", reason: "R", disputed: true }, [writer], { final: true });
+  assert.equal(result.disputed, true);
+  assert.match(prompt, /"disputed": false/);
+  assert.match(prompt, /- disputed: true when a person with write access said in the thread that this finding is not a bug/);
+  // The model can leave it out.
+  assert.equal((await one({ verdict: "not_fixed", reason: "R" }, [writer], { final: true })).result.disputed, false);
+});
+
+test("disputed is false without a writer reply", async () => {
+  for (const replies of [[], [reader], [bot], [reviewer], [ownWithPermission]]) {
+    assert.equal((await one({ verdict: "not_fixed", reason: "R", disputed: true }, replies, { final: true })).result.disputed, false);
+  }
+});
+
+test("a review recheck has no disputed in its prompt", async () => {
+  const { result, prompt } = await one({ verdict: "not_fixed", reason: "R", disputed: true }, [writer]);
+  assert.doesNotMatch(prompt, /disputed/);
+  assert.equal(result.disputed, false);
 });

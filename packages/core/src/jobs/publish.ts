@@ -182,7 +182,7 @@ export async function publish(input: PublishInput): Promise<void> {
   const judged = review?.kind === "final" ? review.outcomes : null;
   // The result is untrusted and can leave out a finding.
   const outcomes = judged && close?.known.map(({ id }) =>
-    judged.find((o) => o.id === id) ?? { id, outcome: "unclear" as const, reason: "The result has no judgement of this finding." });
+    judged.find((o) => o.id === id) ?? { id, outcome: "unclear" as const, reason: "The result has no judgement of this finding.", disputed: false });
   if (review?.kind === "review") await store.saveFindings(findingRows(context, posted));
   if (close) await saveClose(context, close, outcomes ?? [], store);
   if (result) await sendTrace(context, result);

@@ -97,16 +97,20 @@ export function checkReview(context: RunContext, review: ReviewResult): void {
   if (!input.success) throw new InvalidResult("the context has no valid input for a review");
   const { state } = input.data;
   const known = new Map(input.data.known.map((f) => [f.id, f]));
-  const noDouble = (items: { id: string }[]) => demand(new Set(items.map((i) => i.id)).size === items.length, "a finding ID is there 2 times");
+  const noDouble = (ids: string[], message = "a finding ID is there 2 times") => demand(new Set(ids).size === ids.length, message);
+  const ids = (items: { id: string }[]) => items.map((i) => i.id);
 
   if (review.kind === "kept") {
     demand(state?.reviewed?.fingerprint === review.fingerprint, "the kept review is for another diff");
   } else if (review.kind === "final") {
-    noDouble(review.outcomes);
+    noDouble(ids(review.outcomes));
     for (const o of review.outcomes) demand(known.has(o.id), `the finding ${o.id} is not known`);
+    noDouble(review.missed.map((m) => m.commentId), "a comment ID is there 2 times");
+    const comments = new Set(input.data.comments.map((c) => c.githubId));
+    for (const m of review.missed) demand(comments.has(m.commentId), `the comment ${m.commentId} is not known`);
   } else {
-    noDouble(review.findings);
-    noDouble(review.rechecks);
+    noDouble(ids(review.findings));
+    noDouble(ids(review.rechecks));
     for (const f of review.findings) {
       demand(!known.has(f.id), `the new finding ${f.id} has a known ID`);
       demand(f.path && !f.path.includes("\0") && !f.path.split("/").some((part) => part === "" || part === "." || part === ".."), "a path is not in the repo");

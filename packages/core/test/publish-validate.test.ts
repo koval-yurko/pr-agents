@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Action } from "../src/artifacts.ts";
-import { InvalidResult, planWrites } from "../src/publish-validate.ts";
+import { checkReview, InvalidResult, planWrites } from "../src/publish-validate.ts";
 import { decodeState, encodeState } from "../src/state.ts";
 import type { AgentName } from "../src/types.ts";
-import { sampleResult } from "./samples.ts";
+import { reviewContext, sampleResult } from "./samples.ts";
 
 const check = (over: Partial<Extract<Action, { type: "check_run" }>> = {}): Action =>
   ({ type: "check_run", title: "No issues", summary: "ok", conclusion: "neutral", ...over });
@@ -64,4 +64,13 @@ test("empty and too long texts are invalid", () => {
 
 test("1 bad action makes the whole result invalid", () => {
   invalid("steward", [comment(), check()]);
+});
+
+test("a final result with an unknown missed comment is not valid", () => {
+  const comment = { githubId: "c1", by: { login: "ann", isBot: false, permission: "write" as const }, path: "src/a.ts", line: 3, body: "B" };
+  const closed = reviewContext({ reviewed: true, comments: [comment] }, { trigger: "pr_closed" });
+  const final = (...ids: string[]) => ({ kind: "final" as const, outcomes: [], missed: ids.map((commentId) => ({ commentId, reason: "R" })) });
+  checkReview(closed, final("c1"));
+  assert.throws(() => checkReview(closed, final("c9")), new InvalidResult("the comment c9 is not known"));
+  assert.throws(() => checkReview(closed, final("c1", "c1")), InvalidResult);
 });

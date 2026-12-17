@@ -71,6 +71,7 @@ function runner(over: Record<string, (name: string) => unknown> = {}) {
     verify: () => ({ verdict: "confirmed", severity: "important", reasoning: "R" }),
     rank: () => ({ summary: "S", drop: [], nitLimit: null }),
     recheck: () => ({ verdict: "fixed", reason: "R", reply: null }),
+    missed: () => ({ comments: [] }),
     ...over,
   };
   return fakeRunner((name) => (steps[name] ?? steps[name.split(":")[0]!]!)(name));
@@ -411,14 +412,35 @@ test("the final judgement gives an outcome for each known finding", async () => 
   const result = reviewResultSchema.parse(await runFinal(context({ reviewed: true, known }, { trigger: "pr_closed" }), oc, dir));
   assert.ok(result.kind === "final");
   assert.deepEqual(result.outcomes.map((o) => o.id), known.map((f) => f.id));
-  assert.deepEqual(result.outcomes[0], { id: idOf(0), outcome: "fixed", reason: "R" });
+  assert.deepEqual(result.outcomes[0], { id: idOf(0), outcome: "fixed", reason: "R", disputed: false });
   assert.equal(result.outcomes[1]!.outcome, "not_fixed");
-  assert.deepEqual(result.outcomes[31], { id: idOf(31), outcome: "unclear", reason: "The run reached its limit before the check of this finding." });
+  assert.deepEqual(result.outcomes[31], { id: idOf(31), outcome: "unclear", reason: "The run reached its limit before the check of this finding.", disputed: false });
   assert.equal(asks.length, 32);
 
   for (const input of [{ reviewed: false }, { reviewed: true }]) {
-    assert.deepEqual(await runFinal(context(input), runner().oc, dir), { kind: "final", outcomes: [] });
+    assert.deepEqual(await runFinal(context(input), runner().oc, dir), { kind: "final", outcomes: [], missed: [] });
   }
+});
+
+test("runFinal returns disputed and missed", async () => {
+  const { dir, context } = pr();
+  const writer = { githubId: "r1", by: { login: "ann", isBot: false, permission: "write" as const }, isReviewer: false, body: "Not a bug." };
+  const known = [sampleKnown({ id: idOf(0), replies: [writer] }), sampleKnown({ id: idOf(1) })];
+  const comments = [{ githubId: "c1", by: writer.by, path: "src/a.ts", line: 3, body: "This loses data." }];
+  const { oc, asks } = runner({
+    recheck: (name) => (name.endsWith(idOf(1)) ? new Stop("cost") : { verdict: "not_fixed", reason: "R", disputed: true }),
+    missed: () => ({ comments: [{ id: "c1", bug: true, coveredBy: null, reason: "M" }] }),
+  });
+  const result = reviewResultSchema.parse(await runFinal(context({ reviewed: true, known, comments }, { trigger: "pr_closed" }), oc, dir));
+  assert.ok(result.kind === "final");
+  assert.deepEqual(result.outcomes.map((o) => o.disputed), [true, false]);
+  assert.deepEqual(result.missed, [{ commentId: "c1", reason: "M" }]);
+  // The missed bugs are found after the rechecks, also after a limit of the early part.
+  assert.equal(asks.at(-1)!.name, "missed");
+  // Without a review there is no missed bug.
+  const unreviewed = runner();
+  assert.deepEqual(await runFinal(context({ comments }), unreviewed.oc, dir), { kind: "final", outcomes: [], missed: [] });
+  assert.equal(unreviewed.asks.length, 0);
 });
 
 test("the final judgement also starts no session after 20 minutes", async (t) => {

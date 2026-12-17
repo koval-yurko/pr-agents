@@ -125,7 +125,7 @@ test("an ID that is not in the context is refused, and nothing is written", asyn
   const closed = { ...context, trigger: "pr_closed" as const };
   const command = { ...context, trigger: "command" as const, command: { name: "review" as const, agent: "reviewer" as const, arg: "" } };
   const kept = { kind: "kept" as const, fingerprint: "f".repeat(64) };
-  const outcome = { id: A, outcome: "fixed" as const, reason: "" };
+  const outcome = { id: A, outcome: "fixed" as const, reason: "", disputed: false };
   const refused: [string, RunContext, ReviewResult][] = [
     ["unknown recheck", context, sampleReview({ rechecks: [recheck({ id: C })] })],
     ["recheck of a closed one", context, sampleReview({ rechecks: [recheck({ id: B })] })],
@@ -137,17 +137,17 @@ test("an ID that is not in the context is refused, and nothing is written", asyn
     ["kept with another fingerprint", context, { ...kept, fingerprint: "0".repeat(64) }],
     ["kept without a state", reviewContext(), kept],
     ["kept for a command", command, kept],
-    ["final for a push", context, { kind: "final", outcomes: [] }],
+    ["final for a push", context, { kind: "final", outcomes: [], missed: [] }],
     ["feedback for a push", context, { kind: "feedback" }],
     ["review for a closed PR", closed, sampleReview()],
-    ["unknown outcome", closed, { kind: "final", outcomes: [{ ...outcome, id: C }] }],
-    ["double outcome", closed, { kind: "final", outcomes: [outcome, outcome] }],
+    ["unknown outcome", closed, { kind: "final", outcomes: [{ ...outcome, id: C }], missed: [] }],
+    ["double outcome", closed, { kind: "final", outcomes: [outcome, outcome], missed: [] }],
     ["no input", { ...context, input: undefined }, sampleReview()],
   ];
   const any = async () => assert.fail("a call to GitHub");
   const gh = { appSlug: "app", reviewThreads: any, createReview: any, createReviewComment: any, replyToComment: any, editReviewComment: any, resolveThread: any, checkRun: any };
   for (const [name, c, review] of refused) await assert.rejects(publishReview(c, review, gh), InvalidResult, name);
-  assert.deepEqual(await publishReview(closed, { kind: "final", outcomes: [outcome] }, gh), { findings: [], githubError: undefined });
+  assert.deepEqual(await publishReview(closed, { kind: "final", outcomes: [outcome], missed: [] }, gh), { findings: [], githubError: undefined });
 });
 
 test("a thread that is gone or already resolved is left alone", async () => {

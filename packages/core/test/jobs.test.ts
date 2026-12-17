@@ -542,7 +542,8 @@ const person = (login: string, permission: "write" | "read" | "none" = "write", 
 const A = "a".repeat(12), B = "b".repeat(12);
 const closed = (known = [sampleKnown()], reviewed = true) =>
   reviewContext({ reviewed, merged: true, known, reviewMdHash: "h1" }, { trigger: "pr_closed" });
-const final = (outcomes: { id: string; outcome: "fixed" | "not_fixed" | "unclear"; reason: string }[]) => reviewed({ kind: "final", outcomes });
+const final = (outcomes: { id: string; outcome: "fixed" | "not_fixed" | "unclear"; reason: string }[]) =>
+  reviewed({ kind: "final", outcomes: outcomes.map((o) => ({ ...o, disputed: false })), missed: [] });
 
 test("a review saves its findings after the GitHub writes", async () => {
   const inline = sampleFinding();
