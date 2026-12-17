@@ -50,6 +50,37 @@ It looks for bugs, not for style. Each finding is a comment on its line. GitHub 
 
 GitHub starts no workflow for a push or a close when the PR has a merge conflict, or when it did not calculate the merge state yet. Such a PR gets no review until the conflict is solved. If it closes without a merge, its findings have no outcome.
 
+### Score gate
+
+The workflow `.github/workflows/eval.yml` replays the 10 planted-bug cases of `evals/cases.json` when a change can alter the Reviewer. It runs on each PR to `master`, on each push to `master` and with `workflow_dispatch`. The job is never skipped, so a required check always arrives. When no changed path is on the list, it ends at once with success and the text "No prompt, model or orchestrator change", and it uses no model.
+
+**The paths.** `packages/reviewer/**`, `packages/core/src/opencode.ts`, `packages/core/src/config.ts`, `opencode/**` and `evals/**`. The list is `EVAL_PATHS` in `eval.yml`.
+
+**The rule.** On a PR, the gate compares the totals with the newest complete row of the Supabase table `eval_runs` from `master`, on the cases both runs have.
+- It fails when the PR finds 1 or more fewer known bugs, or when its precision is lower by more than 0.1.
+- When it fails, it runs only the worse cases once more, and fails only if the new totals still fail.
+- When `master` has no row, it passes and says so in the job summary.
+- An error case (a lost checkout, a model error, an incomplete review) never passes. On a PR or a `workflow_dispatch`, it gets 1 more try and then has the status `error`. On a push to `master` it gets no more try.
+- A push to `master` writes the row that is the new baseline. It does not fail on a drop in the scores; the job summary shows the drop. A push with an error case fails and is not a baseline.
+
+**The result.** The job summary has the totals of the PR and of `master`, the cases that changed and a link to the experiment run in Langfuse (dataset `pr-agents-reviewer`). The row goes to `eval_runs`.
+
+**The cost.** 1 run of the 10 cases costs about $0.50 to $0.80. A failed PR adds a run of only the worse cases.
+
+**The secrets.** Set these in the `pr-agents` repo: `MODEL_API_KEY`, `LANGFUSE_BASE_URL`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`. The step "Secrets check" prints `set` or `empty` for each one, never the value. The review runs as the user `pr-agent` and sees only `MODEL_API_KEY`; a later step with the other keys writes the scores. A PR from a fork gets no secrets, so the job fails when a gate path changed. A maintainer then runs the eval with `workflow_dispatch` on the branch.
+
+### Local mode
+
+Run the Reviewer on your own machine, with no GitHub:
+
+```
+MODEL_API_KEY=... node packages/reviewer/src/local.ts [--base <ref>] [--head <ref>] [--json]
+```
+
+`--base` defaults to the merge base of `HEAD` with the default branch of `origin`, and `--head` defaults to `HEAD`. It prints the findings, or the result as JSON with `--json`. It works in a temporary git worktree and never touches your checkout. So it reviews commits, not uncommitted changes: commit first. One case costs about $0.11.
+
+**The command `/review`.** The file `opencode/command/review.md` runs local mode inside OpenCode. Copy it into the command folder of OpenCode: `~/.config/opencode/commands/` for all projects, or `.opencode/commands/` in one project. Then replace the placeholder path `/path/to/pr-agents` in the file with the path of your checkout of `pr-agents`. Run `/review` or, for example, `/review --base main`.
+
 ## The Steward
 
 It keeps an open PR green. It fixes failing checks, merge conflicts and the open Important findings of the Reviewer. It pushes ordinary commits to the PR branch and tells you how to undo each one. It never approves, merges, force-pushes, pushes to another branch, pushes tags, deletes branches or writes a check run. It ignores nits.

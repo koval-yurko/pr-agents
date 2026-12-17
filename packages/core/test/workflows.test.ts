@@ -248,3 +248,69 @@ test("an empty App key stops prepare before the token step, with an error that n
   assert.match(read(summary, "utf8"), /APPROVALS_APP_KEY/);
   assert.doesNotMatch(check("", "false").out, /Dependabot/);
 });
+
+const evalYml = load(".github/workflows/eval.yml");
+const evalSteps: any[] = evalYml.jobs.eval.steps;
+const evalStep = (name: string) => evalSteps.find((s) => s.name === name);
+
+test("the eval job has no if and runs on each PR to master", () => {
+  assert.deepEqual(evalYml.on.pull_request, { branches: ["master"] });
+  assert.deepEqual(evalYml.on.push, { branches: ["master"] });
+  assert.ok("workflow_dispatch" in evalYml.on);
+  const job = evalYml.jobs.eval;
+  assert.deepEqual(Object.keys(evalYml.jobs), ["eval"]);
+  assert.equal(job.if, undefined);
+  assert.deepEqual(job.permissions, { contents: "read" });
+  assert.equal(job["timeout-minutes"], 40);
+  assert.deepEqual(job.env.EVAL_PATHS.split("\n").filter(Boolean), [
+    "packages/reviewer/**", "packages/core/src/opencode.ts", "packages/core/src/config.ts", "opencode/**", "evals/**",
+  ]);
+  // The list lives in 1 place.
+  assert.equal(JSON.stringify(evalYml).split("packages/reviewer/**").length, 2);
+  // Each step after the path check runs only when a gate path changed.
+  const at = evalSteps.findIndex((s) => s.id === "changed");
+  assert.ok(at > 0);
+  for (const step of evalSteps.slice(at + 1)) assert.match(step.if ?? "", /steps\.changed\.outputs\.run == 'true'/, step.name ?? step.run);
+  // A first failure asks for a rerun with exit 0; the rerun and the second gate decide.
+  const gate = evalSteps.find((s) => s.id === "gate");
+  assert.match(gate.run, /--results result\/results-1\.json/);
+  assert.match(evalStep("Review again").if, /steps\.gate\.outputs\.rerun != ''/);
+  assert.equal(evalStep("Review again").env.ONLY, "${{ steps.gate.outputs.rerun }}");
+  assert.match(evalStep("Review again").run, /--only "\$ONLY"/);
+  assert.match(evalStep("Gate again").if, /steps\.gate\.outputs\.rerun != ''/);
+  assert.match(evalStep("Gate again").run, /--rerun result\/results-2\.json/);
+  assert.equal(evalSteps.filter((s) => s.name === "Stop the replay").length, 2);
+});
+
+test("the review steps of eval.yml see only MODEL_API_KEY", () => {
+  const reviews = evalSteps.filter((s) => s.run?.includes("-u pr-agent -H"));
+  assert.deepEqual(reviews.map((s) => s.name), ["Review", "Review again"]);
+  for (const step of reviews) {
+    assert.match(step.run, /(^|&& )sudo --preserve-env=MODEL_API_KEY -u pr-agent -H env PATH="\$PATH" node \/opt\/pr-agents\/evals\/replay.ts /);
+    assert.deepEqual(names(step), ["MODEL_API_KEY"]);
+    assert.deepEqual(Object.keys(step.env).filter((k) => k !== "ONLY"), ["MODEL_API_KEY"]);
+  }
+  // The Supabase and Langfuse keys reach only the steps of the runner that check or write the scores.
+  const withKeys = evalSteps.filter((s) => names(s).some((n) => n !== "MODEL_API_KEY")).map((s) => s.name);
+  assert.deepEqual(withKeys, ["Secrets check", "Gate", "Gate again"]);
+  const stops = evalSteps.filter((s) => s.name === "Stop the replay");
+  for (const step of stops) {
+    assert.match(step.if, /^always\(\)/);
+    assert.match(step.run, /pkill -KILL -u pr-agent/);
+  }
+  // Each stop copies only the file of its own review, so the rerun cannot overwrite results-1.json.
+  assert.match(stops[0].run, /-type f -name 'results-\*\.json'/);
+  assert.match(stops[1].run, /-type f -name 'results-2\.json'/);
+  for (const name of ["Review", "Review again"]) assert.equal(evalStep(name)["timeout-minutes"], 20);
+  assert.match(evalStep("Secrets check").run, /The eval needs the secrets of pr-agents; a maintainer runs it with workflow_dispatch on this branch/);
+});
+
+test("each action of eval.yml has a full commit SHA, and no script contains an expression", () => {
+  for (const step of evalSteps) {
+    if (step.uses) assert.match(step.uses, /@[0-9a-f]{40}$/);
+    if (step.run) assert.ok(!step.run.includes("${{"), step.run);
+  }
+  const checkout = evalSteps.find((s) => s.uses?.startsWith("actions/checkout"));
+  assert.equal(checkout.with["fetch-depth"], 0);
+  assert.equal(checkout.with["persist-credentials"], false);
+});

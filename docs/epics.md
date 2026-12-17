@@ -9,7 +9,7 @@ Sources: the requirement names come from the [PRD](PRD-opencode-pr-agents.md). T
 - Build in dependency order: Reviewer first, because the other 2 agents use its output.
 - Each epic ships to the test repo `koval-yurko/pr-agents-sandbox` first, in observe or comment-only mode. Enable it on more repos only after that.
 - Each epic is done when its "Done when" items pass on the sandbox.
-- From epic Reviewer complete onward, an epic that changes a prompt, a model or the orchestrator runs the offline eval replay before merge.
+- From epic Reviewer complete onward, an epic that changes a prompt, a model or the orchestrator runs the offline eval replay before merge: the workflow `eval.yml` runs it and gates the PR.
 
 ## Overview
 
@@ -17,7 +17,7 @@ Sources: the requirement names come from the [PRD](PRD-opencode-pr-agents.md). T
 | --- | --- | --- |
 | Platform | none | done on 13 Dec 2026; the live fork test was dropped by decision |
 | Reviewer MVP | Platform | done |
-| Reviewer complete | Reviewer MVP | not started |
+| Reviewer complete | Reviewer MVP | started: the score gate and Reviewer local mode are built |
 | Steward MVP | Reviewer MVP | done on 15 Dec 2026; the live tests are in README "Proven mechanics" |
 | Steward complete | Steward MVP | not started |
 | Approvals MVP | Reviewer MVP | done on 16 Dec 2026; the live tests are in README "Proven mechanics", and the sandbox requires the check |
