@@ -201,3 +201,75 @@ test("the marker gives an opt_out notice to an automatic Approvals run only", ()
   assert.deepEqual(ALL.map((a) => notice(a)), ["none", "none", "opt_out"]);
   assert.equal(notice("reviewer", review), "reply");
 });
+
+const dispatch = (action: string, client_payload: object, agent: AgentName = "reviewer") =>
+  classify("repository_dispatch", { action, client_payload, sender: human }, agent, OWN);
+
+test("schedule and workflow_dispatch are the nightly trigger of the Reviewer only", () => {
+  for (const event of ["schedule", "workflow_dispatch"]) {
+    assert.deepEqual(triggers(event, {}), ["nightly", null, null]);
+    assert.deepEqual(classify(event, {}, "reviewer", OWN), { trigger: "nightly", command: null, commentText: "", pr: null, sha: null });
+  }
+});
+
+test("a judge dispatch is a close run of the Reviewer", () => {
+  assert.equal(dispatch("pr-agents-judge", { pr: 9 })?.trigger, "pr_closed");
+  assert.equal(dispatch("pr-agents-judge", { pr: 9 })?.pr, 9);
+  assert.equal(dispatch("pr-agents-judge", { pr: 9 })?.attempt, undefined);
+});
+
+test("a retry dispatch is a retry with attempt 2", () => {
+  const c = dispatch("pr-agents-retry", { pr: 9, trigger: "pr_pushed" });
+  assert.equal(c?.trigger, "retry");
+  assert.equal(c?.attempt, 2);
+  assert.equal(c?.pr, 9);
+});
+
+test("a retry dispatch of a close run is a close run with attempt 2", () => {
+  const c = dispatch("pr-agents-retry", { pr: 9, trigger: "pr_closed" });
+  assert.equal(c?.trigger, "pr_closed");
+  assert.equal(c?.attempt, 2);
+});
+
+test("a dispatch with a bad PR number is ignored", () => {
+  for (const action of ["pr-agents-judge", "pr-agents-retry"]) {
+    for (const body of [{ pr: "5" }, { pr: 0 }, { pr: -1 }, {}]) assert.equal(dispatch(action, body), null, `${action} ${JSON.stringify(body)}`);
+  }
+});
+
+test("the Steward ignores the judge and retry dispatches", () => {
+  assert.equal(dispatch("pr-agents-judge", { pr: 9 }, "steward"), null);
+  assert.equal(dispatch("pr-agents-retry", { pr: 9 }, "steward"), null);
+  assert.equal(dispatch("pr-agents-steward", { pr: 9 }, "reviewer"), null);
+});
+
+test("subscription stopped skips pushes in every mode; always runs them in once and manual", () => {
+  const d = decide(input({ subscription: "stopped" }));
+  assert.deepEqual(d, { run: false, reason: "reviews of each push are stopped", notice: "none" });
+  for (const reviewerMode of ["once", "manual"] as const) {
+    assert.equal(decide(input({ subscription: "always", reviewerMode })).run, true);
+    assert.equal(decide(input({ subscription: "default", reviewerMode })).run, false);
+  }
+});
+
+test("a retry runs in the mode manual, and a close run runs when stopped", () => {
+  assert.deepEqual(decide(input({ trigger: "retry", reviewerMode: "manual" })), { run: true, group: "agent-reviewer-pr-7", cancel: true });
+  assert.equal(decide(input({ trigger: "pr_closed", subscription: "stopped" }, { state: "closed" })).run, true);
+});
+
+test("the first open of a PR in the mode manual gets a tip", () => {
+  const notice = (over: Partial<DecideInput>, prOver: object = {}) => {
+    const d = decide(input({ trigger: "pr_opened", reviewerMode: "manual", ...over }, prOver));
+    return d.run ? "run" : d.notice;
+  };
+  assert.equal(notice({ firstOpen: true }), "tip_manual");
+  assert.equal(notice({ firstOpen: false }), "none");
+  assert.equal(notice({ firstOpen: true, authorPermission: "read" }), "tip_no_write");
+  assert.equal(notice({ firstOpen: true }, { isDraft: true }), "none");
+  assert.equal(notice({ firstOpen: true }, { isFork: true }), "none");
+  assert.equal(notice({ firstOpen: true, agent: "approvals" }), "run");
+});
+
+test("a retry is a main run that cancels", () => {
+  assert.deepEqual(decide(input({ trigger: "retry" })), { run: true, group: "agent-reviewer-pr-7", cancel: true });
+});
