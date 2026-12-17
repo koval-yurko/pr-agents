@@ -7,23 +7,24 @@ const IDLE_DAYS = 90;
 const DAY_MS = 86_400_000;
 const isHeading = (l: string) => /^#{1,6}\s/.test(l);
 
-/** Adds the rule line to REVIEW.md and keeps the rest of the text as it is. */
+/** Adds the rule line to REVIEW.md. Only the inserted part is new: the rest of the text stays as it is. */
 export function addLearnedRule(reviewMd: string | null, rule: Pick<CandidateRule, "id" | "kind" | "text">): string {
   const line = `- ${rule.text} <!-- pr-agents-rule:${rule.id.slice(0, 8)} -->`;
-  const lines = (reviewMd ?? "").split("\n");
+  const text = reviewMd ?? "";
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const lines = text.split("\n");
   const at = rule.kind === "skip"
     ? lines.findIndex((l) => /^##\s+Learned rules\s*$/.test(l))
     : lines.findIndex((l) => isHeading(l) && /always check/i.test(l));
   if (at < 0) {
-    while (lines.length && !lines[lines.length - 1]!.trim()) lines.pop();
-    lines.push(...(lines.length ? [""] : []), rule.kind === "skip" ? "## Learned rules" : "## Always check", "", line);
-  } else {
-    let end = lines.findIndex((l, i) => i > at && isHeading(l));
-    if (end < 0) end = lines.length;
-    while (end > at + 1 && !lines[end - 1]!.trim()) end--;
-    lines.splice(end, 0, line);
+    const base = text && !text.endsWith("\n") ? text + eol : text;
+    return `${base}${base ? eol : ""}${rule.kind === "skip" ? "## Learned rules" : "## Always check"}${eol}${eol}${line}${eol}`;
   }
-  return lines.join("\n").replace(/\n*$/, "\n");
+  let end = lines.findIndex((l, i) => i > at && isHeading(l));
+  if (end < 0) end = lines.length;
+  while (end > at + 1 && !lines[end - 1]!.trim()) end--;
+  lines.splice(end, 0, end < lines.length && eol === "\r\n" ? `${line}\r` : line);
+  return lines.join("\n");
 }
 
 /** Takes out the lines that end with the marker of the rule. null: no such line. */
@@ -56,21 +57,25 @@ export async function learnedRules(input: {
       const outcome = await gh.prOutcome(pending.pr!);
       if (outcome === "open") return;
       const adding = pending.status === "proposed";
-      await store.updateCandidateRule(pending.id, outcome === "merged"
+      const saved = await store.updateCandidateRule(pending.id, outcome === "merged"
         ? adding ? { status: "active", active_at: at, last_matched_at: at } : { status: "removed" }
         : adding ? { status: "rejected" } : { status: "active", last_matched_at: at });
+      if (!saved) {
+        console.warn(`::warning::The status of learned-rule PR #${pending.pr} was not saved.`);
+        return;
+      }
     }
     const byAge = (a: CandidateRule, b: CandidateRule) => a.created_at.localeCompare(b.created_at);
     const next = rows.filter((r) => r.status === "collecting" && supportCount(r) >= SUPPORT).sort(byAge)[0];
     if (next) {
       const prs = new Map(next.support.map((s) => [s.pr, s.url]));
-      const body = `The rule below was seen in ${prs.size} different PRs:\n\n> ${next.text}\n\n${[...prs].map(([pr, url]) => `- [#${pr}](${url})`).join("\n")}\n\nThe rule is active only after a person merges this PR.`;
+      const body = `The rule below was seen in ${prs.size} different PRs:\n\n> \`${next.text}\`\n\n${[...prs].map(([pr, url]) => `- [#${pr}](${url})`).join("\n")}\n\nThe rule is active only after a person merges this PR.`;
       const id8 = next.id.slice(0, 8);
       const pr = await gh.openFilePr({
         branch: `pr-agents/learned-rule-${id8}`, path: "REVIEW.md", text: addLearnedRule(await gh.defaultBranchFile("REVIEW.md"), next),
         title: `Learned rule: ${cut(next.text)}`, body,
       });
-      await store.updateCandidateRule(next.id, { status: "proposed", pr });
+      if (!await store.updateCandidateRule(next.id, { status: "proposed", pr })) console.warn(`::warning::The learned-rule PR #${pr} opened, but its status was not saved`);
       return;
     }
     const idle = rows.filter((r) => r.status === "active" && now.getTime() - newest(r) > IDLE_DAYS * DAY_MS).sort((a, b) => newest(a) - newest(b));
@@ -83,9 +88,9 @@ export async function learnedRules(input: {
       const pr = await gh.openFilePr({
         branch: `pr-agents/learned-rule-${r.id.slice(0, 8)}`, path: "REVIEW.md", text,
         title: `Remove the learned rule: ${cut(r.text)}`,
-        body: `The rule below matched no finding in ${IDLE_DAYS} days:\n\n> ${r.text}\n\nThe rule is removed only after a person merges this PR.`,
+        body: `The rule below matched no finding in ${IDLE_DAYS} days:\n\n> \`${r.text}\`\n\nThe rule is removed only after a person merges this PR.`,
       });
-      await store.updateCandidateRule(r.id, { status: "removing", pr });
+      if (!await store.updateCandidateRule(r.id, { status: "removing", pr })) console.warn(`::warning::The learned-rule PR #${pr} opened, but its status was not saved`);
       return;
     }
   } catch (e) {

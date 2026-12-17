@@ -36,21 +36,28 @@ test("removeLearnedRule returns null without the marker", () => {
   assert.equal(removeLearnedRule("a\n- x\n", "abcdef12"), null);
 });
 
+test("addLearnedRule keeps CRLF, and a file without a final newline", () => {
+  assert.equal(addLearnedRule("# R\r\n\r\n## Learned rules\r\n\r\n\r\n## Z\r\n", rule), `# R\r\n\r\n## Learned rules\r\n- Do not flag X ${marker}\r\n\r\n\r\n## Z\r\n`);
+  assert.equal(addLearnedRule("# R\r\n", rule), `# R\r\n\r\n## Learned rules\r\n\r\n- Do not flag X ${marker}\r\n`);
+  assert.equal(addLearnedRule("## Learned rules\n- a", rule), `## Learned rules\n- a\n- Do not flag X ${marker}`);
+  assert.equal(addLearnedRule("# R\n\n\n", rule), `# R\n\n\n\n## Learned rules\n\n- Do not flag X ${marker}\n`);
+});
+
 const row = (over: Partial<CandidateRule> = {}): CandidateRule => ({
   id: ID, repo: "o/r", kind: "skip", text: "Do not flag X", status: "collecting", pr: null, active_at: null, last_matched_at: null,
   created_at: "2026-12-01T00:00:00Z",
   support: [1, 2, 3].map((pr) => ({ failedCaseId: `f${pr}`, pr, url: `https://github.com/o/r/pull/${pr}` })), ...over,
 });
 
-function setup(rows: CandidateRule[] | null, outcome: "open" | "merged" | "closed" = "open", md: string | null = "# R\n") {
+function setup(rows: CandidateRule[] | null, outcome: "open" | "merged" | "closed" = "open", md: string | null = "# R\n", o: { saved?: boolean; openFails?: boolean } = {}) {
   const opened: any[] = [];
   const updates: [string, any][] = [];
   const gh = {
     defaultBranchFile: async () => md,
-    openFilePr: async (i: any) => (opened.push(i), 42),
+    openFilePr: async (i: any) => { if (o.openFails) throw new Error("boom"); opened.push(i); return 42; },
     prOutcome: async () => outcome,
   };
-  const store = { candidateRules: async () => rows, updateCandidateRule: async (id: string, p: any) => (updates.push([id, p]), true) };
+  const store = { candidateRules: async () => rows, updateCandidateRule: async (id: string, p: any) => (updates.push([id, p]), o.saved !== false) };
   return { opened, updates, run: () => learnedRules({ repo: "o/r", gh, store, now }) };
 }
 
@@ -61,6 +68,7 @@ test("support from 3 PRs opens 1 PR and sets proposed", async () => {
   assert.equal(s.opened[0].branch, "pr-agents/learned-rule-abcdef12");
   assert.equal(s.opened[0].title, "Learned rule: Do not flag X");
   assert.match(s.opened[0].body, /- \[#1\]\(https:\/\/github.com\/o\/r\/pull\/1\)/);
+  assert.match(s.opened[0].body, /> `Do not flag X`/);
   assert.match(s.opened[0].body, /The rule is active only after a person merges this PR\./);
   assert.deepEqual(s.updates, [[ID, { status: "proposed", pr: 42 }]]);
 });
@@ -128,4 +136,34 @@ test("no Supabase answer does nothing", async () => {
   const s = setup(null);
   await s.run();
   assert.deepEqual([s.opened, s.updates], [[], []]);
+});
+
+test("a pending row that is not saved stops the pass", async () => {
+  const s = setup([row({ status: "proposed", pr: 5 }), row({ id: "ffffffff-0000-4000-8000-000000000000" })], "merged", "# R\n", { saved: false });
+  await s.run();
+  assert.equal(s.opened.length, 0);
+  assert.equal(s.updates.length, 1);
+});
+
+test("a PR that opened but is not saved gives a warning and no throw", async () => {
+  const s = setup([row()], "open", "# R\n", { saved: false });
+  await s.run();
+  assert.equal(s.opened.length, 1);
+});
+
+test("openFilePr that throws leaves the row and does not throw", async () => {
+  const s = setup([row()], "open", "# R\n", { openFails: true });
+  await s.run();
+  assert.deepEqual(s.updates, []);
+});
+
+test("the removal starts after more than 90 days, not at exactly 90", async () => {
+  const at = (days: number) => new Date(now.getTime() - days * 86_400_000).toISOString();
+  const md = `- x ${marker}\n`;
+  const a = setup([row({ status: "active", active_at: at(90), last_matched_at: null })], "open", md);
+  await a.run();
+  assert.equal(a.opened.length, 0);
+  const b = setup([row({ status: "active", active_at: at(91), last_matched_at: null })], "open", md);
+  await b.run();
+  assert.equal(b.opened.length, 1);
 });

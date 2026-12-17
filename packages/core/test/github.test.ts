@@ -328,6 +328,15 @@ test("openFilePr moves an existing branch", async () => {
   assert.deepEqual(calls.find((c) => c.key.startsWith("PATCH"))!.body, { sha: "base", force: true });
 });
 
+test("openFilePr returns the open PR that already has the branch", async () => {
+  const { gh } = fake({
+    ...prFlow(false),
+    "POST /repos/o/r/pulls": { status: 422, body: { message: "Validation Failed", errors: [{ message: "A pull request already exists for o:b." }] } },
+    "GET /repos/o/r/pulls?head=o:b&base=main&state=open": { body: [pull({ number: 11 })] },
+  }, "second");
+  assert.equal(await gh.openFilePr(pr), 11);
+});
+
 test("prOutcome reads merged, closed and open", async () => {
   const out = async (p: object) => fake({ "GET /repos/o/r/pulls/7": { body: pull(p) } }).gh.prOutcome(7);
   assert.equal(await out({ state: "closed", merged: true }), "merged");

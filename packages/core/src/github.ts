@@ -228,8 +228,15 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
       await w.repos.createOrUpdateFileContents({
         owner, repo, path: i.path, message: i.title, content: Buffer.from(i.text).toString("base64"), branch: i.branch, ...(sha ? { sha } : {}),
       });
-      const { data } = await w.pulls.create({ owner, repo, head: i.branch, base: info.default_branch, title: i.title, body: i.body });
-      return data.number;
+      try {
+        return (await w.pulls.create({ owner, repo, head: i.branch, base: info.default_branch, title: i.title, body: i.body })).data.number;
+      } catch (e) {
+        if ((e as { status?: number }).status !== 422) throw e;
+        // A PR of an earlier night is still open on this branch: use it.
+        const { data } = await w.pulls.list({ owner, repo, head: `${owner}:${i.branch}`, base: info.default_branch, state: "open" });
+        if (!data[0]) throw e;
+        return data[0].number;
+      }
     },
 
     async prOutcome(pr: number): Promise<"open" | "merged" | "closed"> {
