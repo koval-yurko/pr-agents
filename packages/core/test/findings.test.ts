@@ -25,12 +25,13 @@ const review = {
 };
 
 test("the review result refuses wrong IDs, long texts and unknown keys", () => {
-  assert.deepEqual(reviewResultSchema.parse(review), review);
+  assert.deepEqual(reviewResultSchema.parse(review), { ...review, matchedRules: [] });
   const bad = (over: object) => assert.throws(() => reviewResultSchema.parse({ ...review, ...over }));
   bad({ findings: [{ ...finding, id: "x" }] });
   bad({ findings: [{ ...finding, title: "x".repeat(121) }] });
   bad({ findings: Array(31).fill(finding) });
   bad({ extra: 1 });
+  bad({ matchedRules: ["abc"] });
   bad({ findings: [{ ...finding, extra: 1 }] });
   bad({ fingerprint: "abc" });
   bad({ notes: Array(21).fill("n") });

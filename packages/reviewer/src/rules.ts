@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { ReviewInput } from "../../core/src/findings.ts";
+import { learnedId, type ReviewInput } from "../../core/src/findings.ts";
 import type { GitHub } from "../../core/src/github.ts";
 
 const MAX_BYTES = 100 * 1024;
@@ -86,3 +86,5 @@ export function alwaysChecks(reviewMd: string): string[] {
   }
   return items;
 }
+
+export { learnedId };

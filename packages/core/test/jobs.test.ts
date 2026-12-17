@@ -411,7 +411,7 @@ const fakeStore = (r: ReturnType<typeof recorder>, down: (keyof Store)[] = []): 
     },
     watch: async () => "none", saveWatch: async () => true, history: async () => ({ attempts: [], signals: [] }),
     saveAttempts: async () => true, saveSignals: async () => true, markReverted: async () => true,
-    saveFailedCases: async (rows) => (r.log.push(["saveFailedCases", rows]), true), unqueuedCases: async () => [], markQueued: async () => true, unjudgedPrs: async () => [], candidateRules: async () => [], updateCandidateRule: async () => true, matchRules: async () => true, saveDecision: async (row) => (r.log.push(["saveDecision", row]), true),
+    saveFailedCases: async (rows) => (r.log.push(["saveFailedCases", rows]), true), unqueuedCases: async () => [], markQueued: async () => true, unjudgedPrs: async () => [], candidateRules: async () => [], updateCandidateRule: async () => true, matchRules: async (...args) => (r.log.push(["matchRules", ...args]), true), saveDecision: async (row) => (r.log.push(["saveDecision", row]), true),
   };
 };
 
@@ -761,6 +761,13 @@ test("a review saves its findings after the GitHub writes", async () => {
   };
   assert.deepEqual(rowsOf(r, "saveFindings"), [row, { ...row, finding_id: B, body: table.explanation, inline: false }]);
   assert.equal((r.log.at(-1)![2] as any).review_md_hash, "h1");
+});
+
+test("publish sets last_matched_at only for IDs in the trusted rules", async () => {
+  const rules = [{ path: "REVIEW.md", text: "- Skip x <!-- pr-agents-rule:abcdef12 -->" }];
+  const { r, done } = publishJob(reviewed(sampleReview({ matchedRules: ["abcdef12", "00000000"] })), {}, reviewContext({ rules }));
+  await done;
+  assert.deepEqual(r.log.find((l) => l[0] === "matchRules")!.slice(1, 3), ["o/r", ["abcdef12"]]);
 });
 
 test("a comment that GitHub moved to the table is saved as not inline, and a finding that was not posted is not saved", async () => {

@@ -142,8 +142,8 @@ test("find drops only the broken candidates, and a line can be a string", async 
 test("a list without a valid candidate is a wrong answer, so the session runs again", async () => {
   const bad = { ...sampleCandidate(), line: 0 };
   const second = onlyLogic((nth) => (nth === 1 ? [bad] : [sampleCandidate()]));
-  assert.deepEqual(await find(second.oc, sampleShared()), { candidates: [sampleCandidate()], failed: [] });
-  assert.deepEqual(await find(onlyLogic(() => [bad]).oc, sampleShared()), { candidates: [], failed: ["logic"] });
+  assert.deepEqual(await find(second.oc, sampleShared()), { candidates: [sampleCandidate()], failed: [], matched: [] });
+  assert.deepEqual(await find(onlyLogic(() => [bad]).oc, sampleShared()), { candidates: [], failed: ["logic"], matched: [] });
 });
 
 test("the limit of 10 candidates keeps the most severe ones", async () => {
@@ -162,4 +162,20 @@ test("the finder writes the title after the evidence and the explanation, about 
     assert.match(prompt, /"evidence": "\.\.\.", "explanation": "\.\.\.", "title": "\.\.\.", "fix"/);
     assert.match(prompt, /only 1 problem[^\n]*no side remarks/);
   }
+});
+
+const learnedRules = (ids: string[]) => [{
+  path: "REVIEW.md",
+  text: `## Always check\n${[1, 2, 3, 4, 5].map((n) => `- plain ${n}`).join("\n")}\n${ids.map((id) => `- learned ${id} <!-- pr-agents-rule:${id} -->`).join("\n")}`,
+}];
+
+test("a learned check gets its own lens first", () => {
+  const names = lenses(learnedRules(["abcdef12"]), "standard").map((l) => l.name);
+  assert.deepEqual(names.slice(4), ["learned-abcdef12", "always-check-1", "always-check-2", "always-check-3", "always-check-4"]);
+  assert.deepEqual(lenses(learnedRules(["abcdef12"]), "quick").map((l) => l.name), ["logic", "security"]);
+});
+
+test("a learned lens with a candidate is a match", async () => {
+  const { oc } = fakeRunner((name) => ({ candidates: name === "find:learned-abcdef12" || name === "find:logic" ? [sampleCandidate()] : [] }));
+  assert.deepEqual((await find(oc, sampleShared({ input: { rules: learnedRules(["abcdef12", "12345678"]) } }))).matched, ["abcdef12"]);
 });

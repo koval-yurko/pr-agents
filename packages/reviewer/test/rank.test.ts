@@ -18,7 +18,7 @@ test("rank applies the nit limit of the model answer, else 5", async () => {
     const { oc, asks } = fakeRunner(() => answer({ nitLimit }));
     const s = withRules();
     const result = await rank(oc, s, nits);
-    assert.deepEqual(result, { posted: nits.slice(0, posted), notPosted: { nit: 8 - posted, pre_existing: 0 }, summary: "S", notes: [] });
+    assert.deepEqual(result, { posted: nits.slice(0, posted), notPosted: { nit: 8 - posted, pre_existing: 0 }, summary: "S", notes: [], matched: [] });
     assert.equal(asks.length, 1);
     assert.equal(asks[0]!.name, "rank");
     assert.deepEqual(asks[0]!.model, s.context.config.models["reviewer.rank"]);
@@ -31,7 +31,7 @@ test("an incremental review posts only important findings", async () => {
   const s = { ...withRules("incremental"), files: [sampleFile("src/a.ts", { changed: new Set([12]) })] };
   const important = verified({ line: 10 });
   const result = await rank(oc, s, [...many(2, { severity: "nit" }), verified({ severity: "pre_existing" }), important]);
-  assert.deepEqual(result, { posted: [important], notPosted: { nit: 2, pre_existing: 1 }, summary: "S", notes: [] });
+  assert.deepEqual(result, { posted: [important], notPosted: { nit: 2, pre_existing: 1 }, summary: "S", notes: [], matched: [] });
   assert.equal(asks.length, 1);
 });
 
@@ -59,7 +59,7 @@ test("without a REVIEW.md the model can drop nothing and set no limit", async ()
   const { oc } = fakeRunner(() => answer({ drop: [{ index: 0, reason: "the PR says so" }], nitLimit: 0 }));
   const s = sampleShared({ input: { rules: [{ path: "CLAUDE.md", text: "Use tabs." }] } });
   const all = many(2, { severity: "nit" });
-  assert.deepEqual(await rank(oc, s, all), { posted: all, notPosted: { nit: 0, pre_existing: 0 }, summary: "S", notes: [] });
+  assert.deepEqual(await rank(oc, s, all), { posted: all, notPosted: { nit: 0, pre_existing: 0 }, summary: "S", notes: [], matched: [] });
 });
 
 test("when rank fails, the defaults apply and a note says so", async () => {
@@ -67,7 +67,7 @@ test("when rank fails, the defaults apply and a note says so", async () => {
   for (const [error, sessions] of [[new Error("broken"), 2], ["no JSON", 2], [new CapReached(3), 1], [new Stop("time"), 1]] as const) {
     const { oc, asks } = fakeRunner(() => error);
     assert.deepEqual(await rank(oc, withRules(), nits), {
-      posted: nits.slice(0, 5), notPosted: { nit: 3, pre_existing: 0 }, summary: "", notes: ["The limits of REVIEW.md were not applied."],
+      posted: nits.slice(0, 5), notPosted: { nit: 3, pre_existing: 0 }, summary: "", notes: ["The limits of REVIEW.md were not applied."], matched: [],
     });
     assert.equal(asks.length, sessions);
   }
@@ -77,18 +77,18 @@ test("when rank fails, the defaults apply and a note says so", async () => {
 
 test("an unprotected branch ignores drop and nitLimit and adds the note", async () => {
   const nits = many(8, { severity: "nit" });
-  const { oc, asks } = fakeRunner(() => answer({ drop: [{ index: 0, reason: "x" }], nitLimit: 0 }));
+  const { oc, asks } = fakeRunner(() => answer({ drop: [{ index: 0, reason: "x", rule: "abcdef12" }], nitLimit: 0 }));
   const s = sampleShared({ input: { rules: [{ path: "REVIEW.md", text: "No nits." }], rulesProtected: false } });
   assert.deepEqual(await rank(oc, s, nits), {
     posted: nits.slice(0, 5), notPosted: { nit: 3, pre_existing: 0 }, summary: "S",
-    notes: ["REVIEW.md rules that skip findings or limit nits were not applied, because the default branch is not protected."],
+    notes: ["REVIEW.md rules that skip findings or limit nits were not applied, because the default branch is not protected."], matched: [],
   });
   assert.equal(asks.length, 1);
 });
 
 test("without findings rank starts no session", async () => {
   const { oc, asks } = fakeRunner(() => answer());
-  assert.deepEqual(await rank(oc, withRules(), []), { posted: [], notPosted: { nit: 0, pre_existing: 0 }, summary: "", notes: [] });
+  assert.deepEqual(await rank(oc, withRules(), []), { posted: [], notPosted: { nit: 0, pre_existing: 0 }, summary: "", notes: [], matched: [] });
   assert.equal(asks.length, 0);
 });
 
@@ -103,4 +103,14 @@ test("the order is important, nit, pre_existing, then path and line, at most 30"
   const result = await rank(oc, withRules(), [...many(6, { severity: "pre_existing" }), ...many(7, { severity: "nit" }), ...many(22)]);
   assert.equal(result.posted.length, 30);
   assert.deepEqual(result.notPosted, { nit: 2, pre_existing: 3 });
+});
+
+test("a drop with a learned rule ID is a match, other IDs are ignored, and an unprotected branch gives none", async () => {
+  const text = "## Learned rules\n- Skip src/gen. <!-- pr-agents-rule:abcdef12 -->";
+  const shared = (rulesProtected: boolean) => sampleShared({ input: { rules: [{ path: "REVIEW.md", text }], rulesProtected } });
+  const run = (rule: string, rulesProtected = true) =>
+    rank(fakeRunner(() => answer({ drop: [{ index: 0, reason: "r", rule }] })).oc, shared(rulesProtected), many(1));
+  assert.deepEqual((await run("abcdef12")).matched, ["abcdef12"]);
+  assert.deepEqual((await run("00000000")).matched, []);
+  assert.deepEqual((await run("abcdef12", false)).matched, []);
 });

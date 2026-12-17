@@ -95,17 +95,17 @@ export async function runReview(context: RunContext, oc: Runner, dir: string, no
   const newId = (c: Candidate, taken: Set<string>) =>
     findingId(c.path, lineText(dir, context.pr.headSha, c.path, c.line) ?? c.title, c.category, taken);
   const findAndGroup = async () => {
-    if (!files.length) return { groups: [], stillOpen: [], failed: [] };
+    if (!files.length) return { groups: [], stillOpen: [], failed: [], matched: [] };
     try {
-      const { candidates, failed } = await find(early, shared);
-      return { ...(await group(early, shared, candidates, (c) => newId(c, new Set()))), failed };
+      const { candidates, failed, matched } = await find(early, shared);
+      return { ...(await group(early, shared, candidates, (c) => newId(c, new Set()))), failed, matched };
     } catch (e) {
       // All finders stopped at a limit: the review is not complete, but it did not fail.
       if (!isLimit(e)) {
         lost = true;
         throw e;
       }
-      return { groups: [], stillOpen: [], failed: [] };
+      return { groups: [], stillOpen: [], failed: [], matched: [] };
     }
   };
   const [found, checked] = await Promise.all([
@@ -133,6 +133,7 @@ export async function runReview(context: RunContext, oc: Runner, dir: string, no
     // When each file was left out, nothing was reviewed.
     incomplete: stopped() ?? (found.failed.length || failed || (!files.length && leftOut.length) ? "error" : null),
     summary: cut(ranked.summary, 1500),
+    matchedRules: [...new Set([...found.matched, ...ranked.matched])].slice(0, 20),
     findings,
     // recheckSchema is strict, and disputed is only for the final judgement.
     rechecks: checked.map(({ disputed: _, ...r }) => (r.verdict === "fixed" && found.stillOpen.includes(r.id) ? {

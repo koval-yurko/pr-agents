@@ -92,6 +92,12 @@ export const recheckSchema = z.strictObject({
 });
 export type Recheck = z.infer<typeof recheckSchema>;
 
+/** The 8 characters of the marker `<!-- pr-agents-rule:<id> -->` at the end of a learned rule line, or null. */
+export const learnedId = (line: string): string | null => /<!-- pr-agents-rule:([0-9a-f]{8}) -->\s*$/.exec(line)?.[1] ?? null;
+/** The IDs of all learned rules in the texts. */
+export const learnedIds = (rules: { text: string }[]): Set<string> =>
+  new Set(rules.flatMap((r) => r.text.split("\n").flatMap((l) => learnedId(l) ?? [])));
+
 const count = z.int().min(0);
 export const reviewResultSchema = z.discriminatedUnion("kind", [
   z.strictObject({
@@ -107,6 +113,8 @@ export const reviewResultSchema = z.discriminatedUnion("kind", [
     /** Possible findings that got no verification, because of a limit. */
     unchecked: count,
     notes: z.array(z.string().max(300)).max(20),
+    /** Short IDs of learned rules that found a bug or excluded a finding in this run. */
+    matchedRules: z.array(z.string().regex(/^[0-9a-f]{8}$/)).max(20).default([]),
   }),
   z.strictObject({ kind: z.literal("kept"), fingerprint: z.string().regex(/^[0-9a-f]{64}$/) }),
   z.strictObject({
