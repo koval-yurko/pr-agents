@@ -65,7 +65,7 @@ The workflow `.github/workflows/eval.yml` replays the 10 planted-bug cases of `e
 
 **The result.** The job summary has the totals of the PR and of `master`, the cases that changed and a link to the experiment run in Langfuse (dataset `pr-agents-reviewer`). The row goes to `eval_runs`.
 
-**The cost.** 1 run of the 10 cases costs about $0.50 to $0.80. A failed PR adds a run of only the worse cases.
+**The cost.** 1 run of the 10 cases costs about $0.80 to $0.90 (seen in the first 2 runs). A failed PR adds a run of only the worse cases.
 
 **The secrets.** Set these in the `pr-agents` repo: `MODEL_API_KEY`, `LANGFUSE_BASE_URL`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`. The step "Secrets check" prints `set` or `empty` for each one, never the value. The review runs as the user `pr-agent` and sees only `MODEL_API_KEY`; a later step with the other keys writes the scores. A PR from a fork gets no secrets, so the job fails when a gate path changed. A maintainer then runs the eval with `workflow_dispatch` on the branch.
 
@@ -281,6 +281,8 @@ The marker does not stay on a Dependabot PR. When Dependabot rebases or updates 
 
 The first 4 facts were tested on 13 Dec 2026 in [pr-agents-sandbox](https://github.com/koval-yurko/pr-agents-sandbox), on PR 6. The Reviewer facts were tested on 14 Dec 2026. The next 6 facts were tested on 14 and 15 Dec 2026 for the Steward. The last 12 facts are the live tests of the Steward MVP on 15 Dec 2026, on PRs 6 and 71 to 79. All 18 Steward runs with model work cost $0.67 together. The last 25 facts are the live tests of the Approvals MVP on 16 Dec 2026, on PRs 82 to 104. Only 1 Approvals run asked the model, for $0.0005.
 
+The last 4 facts are the live tests of the score gate on 17 Dec 2026, in `pr-agents`, on PRs 11 to 13.
+
 | Fact | Run |
 | --- | --- |
 | A public repo calls the workflows with its own named secrets; `job.workflow_repository` and `job.workflow_sha` give the `pr-agents` commit; the token of `agent` gets HTTP 403 on a write | [49154532867](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49154532867) |
@@ -345,6 +347,10 @@ The first 4 facts were tested on 13 Dec 2026 in [pr-agents-sandbox](https://gith
 | **Opt-out marker with the required check.** With the marker, the check is `action_required`, the PR is `BLOCKED`, and `gh pr merge` is refused. Without it, the check is `success` and the PR is `CLEAN`. The marker comes back, and the PR is `BLOCKED` again (PR 96) | [marker](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49809289172), [removed](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49809849586), [back](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49810319879) |
 | **Dependabot rewrites the description.** When Dependabot rebases its PR, it writes the PR description again, so an opt-out marker that a person added there is lost (PR 95) | [49808263996](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49808263996) |
 | **Edit before push.** A Dependabot rebase also renames the PR, so an `edited` run and a push run start together. When the `edited` run decides first, the push record does not reach the new head, `pr/authors` holds `unknown` for that run, and the check is `failure` for about 1 minute. The push run then writes the push and decides again (PR 95). PR 7 fixed it: an `edited` run of a bot stops in `prepare` when the push record does not reach the PR head. After a Dependabot rebase and rename, the push run wrote the only check: `success` "Approved: 0 of 0 seats filled" (PR 99) | [before](https://github.com/koval-yurko/pr-agents-sandbox/runs/153450254330), [edited run stops](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49823255999), [push run](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49823257025) |
+| A PR to `master` that changes a gate path runs the replay of the 10 cases as `pr-agent`, finds 7 of 7 bugs with 0 false positives, and passes with "no master run to compare with". It costs $0.87 | [50003565443](https://github.com/koval-yurko/pr-agents/actions/runs/50003565443) |
+| The push to `master` writes the first baseline row in `eval_runs` and a Langfuse experiment run with 10 items in the dataset `pr-agents-reviewer`. It costs $0.81 | [50006349678](https://github.com/koval-yurko/pr-agents/actions/runs/50006349678) |
+| A Reviewer with only the security lens finds 5 of 7 bugs. The gate runs the 2 worse cases again, then fails with 6 of 7 against 7 of 7 on master. A Reviewer without the logic lens still finds 7 of 7 and passes | [50007428590](https://github.com/koval-yurko/pr-agents/actions/runs/50007428590) |
+| A PR that changes only the README passes the eval check in 8 seconds, with no model | [50006945332](https://github.com/koval-yurko/pr-agents/actions/runs/50006945332) |
 
 ## Develop
 
