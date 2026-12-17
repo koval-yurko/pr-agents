@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { test, type TestContext } from "node:test";
 import type { SignalRow } from "../src/steward.ts";
 import { sampleAttempt, sampleWatch } from "./samples.ts";
-import { type DecisionRow, type FeedbackRow, type FindingRow, openStore, type OutcomeRow, type RunStart } from "../src/store.ts";
+import { type DecisionRow, type FailedCaseRow, type FeedbackRow, type FindingRow, openStore, type OutcomeRow, type RunStart } from "../src/store.ts";
 
 async function fakeSupabase(t: TestContext, handler: (req: IncomingMessage, body: string, res: ServerResponse) => void) {
   const server = createServer((req, res) => {
@@ -240,4 +240,43 @@ test("saveDecision writes 1 row for each run", async (t) => {
   };
   assert.equal(await openStore(url, "key").saveDecision(row), true);
   assert.deepEqual(seen, [["/rest/v1/approvals_decisions", "run_id", "merge-duplicates", [row]]]);
+});
+
+const failed: FailedCaseRow = {
+  repo: "o/r", pr: 7, source: "wrong_finding", key: "a".repeat(12), agent: "reviewer", finding_id: "a".repeat(12), base_sha: "b", head_sha: "h",
+  title: "T", expected: { not_bug: true }, evidence: { reply: "R" }, review_trace_id: null, trace_id: "t".repeat(32), queue_item_id: null,
+};
+
+test("saveFailedCases sends on_conflict=repo,pr,source,key and ignores duplicates", async (t) => {
+  const seen: unknown[] = [];
+  const url = await fakeSupabase(t, (req, body, res) => {
+    seen.push([req.method, req.url, String(req.headers.prefer), JSON.parse(body)]);
+    res.writeHead(201).end();
+  });
+  const store = openStore(url, "key");
+  assert.equal(await store.saveFailedCases([failed]), true);
+  assert.equal(await store.saveFailedCases([]), true);
+  assert.equal(seen.length, 1);
+  const [method, path, prefer, rows] = seen[0] as [string, string, string, unknown];
+  assert.equal(method, "POST");
+  assert.match(path, /^\/rest\/v1\/failed_cases\?on_conflict=repo%2Cpr%2Csource%2Ckey(&|$)/);
+  assert.match(prefer, /resolution=ignore-duplicates/);
+  assert.deepEqual(rows, [failed]);
+});
+
+test("unqueuedCases reads the rows of the PR without a queue item", async (t) => {
+  let sent = "";
+  const url = await fakeSupabase(t, (req, _body, res) => { sent = decodeURIComponent(req.url!); json(res, 200, [failed]); });
+  assert.deepEqual(await openStore(url, "key").unqueuedCases("o/r", 7), [failed]);
+  assert.match(sent, /failed_cases\?.*queue_item_id=is\.null&repo=eq\.o\/r&pr=eq\.7/);
+  t.mock.method(console, "warn", () => {});
+  const down = await fakeSupabase(t, (_req, _body, res) => json(res, 500, { message: "x" }));
+  assert.equal(await openStore(down, "key").unqueuedCases("o/r", 7), null);
+});
+
+test("markQueued sets the queue item of 1 trace", async (t) => {
+  const seen: unknown[] = [];
+  const url = await fakeSupabase(t, (req, body, res) => { seen.push([req.method, req.url, JSON.parse(body)]); res.writeHead(204).end(); });
+  assert.equal(await openStore(url, "key").markQueued("tr", "q1"), true);
+  assert.deepEqual(seen, [["PATCH", "/rest/v1/failed_cases?trace_id=eq.tr", { queue_item_id: "q1" }]]);
 });

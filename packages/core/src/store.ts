@@ -94,6 +94,26 @@ export interface DecisionRow {
   reviewer: string;
 }
 
+/** A mistake that a trusted person showed. The database sets id, status and the times. */
+export interface FailedCaseRow {
+  repo: string;
+  pr: number;
+  source: "wrong_finding" | "missed_comment" | "missed_fix" | "steward_fix";
+  /** Names the mistake inside the PR. */
+  key: string;
+  agent: "reviewer" | "steward";
+  finding_id: string | null;
+  base_sha: string | null;
+  head_sha: string | null;
+  title: string;
+  expected: unknown;
+  evidence: unknown;
+  review_trace_id: string | null;
+  trace_id: string;
+  /** null: not in the Langfuse queue yet. */
+  queue_item_id: string | null;
+}
+
 export interface Store {
   /** Cost of the repo in this UTC month. null: Supabase did not answer. */
   monthCost(repo: string): Promise<number | null>;
@@ -122,6 +142,11 @@ export interface Store {
   saveDecision(row: DecisionRow): Promise<boolean>;
   /** Sets `reverted_at` on the newest decision of the PR with the conclusion `success`, once for the PR. false: no such row, the newest is already marked, or not saved, or not saved. */
   markReverted(repo: string, pr: number): Promise<boolean>;
+  /** Does not change existing rows, so a second close adds nothing. */
+  saveFailedCases(rows: FailedCaseRow[]): Promise<boolean>;
+  /** The rows of the PR that are not in the Langfuse queue yet. null: Supabase did not answer. */
+  unqueuedCases(repo: string, pr: number): Promise<FailedCaseRow[] | null>;
+  markQueued(traceId: string, queueItemId: string): Promise<boolean>;
 }
 
 /** The default limit of PostgREST. Without an order, it could cut the newest rows. */
@@ -196,6 +221,15 @@ export function openStore(url: string, key: string, timeoutMs = 5_000): Store {
     saveAttempts: (rows) => save("steward_attempts", rows, "repo,pr,run_id,key"),
     saveSignals: (rows) => save("steward_signals", rows, "repo,pr,commit_sha,kind", true),
     saveDecision: (row) => save("approvals_decisions", [row], "run_id"),
+    saveFailedCases: (rows) => save("failed_cases", rows, "repo,pr,source,key", true),
+    unqueuedCases: (repo, pr) => call<FailedCaseRow[]>("failed cases read", (db) => db.from("failed_cases").select("repo,pr,source,key,agent,finding_id,base_sha,head_sha,title,expected,evidence,review_trace_id,trace_id,queue_item_id")
+      .is("queue_item_id", null).eq("repo", repo).eq("pr", pr) as PromiseLike<{ data: FailedCaseRow[]; error: unknown }>),
+    async markQueued(traceId, queueItemId) {
+      return await call("failed case update", async (db) => {
+        const { error } = await db.from("failed_cases").update({ queue_item_id: queueItemId }).eq("trace_id", traceId);
+        return { data: true, error };
+      }) === true;
+    },
     async markReverted(repo, pr) {
       const rows = await call<{ run_id: string; reverted_at: string | null }[]>("decision read", (db) => db.from("approvals_decisions").select("run_id,reverted_at")
         .eq("repo", repo).eq("pr", pr).eq("conclusion", "success").order("created_at", { ascending: false }).limit(1) as PromiseLike<{ data: { run_id: string; reverted_at: string | null }[]; error: unknown }>);
