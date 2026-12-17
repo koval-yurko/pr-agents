@@ -2,7 +2,7 @@
 // node evals/replay.ts --out <file> [--cases <file>] [--only <id,id>]. It reads only MODEL_API_KEY.
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -42,13 +42,23 @@ export async function cloneBare(url: string, dir: string, timeout = 10 * 60_000)
   await run("git", ["clone", "--quiet", "--bare", "--filter=blob:none", url, dir], { env: gitEnv(), maxBuffer: 64 * 1024 * 1024, timeout });
 }
 
-/** Whether the replay can fetch the pull ref of a PR. The cwd is outside any checkout, so no saved token is used. */
-export async function pullReadable(repo: string, pr: number, url = `https://github.com/${repo}`): Promise<boolean> {
+/**
+ * Whether the replay can check out these commits: they must be reachable from the branches or the pull ref, which is what the
+ * replay fetches. A commit that a force push removed is not. No token is used, so a private repo answers false.
+ */
+export async function caseReadable(repo: string, pr: number, shas: string[], url = `https://github.com/${repo}`): Promise<boolean> {
+  const dir = mkdtempSync(join(tmpdir(), "case-check-"));
+  // No lazy fetch: a missing commit must count as missing, not be asked from the remote 1 by 1.
+  const env = { ...gitEnv(), GIT_NO_LAZY_FETCH: "1" };
   try {
-    await run("git", ["ls-remote", "--exit-code", url, `refs/pull/${pr}/head`], { env: gitEnv(), cwd: tmpdir(), timeout: 30_000 });
+    await run("git", ["clone", "--quiet", "--bare", "--filter=tree:0", url, dir], { env, cwd: tmpdir(), timeout: 2 * 60_000 });
+    await run("git", ["-C", dir, "fetch", "--quiet", "origin", `+refs/pull/${pr}/head:refs/pull/${pr}/head`], { env, timeout: 2 * 60_000 });
+    for (const sha of shas) await run("git", ["-C", dir, "cat-file", "-e", `${sha}^{commit}`], { env, timeout: 30_000 });
     return true;
   } catch {
     return false;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 }
 

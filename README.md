@@ -89,7 +89,7 @@ A failed case is a mistake of an agent that a person confirms. A confirmed Revie
 
 **Limits.**
 - Fix PRs and the replay of a real case work only for public repos, because the clones use no token.
-- A confirmed case whose PR head cannot be read without a token is not added. The sync logs an error and keeps it a candidate, so a person can reject it.
+- A confirmed case is added only when its base and head commits can be read without a token, from the branches or the pull ref, as the replay reads them. A private repo or a commit that a force push removed fails this check. The sync logs an error and keeps the case a candidate, so a person can reject it.
 - A real case that cannot be fetched is an error case. It fails the gate until a person rejects or removes it.
 
 ### Local mode

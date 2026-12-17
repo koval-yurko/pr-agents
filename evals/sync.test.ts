@@ -71,7 +71,7 @@ function fakes(rows: FailedCase[], signals: SignalRow[] = [], failDecides = 0) {
       archiveItem: async (_name: string, id: string) => { archived.push(id); },
     },
     missedFixes: async (_store: SyncStore) => { steps.push("fixes"); },
-    canReadPull: async (repo: string, pr: number) => (pulls.push(`${repo}#${pr}`), true),
+    canReadCase: async (repo: string, pr: number, shas: string[]) => (pulls.push(`${repo}#${pr} ${shas.join(" ")}`), true),
     queueCases: async (add: FailedCaseRow[], d: { markQueued: SyncStore["markQueued"] }) => {
       steps.push("queue");
       for (const r of add) { queued.push(r.trace_id); await d.markQueued(r.trace_id, `item-${r.trace_id}`); }
@@ -107,7 +107,7 @@ test("a confirmed score adds an eval case and a dataset item", async () => {
   const f = fakes([reviewerRow()]);
   assert.deepEqual(await sync(f.deps), { queued: 0, confirmed: 1, rejected: 0, failed: 0 });
   assert.equal(f.rows[0]!.status, "confirmed");
-  assert.deepEqual(f.pulls, ["o/r#7"]);
+  assert.deepEqual(f.pulls, [`o/r#7 ${"b".repeat(40)} ${"h".repeat(40)}`]);
   assert.deepEqual([...f.evalCases.values()], [{
     id: "fc-1234abcd", failed_case_id: "1234abcd-0000-4000-8000-000000000001", agent: "reviewer", repo: "o/r", pr: 7,
     base_sha: "b".repeat(40), head_sha: "h".repeat(40), title: "feat: x",
@@ -264,7 +264,7 @@ test("a confirmed Reviewer row whose PR head cannot be read without a token stay
   const original = console.error;
   console.error = (m: string) => { errors.push(m); };
   try {
-    assert.deepEqual(await sync({ ...f.deps, canReadPull: async () => false }), { queued: 0, confirmed: 0, rejected: 0, failed: 1 });
+    assert.deepEqual(await sync({ ...f.deps, canReadCase: async () => false }), { queued: 0, confirmed: 0, rejected: 0, failed: 1 });
   } finally { console.error = original; }
   assert.match(errors.join("\n"), /^::error::failed case 1234abcd-0000-4000-8000-000000000001 .*o\/r/);
   assert.equal(f.rows[0]!.status, "candidate");

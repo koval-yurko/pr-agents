@@ -9,7 +9,7 @@ import type { FailedCaseRow } from "../packages/core/src/store.ts";
 import { type EvalCaseRow, realCases } from "./cases.ts";
 import { missedFixes } from "./fixes.ts";
 import { archiveItem, DATASET, queueScores, upsertItems } from "./langfuse.ts";
-import { pullReadable } from "./replay.ts";
+import { caseReadable } from "./replay.ts";
 
 type Status = "candidate" | "confirmed" | "rejected";
 export type FailedCase = FailedCaseRow & { id: string; status: Status };
@@ -40,7 +40,7 @@ export interface SyncDeps {
   /** Saves the candidates of the fix PRs. */
   missedFixes: (store: SyncStore) => Promise<void>;
   /** Whether the replay can fetch the PR head without a token. */
-  canReadPull: (repo: string, pr: number) => Promise<boolean>;
+  canReadCase: (repo: string, pr: number, shas: string[]) => Promise<boolean>;
 }
 
 export async function stewardCandidates(signals: SignalRow[]): Promise<FailedCaseRow[]> {
@@ -54,7 +54,7 @@ export async function stewardCandidates(signals: SignalRow[]): Promise<FailedCas
   }));
 }
 
-export async function sync({ store, langfuse, queueCases, missedFixes, canReadPull }: SyncDeps): Promise<{ confirmed: number; rejected: number; queued: number; failed: number }> {
+export async function sync({ store, langfuse, queueCases, missedFixes, canReadCase }: SyncDeps): Promise<{ confirmed: number; rejected: number; queued: number; failed: number }> {
   // The scores go first, so a slow or failed fix-PR step does not hold them back.
   const id = await langfuse.queueId();
   if (!id) throw new Error("the Langfuse queue is missing or did not answer");
@@ -77,9 +77,10 @@ export async function sync({ store, langfuse, queueCases, missedFixes, canReadPu
         failed++;
         continue;
       }
-      // A private or deleted repo would turn the eval check red for every PR. A later sync tries again.
-      if (!await canReadPull(row.repo, row.pr)) {
-        console.error(`::error::failed case ${row.id} cannot become an eval case: pull/${row.pr}/head of ${row.repo} cannot be read without a token`);
+      // A private or deleted repo, or a commit that a force push removed, would turn the eval check red for every PR.
+      // A later sync tries again; a person rejects the case when the commit is gone for good.
+      if (!await canReadCase(row.repo, row.pr, [row.base_sha, row.head_sha])) {
+        console.error(`::error::failed case ${row.id} cannot become an eval case: ${row.repo} pull/${row.pr} without a token does not reach base ${row.base_sha} and head ${row.head_sha}`);
         failed++;
         continue;
       }
@@ -164,7 +165,7 @@ async function main(): Promise<number> {
   if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) { console.error("SUPABASE_URL and SUPABASE_SERVICE_KEY must be set"); return 1; }
   const out = await sync({
     store: supabaseStore(SUPABASE_URL, SUPABASE_SERVICE_KEY), langfuse: { queueId: () => queueId(), queueScores, upsertItems, archiveItem }, queueCases,
-    missedFixes: (store) => missedFixes(store, { token: process.env.GITHUB_TOKEN ?? "" }), canReadPull: (repo, pr) => pullReadable(repo, pr),
+    missedFixes: (store) => missedFixes(store, { token: process.env.GITHUB_TOKEN ?? "" }), canReadCase: (repo, pr, shas) => caseReadable(repo, pr, shas),
   });
   console.log(`queued ${out.queued}, confirmed ${out.confirmed}, rejected ${out.rejected}`);
   return out.failed ? 1 : 0;

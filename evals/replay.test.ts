@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { withOpenCode as WithOpenCode } from "../packages/core/src/opencode.ts";
 import { reviewLocal } from "../packages/reviewer/src/local.ts";
-import { type EvalCase, loadCases, pullReadable, replay, selectCases } from "./replay.ts";
+import { caseReadable, type EvalCase, loadCases, replay, selectCases } from "./replay.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "replay-test-"));
 after(() => rmSync(tmp, { recursive: true, force: true }));
@@ -14,7 +14,7 @@ const ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM:
 const git = (dir: string, ...args: string[]) =>
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: dir, env: ENV, encoding: "utf8" }).trim();
 
-let src: string, base: string, head: string, prHead: string;
+let src: string, base: string, head: string, prHead: string, gone: string;
 before(() => {
   src = join(tmp, "src");
   execFileSync("git", ["init", "-q", "-b", "main", src], { env: ENV });
@@ -33,6 +33,13 @@ before(() => {
   git(src, "update-ref", "refs/pull/7/head", prHead);
   git(src, "checkout", "-q", "main");
   git(src, "branch", "-qD", "side");
+  // A commit that a force push removed: the object stays in the repo, but no ref reaches it.
+  git(src, "checkout", "-qb", "gone");
+  writeFileSync(join(src, "a.txt"), "four\n");
+  git(src, "commit", "-qam", "four");
+  gone = git(src, "rev-parse", "HEAD");
+  git(src, "checkout", "-q", "main");
+  git(src, "branch", "-qD", "gone");
 });
 
 const mk = (id: string, repo = "good", pr: number | null = null): EvalCase => ({ id, repo, pr, branch: "b", title: "t", base, head, bugs: [], notBugs: null });
@@ -137,8 +144,11 @@ test("--only runs only these cases", () => {
   assert.equal(selectCases(all).length, 3);
 });
 
-test("pullReadable reads the pull ref without a token", async () => {
-  assert.equal(await pullReadable("good", 7, `file://${src}`), true);
-  assert.equal(await pullReadable("good", 99, `file://${src}`), false);
-  assert.equal(await pullReadable("bad", 7, `file://${join(tmp, "missing")}`), false);
+test("caseReadable accepts only commits that the branches or the pull ref reach", async () => {
+  const url = `file://${src}`;
+  assert.equal(await caseReadable("good", 7, [base, head], url), true);
+  assert.equal(await caseReadable("good", 7, [base, prHead], url), true);
+  assert.equal(await caseReadable("good", 7, [base, gone], url), false);
+  assert.equal(await caseReadable("good", 99, [base, head], url), false);
+  assert.equal(await caseReadable("bad", 7, [base, head], `file://${join(tmp, "missing")}`), false);
 });
