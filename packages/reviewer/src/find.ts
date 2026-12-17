@@ -13,7 +13,7 @@ export interface Candidate {
 /** 0 is the most severe. */
 export const severityRank = (c: { severity: Severity }): number => severitySchema.options.indexOf(c.severity);
 
-export interface Lens { name: string; category: Category; focus: string }
+export interface Lens { name: string; category: Category; focus: string; learned?: string[] }
 
 const MAX_CANDIDATES = 10;
 const MAX_ALWAYS_LENSES = 5;
@@ -81,7 +81,7 @@ export function lenses(rules: ReviewInput["rules"], level: Level): Lens[] {
     ...LENSES,
     ...(rules.some((r) => name(r.path) !== "REVIEW.md") ? [RULES_LENS] : []),
     ...groups.map((group): Lens => ({
-      name: group.length === 1 && group[0]!.id ? `learned-${group[0]!.id}` : `always-check-${++plain}`, category: "rules",
+      name: group.length === 1 && group[0]!.id ? `learned-${group[0]!.id}` : `always-check-${++plain}`, category: "rules", learned: group.flatMap((c) => (c.id ? [c.id] : [])),
       focus: `Checks that the team always wants. For this task, a clear violation of a check counts, also when nothing else breaks.
 ${data("always_check", group.map((c) => c.text).join("\n"))}
 - For each check, find the changed code that it is about, and read enough of the repo to decide. When no changed code is about it, there is no candidate.
@@ -161,7 +161,9 @@ export async function find(oc: Runner, s: Shared): Promise<{ candidates: Candida
     failed: all.filter((_, i) => results[i]!.status === "rejected").map((lens) => lens.name),
     matched: all.flatMap((lens, i) => {
       const r = results[i]!;
-      return lens.name.startsWith("learned-") && r.status === "fulfilled" && r.value.candidates.length ? [lens.name.slice(8)] : [];
+      if (r.status !== "fulfilled" || !r.value.candidates.length) return [];
+      // A grouped lens cannot tell which check hit, so keeping every learned rule in it is the safe side.
+      return lens.name.startsWith("learned-") ? [lens.name.slice(8)] : lens.learned ?? [];
     }),
   };
 }

@@ -78,6 +78,7 @@ export async function learnedRules(input: {
       if (!await store.updateCandidateRule(next.id, { status: "proposed", pr })) console.warn(`::warning::The learned-rule PR #${pr} opened, but its status was not saved`);
       return;
     }
+    // shortcut: at level `quick` no "Always check" lens runs, and on an unprotected default branch no `skip` rule can match, so such rules get a removal PR after 90 days; upgrade by passing the level and the protection to the nightly run.
     const idle = rows.filter((r) => r.status === "active" && now.getTime() - newest(r) > IDLE_DAYS * DAY_MS).sort((a, b) => newest(a) - newest(b));
     for (const r of idle) {
       const text = removeLearnedRule(await gh.defaultBranchFile("REVIEW.md") ?? "", r.id.slice(0, 8));

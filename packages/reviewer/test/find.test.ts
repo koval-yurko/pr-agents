@@ -175,6 +175,13 @@ test("a learned check gets its own lens first", () => {
   assert.deepEqual(lenses(learnedRules(["abcdef12"]), "quick").map((l) => l.name), ["logic", "security"]);
 });
 
+test("learned checks in the grouped lens are matched when it has a candidate", async () => {
+  const ids = ["a1", "a2", "a3", "a4", "a5", "a6"].map((x) => x.padEnd(8, "0"));
+  const run = (hit: boolean) => fakeRunner((name) => ({ candidates: hit && name === "find:always-check-1" ? [sampleCandidate()] : [] }));
+  assert.deepEqual((await find(run(true).oc, sampleShared({ input: { rules: learnedRules(ids) } }))).matched, ids.slice(4));
+  assert.deepEqual((await find(run(false).oc, sampleShared({ input: { rules: learnedRules(ids) } }))).matched, []);
+});
+
 test("a learned lens with a candidate is a match", async () => {
   const { oc } = fakeRunner((name) => ({ candidates: name === "find:learned-abcdef12" || name === "find:logic" ? [sampleCandidate()] : [] }));
   assert.deepEqual((await find(oc, sampleShared({ input: { rules: learnedRules(["abcdef12", "12345678"]) } }))).matched, ["abcdef12"]);

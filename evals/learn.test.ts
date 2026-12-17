@@ -82,7 +82,7 @@ test("an answer that does not parse skips the case, and the next night tries aga
 });
 
 test("a rule that is not 1 line, has a marker, or has the wrong prefix is a bad answer", async () => {
-  for (const rule of ["Do not report unused variables\nin tests", "Do not report x <!-- pr-agents-rule:abc --> in tests", "Always check the null returns of the API"]) {
+  for (const rule of ["Do not report unused variables\nin tests", "Do not report x <!-- pr-agents-rule:abc --> in tests", "Always check the null returns of the API", "Do not report `x` in tests", "Do not report @bob notes in tests"]) {
     const { store, added } = setup([fc({})]);
     assert.deepEqual(await learnRules({ store, ask: async () => ({ rule, match: null }) }), { added: 0, supported: 0 });
     assert.equal(added.length, 0);

@@ -14,7 +14,7 @@ export type Ask = (prompt: string) => Promise<unknown>;
 
 // The text goes into REVIEW.md: 1 line, no marker of a learned rule, and the exact form of its kind.
 const answer = (kind: CandidateRule["kind"]) => z.object({
-  rule: z.string().min(10).max(200).regex(/^[^\r\n]*$/).refine((r) => !r.includes("<!--") && !r.includes("-->"))
+  rule: z.string().min(10).max(200).regex(/^[^\r\n]*$/).refine((r) => !r.includes("<!--") && !r.includes("-->") && !/[`@]/.test(r))
     .refine((r) => r.startsWith(kind === "skip" ? "Do not report " : "Always check ")),
   match: z.string().nullable(),
 });

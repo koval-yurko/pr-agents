@@ -221,6 +221,7 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
         await w.git.createRef({ owner, repo, ref: `refs/heads/${i.branch}`, sha: base.commit.sha });
       } catch (e) {
         if ((e as { status?: number }).status !== 422) throw e;
+        // A person's edits on the learned-rule branch are lost at this reset; it only happens after a lost status save.
         await w.git.updateRef({ owner, repo, ref: `heads/${i.branch}`, sha: base.commit.sha, force: true });
       }
       const old = await orNull(w.repos.getContent({ owner, repo, path: i.path, ref: i.branch }));
