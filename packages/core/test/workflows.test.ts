@@ -292,7 +292,7 @@ test("the review steps of eval.yml see only MODEL_API_KEY", () => {
   }
   // The Supabase and Langfuse keys reach only the steps of the runner that check or write the scores.
   const withKeys = evalSteps.filter((s) => names(s).some((n) => n !== "MODEL_API_KEY")).map((s) => s.name);
-  assert.deepEqual(withKeys, ["Secrets check", "Gate", "Gate again"]);
+  assert.deepEqual(withKeys, ["Secrets check", "Cases", "Gate", "Gate again"]);
   const stops = evalSteps.filter((s) => s.name === "Stop the replay");
   for (const step of stops) {
     assert.match(step.if, /^always\(\)/);
@@ -303,6 +303,17 @@ test("the review steps of eval.yml see only MODEL_API_KEY", () => {
   assert.match(stops[1].run, /-type f -name 'results-2\.json'/);
   for (const name of ["Review", "Review again"]) assert.equal(evalStep(name)["timeout-minutes"], 20);
   assert.match(evalStep("Secrets check").run, /The eval needs the secrets of pr-agents; a maintainer runs it with workflow_dispatch on this branch/);
+});
+
+test("the eval workflow reads the cases before the replay and passes --cases to each step", () => {
+  const at = (name: string) => evalSteps.findIndex((s) => s.name === name);
+  const npmCi = evalSteps.findIndex((s) => s.run?.startsWith("npm ci"));
+  assert.ok(npmCi < at("Cases") && at("Cases") < at("Isolate the replay"));
+  assert.equal(evalStep("Cases").run, "node evals/cases.ts --out evals/cases-all.json");
+  assert.deepEqual(names(evalStep("Cases")).sort(), ["SUPABASE_SERVICE_KEY", "SUPABASE_URL"]);
+  for (const name of ["Review", "Review again"]) assert.match(evalStep(name).run, / --cases \/opt\/pr-agents\/evals\/cases-all\.json/);
+  for (const name of ["Gate", "Gate again"]) assert.match(evalStep(name).run, / --cases evals\/cases-all\.json /);
+  assert.match(readFileSync(new URL("../../../.gitignore", import.meta.url), "utf8"), /^evals\/cases-all\.json$/m);
 });
 
 test("each action of eval.yml has a full commit SHA, and no script contains an expression", () => {

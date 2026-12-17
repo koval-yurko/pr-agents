@@ -62,6 +62,13 @@ jobs:
       - if: steps.changed.outputs.run == 'true'
         run: npm ci --ignore-scripts --no-audit --no-fund && npm run setup:opencode
         timeout-minutes: 5
+      # A trusted step: the planted cases and the confirmed cases of eval_cases, in 1 file for the replay and the gate.
+      - name: Cases
+        if: steps.changed.outputs.run == 'true'
+        run: node evals/cases.ts --out evals/cases-all.json
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
       # The replay runs case code as the user pr-agent, the same split as execute.yml. It has no sudo, and it
       # cannot read /home/runner or the ACTIONS_RUNTIME_TOKEN of later steps. The code of pr-agents belongs to root.
       - name: Isolate the replay
@@ -77,7 +84,7 @@ jobs:
         timeout-minutes: 20
         run: >-
           sudo --preserve-env=MODEL_API_KEY -u pr-agent -H env PATH="$PATH"
-          node /opt/pr-agents/evals/replay.ts --out /home/pr-agent/result/results-1.json
+          node /opt/pr-agents/evals/replay.ts --out /home/pr-agent/result/results-1.json --cases /opt/pr-agents/evals/cases-all.json
         env:
           MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
       # Before the post steps of the actions: they get ACTIONS_RUNTIME_TOKEN.
@@ -99,7 +106,7 @@ jobs:
       - name: Gate
         id: gate
         if: steps.changed.outputs.run == 'true'
-        run: node evals/gate.ts --results result/results-1.json --event "$EVENT" --branch "$BRANCH" --commit "$COMMIT"
+        run: node evals/gate.ts --results result/results-1.json --cases evals/cases-all.json --event "$EVENT" --branch "$BRANCH" --commit "$COMMIT"
         env:
           EVENT: ${{ github.event_name }}
           BRANCH: ${{ github.head_ref || github.ref_name }}
@@ -115,7 +122,7 @@ jobs:
         run: >-
           sudo usermod --expiredate '' pr-agent &&
           sudo --preserve-env=MODEL_API_KEY -u pr-agent -H env PATH="$PATH"
-          node /opt/pr-agents/evals/replay.ts --out /home/pr-agent/result/results-2.json --only "$ONLY"
+          node /opt/pr-agents/evals/replay.ts --out /home/pr-agent/result/results-2.json --cases /opt/pr-agents/evals/cases-all.json --only "$ONLY"
         env:
           MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
           ONLY: ${{ steps.gate.outputs.rerun }}
@@ -136,7 +143,7 @@ jobs:
       # This step decides the job after a rerun.
       - name: Gate again
         if: steps.changed.outputs.run == 'true' && steps.gate.outputs.rerun != ''
-        run: node evals/gate.ts --results result/results-1.json --rerun result/results-2.json --event "$EVENT" --branch "$BRANCH" --commit "$COMMIT"
+        run: node evals/gate.ts --results result/results-1.json --rerun result/results-2.json --cases evals/cases-all.json --event "$EVENT" --branch "$BRANCH" --commit "$COMMIT"
         env:
           EVENT: ${{ github.event_name }}
           BRANCH: ${{ github.head_ref || github.ref_name }}

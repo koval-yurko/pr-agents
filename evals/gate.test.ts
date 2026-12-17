@@ -6,7 +6,7 @@ import type { CaseResult, EvalCase } from "./replay.ts";
 import type { CaseScore } from "./score.ts";
 
 const cases: EvalCase[] = ["a", "b"].map((id) => ({
-  id, branch: id, title: id, base: "x", head: "y", repo: "o/r", notBugs: null,
+  id, branch: id, title: id, base: "x", head: "y", repo: "o/r", pr: null, notBugs: null,
   bugs: [{ path: `${id}.js`, line: 10, description: "d" }, { path: `${id}.js`, line: 40, description: "d" }],
 }));
 const result = (id: string, lines: number[], status: CaseResult["status"] = "complete"): CaseResult => ({
@@ -97,4 +97,20 @@ test("empty results or results of no known case fail at once with an error row",
     assert.equal(out.rerun, null);
     assert.equal(f.rows[0]!.status, "error");
   }
+});
+
+test("a new real case that is not in master is only a note", async () => {
+  const real: EvalCase = { id: "fc-1", branch: "pull/5/head", title: "t", base: "x", head: "y", repo: "o/r", pr: 5, bugs: [{ path: "fc-1.js", line: 10, description: "d" }], notBugs: [] };
+  const f = fakes([masterScore("a", 2), masterScore("b", 2)]);
+  const out = await runGate({ ...base, ...f, cases: [...cases, real], results: [result("a", [10, 40]), result("b", [10, 40]), result("fc-1", [])], rerun: null });
+  assert.equal(out.exitCode, 0);
+  assert.equal(out.rerun, null);
+  assert.match(out.summary, /Passed: .*new cases not in master: fc-1/);
+  assert.match(out.summary, /- fc-1: not in master/);
+});
+
+test("the broken replay message names the cases list", async () => {
+  const f = fakes(null);
+  const out = await runGate({ ...base, ...f, results: [], rerun: null });
+  assert.match(out.summary, /no case of the cases list/);
 });
