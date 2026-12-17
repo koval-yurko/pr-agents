@@ -51,7 +51,7 @@ export async function reviewLocal(opts: {
   const sha = (ref: string) => git(["rev-parse", `${ref}^{commit}`]).trim();
   const base = sha(opts.base);
   const head = sha(opts.head);
-  const input: ReviewInput = { reviewed: false, merged: false, state: null, known: [], comments: [], ...(await localRules(git, base, head)) };
+  const input: ReviewInput = { reviewed: false, merged: false, state: null, known: [], comments: [], rulesProtected: true, ...(await localRules(git, base, head)) };
   const context = localContext({ repo: opts.repo ?? "local", base, head, title: opts.title ?? "Local review", input });
   if (opts.traceId) context.traceId = opts.traceId;
   // withOpenCode deletes AGENTS.md files in its directory, so it never gets the checkout of the user.

@@ -23,7 +23,7 @@ export function fakeRunner(answer: (name: string, nth: number) => unknown) {
 }
 
 export const sampleInput = (over: Partial<ReviewInput> = {}): ReviewInput => ({
-  reviewed: false, merged: false, state: null, known: [], comments: [], rules: [], rulesLeftOut: [], reviewMdHash: null, ...over,
+  reviewed: false, merged: false, state: null, known: [], comments: [], rules: [], rulesLeftOut: [], reviewMdHash: null, rulesProtected: true, ...over,
 });
 
 export const sampleFile = (path: string, over: Partial<DiffFile> = {}): DiffFile => ({

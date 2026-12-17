@@ -29,7 +29,7 @@ const finding = (id: string): CheckFinding => ({
 });
 
 type Comment = { githubId: string; login: string; isBot: boolean; path: string; line: number; commitId: string; body: string };
-function fakeGh(over: { threads?: Thread[]; state?: unknown; merged?: boolean; perms?: Record<string, string>; comments?: Comment[] } = {}) {
+function fakeGh(over: { threads?: Thread[]; state?: unknown; merged?: boolean; protected?: boolean; perms?: Record<string, string>; comments?: Comment[] } = {}) {
   const asked: string[] = [];
   const commentCalls: number[] = [];
   const gh = {
@@ -38,6 +38,7 @@ function fakeGh(over: { threads?: Thread[]; state?: unknown; merged?: boolean; p
     reviewThreads: async () => over.threads ?? [],
     reviewComments: async (n: number) => (commentCalls.push(n), over.comments ?? []),
     permission: async (login: string) => (asked.push(login), over.perms?.[login] ?? "none"),
+    defaultBranchProtected: async () => over.protected ?? true,
     changedPaths: async () => [],
     defaultBranchPaths: async () => ["CLAUDE.md"],
     defaultBranchFile: async () => "rules",
@@ -108,6 +109,11 @@ test("a wrong state counts as null; merged and rules are filled in", async () =>
   assert.equal(input.reviewed, false);
   assert.equal(input.merged, true);
   assert.deepEqual(input.rules, [{ path: "CLAUDE.md", text: "rules" }]);
+});
+
+test("collectReview sets rulesProtected from GitHub", async () => {
+  assert.equal((await run(fakeGh().gh)).rulesProtected, true);
+  assert.equal((await run(fakeGh({ protected: false }).gh)).rulesProtected, false);
 });
 
 test("the input passes its schema, with thread and state-only findings together", async () => {

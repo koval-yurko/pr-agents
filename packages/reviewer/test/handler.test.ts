@@ -505,7 +505,7 @@ test("collect of the handlers reads the PR with the name of the App", async () =
   const slugs: string[] = [];
   const gh = {
     appSlug: "our-app", readState: async () => null, reviewThreads: async (_: number, slug: string) => { slugs.push(slug); return []; },
-    pr: async () => ({ merged: true }), changedPaths: async () => [], defaultBranchPaths: async () => [],
+    pr: async () => ({ merged: true }), defaultBranchProtected: async () => true, changedPaths: async () => [], defaultBranchPaths: async () => [],
   };
   const out = await reviewerHandlers["reviewer:pr_closed"]!.collect!(context(), gh as never, {} as never);
   assert.deepEqual(out, { input: sampleInput({ merged: true }) });

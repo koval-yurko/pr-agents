@@ -43,9 +43,16 @@ test("localRules reads REVIEW.md from the base, not from the head", async () => 
   assert.deepEqual(review.map((r) => r.text), ["base rule"]);
 });
 
+test("local mode treats the rules as protected", async () => {
+  const { dir, base, head } = repo();
+  const fakeRun = (async () => ({ value: null, status: "done", usage: { costUsd: 0, estimated: false, sessions: [] } })) as unknown as typeof withOpenCode;
+  const { context } = await reviewLocal({ repoDir: dir, base, head, modelApiKey: "k", withOpenCode: fakeRun });
+  assert.equal((context.input as { rulesProtected: boolean }).rulesProtected, true);
+});
+
 test("localContext is a full review by command", async () => {
   const { dir, base, head } = repo();
-  const input = { reviewed: false, merged: false, state: null, known: [], comments: [], ...(await localRules((a) => git(dir, ...a), base, head)) };
+  const input = { reviewed: false, merged: false, state: null, known: [], comments: [], rulesProtected: true, ...(await localRules((a) => git(dir, ...a), base, head)) };
   const context = localContext({ repo: "o/r", base, head, title: "t", input });
   assert.equal(context.trigger, "command");
   assert.equal(context.command?.name, "review");

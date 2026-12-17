@@ -75,6 +75,17 @@ test("when rank fails, the defaults apply and a note says so", async () => {
   assert.deepEqual((await rank(fakeRunner(() => new Error("broken")).oc, sampleShared(), nits)).notes, []);
 });
 
+test("an unprotected branch ignores drop and nitLimit and adds the note", async () => {
+  const nits = many(8, { severity: "nit" });
+  const { oc, asks } = fakeRunner(() => answer({ drop: [{ index: 0, reason: "x" }], nitLimit: 0 }));
+  const s = sampleShared({ input: { rules: [{ path: "REVIEW.md", text: "No nits." }], rulesProtected: false } });
+  assert.deepEqual(await rank(oc, s, nits), {
+    posted: nits.slice(0, 5), notPosted: { nit: 3, pre_existing: 0 }, summary: "S",
+    notes: ["REVIEW.md rules that skip findings or limit nits were not applied, because the default branch is not protected."],
+  });
+  assert.equal(asks.length, 1);
+});
+
 test("without findings rank starts no session", async () => {
   const { oc, asks } = fakeRunner(() => answer());
   assert.deepEqual(await rank(oc, withRules(), []), { posted: [], notPosted: { nit: 0, pre_existing: 0 }, summary: "", notes: [] });

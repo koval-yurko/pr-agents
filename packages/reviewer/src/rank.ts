@@ -59,7 +59,10 @@ export async function rank(
     const answer = await askJson(oc, { name: "rank", model: s.context.config.models["reviewer.rank"], prompt: rankPrompt(s, findings) }, answerSchema);
     summary = answer.summary;
     // Without a REVIEW.md nothing can exclude a finding, so a drop is a mistake or a trick of the PR.
-    if (hasReviewMd) {
+    // Only a protected branch is sure that a person reviewed REVIEW.md, so an unprotected one cannot lower the review.
+    if (hasReviewMd && !s.input.rulesProtected) {
+      notes.push("REVIEW.md rules that skip findings or limit nits were not applied, because the default branch is not protected.");
+    } else if (hasReviewMd) {
       nitLimit = answer.nitLimit ?? DEFAULT_NITS;
       findings = findings.filter((_, i) => !answer.drop.some((d) => d.index === i));
       const dropped = verified.length - findings.length;

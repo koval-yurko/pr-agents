@@ -66,6 +66,8 @@ export const reviewInputSchema = z.strictObject({
   rules: z.array(z.strictObject({ path: z.string(), text: z.string() })),
   rulesLeftOut: z.array(z.string()),
   reviewMdHash: z.string().nullable(),
+  // Whether the default branch is protected. Rules that lower the review count only then. Old artifacts have no field.
+  rulesProtected: z.boolean().default(true),
   // The review comments of writers at close. Untrusted text.
   comments: z.array(z.strictObject({ githubId: z.string(), by: personSchema, path, line, commitId: z.string(), body: z.string() })).max(30).default([]),
 });

@@ -81,6 +81,7 @@ export async function collectReview(context: RunContext, gh: GitHub, appSlug: st
     state,
     known: [...known.values()],
     comments,
+    rulesProtected: await gh.defaultBranchProtected(),
     ...(await readRules(gh, number)),
   };
 }
