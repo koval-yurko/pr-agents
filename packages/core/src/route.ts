@@ -1,8 +1,12 @@
 import type { Permission, Trigger } from "./artifacts.ts";
 import type { Config } from "./config.ts";
+import type { Subscription } from "./findings.ts";
 import { type Command, parseComment } from "./commands.ts";
 import { DISPATCH_EVENT, WATCH_LABEL } from "./steward.ts";
 import { AGENTS, type AgentName, THIN_WORKFLOW_NAME } from "./types.ts";
+
+export const JUDGE_EVENT = "pr-agents-judge";
+export const RETRY_EVENT = "pr-agents-retry";
 
 export interface Classified {
   trigger: Trigger;
@@ -11,6 +15,8 @@ export interface Classified {
   /** null: find the PR by its SHA. */
   pr: number | null;
   sha: string | null;
+  /** 2: the run is the retry of a failed run. */
+  attempt?: 2;
 }
 
 const PULL_REQUEST: Record<string, [Trigger, AgentName[]]> = {
@@ -55,8 +61,17 @@ export function classify(eventName: string, payload: any, agent: AgentName, ownA
     }
     case "repository_dispatch": {
       const pr = payload.client_payload?.pr;
+      if (agent === "reviewer" && Number.isInteger(pr) && pr > 0) {
+        if (payload.action === JUDGE_EVENT) return event("pr_closed", pr);
+        if (payload.action === RETRY_EVENT) {
+          return { ...event(payload.client_payload.trigger === "pr_closed" ? "pr_closed" : "retry", pr), attempt: 2 };
+        }
+      }
       return agent === "steward" && payload.action === DISPATCH_EVENT && Number.isInteger(pr) && pr > 0 ? event("conflict", pr) : null;
     }
+    case "schedule":
+    case "workflow_dispatch":
+      return agent === "reviewer" ? event("nightly", null) : null;
     case "workflow_run":
       if (agent !== "steward" || payload.workflow_run.name === THIN_WORKFLOW_NAME) return null;
       return event("ci_completed", null, payload.workflow_run.head_sha);
@@ -93,9 +108,13 @@ export interface DecideInput {
   monthCost: number | null;
   monthlyCapUsd: number;
   reviewerMode: Config["reviewer"]["mode"];
+  /** Default: "default". */
+  subscription?: Subscription;
+  /** The PR is opened for the first time (not reopened). Default: false. */
+  firstOpen?: boolean;
 }
 
-export type Notice = "none" | "reply" | "budget" | "opt_out" | "draft";
+export type Notice = "none" | "reply" | "budget" | "opt_out" | "draft" | "tip_manual" | "tip_no_write";
 export type Decision =
   | { run: true; group: string; cancel: boolean }
   | { run: false; reason: string; notice: Notice };
@@ -110,7 +129,7 @@ export function optedOut(agent: AgentName, body: string): boolean {
 
 /** Only a new review or a closed PR makes the running review useless. */
 function startsReview(trigger: Trigger, command: Command | null): boolean {
-  return ["pr_opened", "pr_pushed", "pr_closed"].includes(trigger)
+  return ["pr_opened", "pr_pushed", "pr_closed", "retry"].includes(trigger)
     || (command !== null && ["review", "review always", "review once"].includes(command.name));
 }
 
@@ -119,7 +138,10 @@ export function decide(input: DecideInput): Decision {
   const skip = (reason: string, notice: Notice = "none"): Decision => ({ run: false, reason, notice });
   const byComment = trigger === "command" || trigger === "suggest";
 
-  if (byComment) {
+  if (trigger === "retry") {
+    // Only a token with contents: write can send the dispatch, and the first run already passed the gate. So only the shared rules below apply.
+    if (pr.state === "closed") return skip("the PR is closed");
+  } else if (byComment) {
     // Silence: a stranger must not be able to make the bot post.
     if (!canWrite(input.actorPermission)) return skip("the commenter has no write access");
     if (pr.state === "closed" && command?.agent === "reviewer" && command.name.startsWith("review")) {
@@ -135,9 +157,15 @@ export function decide(input: DecideInput): Decision {
     // Approvals also judges bot PRs (Dependabot): the policy decides who may approve.
     const botPr = agent === "approvals" && pr.author.isBot;
     if (pr.author.isBot && !botPr) return skip("a bot opened the PR");
-    if (!botPr && !canWrite(input.authorPermission)) return skip("the PR author has no write access");
-    if (agent === "reviewer" && trigger === "pr_pushed" && input.reviewerMode !== "every_push") return skip("reviewer.mode ignores pushes");
-    if (agent === "reviewer" && trigger === "pr_opened" && input.reviewerMode === "manual") return skip("reviewer.mode is manual");
+    // The tips are for the Reviewer on the first open only.
+    const tip = agent === "reviewer" && trigger === "pr_opened" && input.firstOpen === true;
+    if (!botPr && !canWrite(input.authorPermission)) return skip("the PR author has no write access", tip ? "tip_no_write" : "none");
+    if (agent === "reviewer" && trigger === "pr_pushed") {
+      const subscription = input.subscription ?? "default";
+      if (subscription === "stopped") return skip("reviews of each push are stopped");
+      if (subscription === "default" && input.reviewerMode !== "every_push") return skip("reviewer.mode ignores pushes");
+    }
+    if (agent === "reviewer" && trigger === "pr_opened" && input.reviewerMode === "manual") return skip("reviewer.mode is manual", tip ? "tip_manual" : "none");
   }
   if (optedOut(agent, pr.body)) {
     const notice = byComment ? "reply" : agent === "approvals" && pr.state === "open" ? "opt_out" : "none";

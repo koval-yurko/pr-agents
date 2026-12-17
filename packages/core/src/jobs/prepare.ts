@@ -8,10 +8,13 @@ import { OPT_OUT_CHECK } from "../approvals-render.ts";
 import { loadConfig } from "../config.ts";
 import { contextPr, type GitHub, openGitHub } from "../github.ts";
 import { agentTitle, handlers as allHandlers, handlerKey, type Handler } from "../handlers.ts";
-import { classify, decide } from "../route.ts";
+import { reviewStateSchema } from "../findings.ts";
+import { judgeClosed } from "../nightly.ts";
+import { canWrite, classify, decide } from "../route.ts";
 import { applySteward, checkConflicts, type StewardPrepareGitHub } from "../steward-prepare.ts";
 import { decideSteward } from "../steward-route.ts";
 import { openStore, runStart, type Store } from "../store.ts";
+import { stopReviews, TIP_MANUAL, TIP_NO_WRITE } from "../subscription.ts";
 import { AGENTS, type AgentName } from "../types.ts";
 
 export interface PrepareInput {
@@ -23,9 +26,10 @@ export interface PrepareInput {
   agentVersion: string;
   configVariable: string | null;
   contextDir: string;
-  gh: Pick<GitHub, "pr" | "prForSha" | "permission" | "defaultBranchFile" | "readState" | "react" | "comment" | "checkRun"> & Partial<StewardPrepareGitHub>;
-  /** `watch` and `saveWatch` are needed for the Steward only. */
-  store: Pick<Store, "monthCost" | "startRun"> & Partial<Pick<Store, "watch" | "saveWatch">>;
+  gh: Pick<GitHub, "pr" | "prForSha" | "permission" | "defaultBranchFile" | "readState" | "react" | "comment" | "checkRun"> & Partial<StewardPrepareGitHub>
+    & Partial<Pick<GitHub, "dispatch" | "closedPrs" | "newestCheck">>;
+  /** `watch` and `saveWatch` are needed for the Steward only, `unjudgedPrs` for the nightly judge only. */
+  store: Pick<Store, "monthCost" | "startRun"> & Partial<Pick<Store, "watch" | "saveWatch" | "unjudgedPrs">>;
   handlers?: Record<string, Handler>;
 }
 
@@ -53,10 +57,36 @@ export async function prepare(input: PrepareInput): Promise<Record<string, strin
     if (agent === "steward") await checkConflicts({ payload, repo: input.repo, mode: (await readConfig()).steward.mode, ...steward });
     return skip("a push needs no run of its own");
   }
+  // The nightly run has no PR: the judge dispatches a close run for each PR it picks.
+  if (input.eventName === "schedule" || input.eventName === "workflow_dispatch") {
+    if (agent === "reviewer") {
+      await judgeClosed({
+        repo: input.repo, gh: gh as Pick<GitHub, "closedPrs" | "dispatch">, store: store as Pick<Store, "unjudgedPrs" | "monthCost">,
+        monthlyCapUsd: (await readConfig()).monthlyCapUsd, now: new Date(),
+      });
+    }
+    return skip("the nightly run starts no agent job");
+  }
 
   const event = classify(input.eventName, payload, agent, input.ownAppIds);
   if (!event) return skip("the event is not for this agent");
   const { trigger, command } = event;
+  // `review stop` only writes the marker, so it needs no budget and no agent job.
+  if (command?.name === "review stop") {
+    if (!canWrite(await gh.permission(payload.sender.login))) return skip("the commenter has no write access");
+    const pr = await gh.pr(event.pr!);
+    // The same closed-PR and opt-out replies as the other review commands; the budget does not count.
+    const d = decide({
+      agent, trigger, command, pr, actorPermission: "write", authorPermission: "none",
+      monthCost: 0, monthlyCapUsd: Infinity, reviewerMode: "manual",
+    });
+    if (!d.run) {
+      await gh.comment(pr.number, `${agentTitle(agent)} did not run: ${d.reason}.`);
+      return skip(d.reason);
+    }
+    await stopReviews({ gh: gh as Pick<GitHub, "newestCheck" | "checkRun" | "comment">, pr });
+    return skip("review stop needs no agent job");
+  }
   const byComment = trigger === "command" || trigger === "suggest";
   const handler = handlers[handlerKey({ agent, trigger, command })];
   // The Steward also handles events that end a watch. They need no handler.
@@ -81,6 +111,8 @@ export async function prepare(input: PrepareInput): Promise<Record<string, strin
   const authorPermission = byComment ? "none" : await gh.permission(pr.author.login);
   let decision: { group: string; cancel: boolean };
   let notice: RunContext["notice"];
+  // undefined: not read yet.
+  let prState: unknown | null | undefined;
   // A push by a person: the event of the PR, or the payload of the conflict dispatch.
   const push: { before: string; after: string } | null = stewardPath
     ? (trigger === "pr_pushed" ? { before: payload.before, after: payload.after } : commitPair(payload.client_payload?.push))
@@ -104,16 +136,31 @@ export async function prepare(input: PrepareInput): Promise<Record<string, strin
     }
     decision = { group: `agent-steward-pr-${pr.number}`, cancel: false };
   } else {
+    // One read gives the subscription and the state of the context. A failed read leaves the decision to the repo mode.
+    if (agent === "reviewer" && trigger === "pr_pushed") {
+      prState = await gh.readState("reviewer", pr.number).catch((e: Error) => {
+        console.warn(`::warning::The Reviewer state could not be read, so reviewer.mode decides: ${e.message}`);
+        // undefined: a run without collect reads it again, so it never gets a lost state as null.
+        return undefined;
+      });
+    }
     const d = decide({
       agent, trigger, command, pr, actorPermission, authorPermission,
       monthCost: await store.monthCost(input.repo),
       monthlyCapUsd: config!.monthlyCapUsd,
       reviewerMode: config!.reviewer.mode,
+      // A marker without the field, or no readable marker, means "default".
+      subscription: reviewStateSchema.safeParse(prState).data?.subscription ?? "default",
+      // A draft gets no tip, so ready_for_review is its first open.
+      firstOpen: payload.action === "opened" || payload.action === "ready_for_review",
     });
     if (!d.run) {
       const text = `${agentTitle(agent)} did not run: ${d.reason}.`;
       const { checkName } = AGENTS[agent];
-      if (d.notice === "reply" || (d.notice === "budget" && byComment)) await gh.comment(pr.number, text);
+      const tip = d.notice === "tip_manual" ? TIP_MANUAL : d.notice === "tip_no_write" ? TIP_NO_WRITE : null;
+      if (tip) {
+        if (config!.reviewer.tips) await gh.comment(pr.number, tip);
+      } else if (d.notice === "reply" || (d.notice === "budget" && byComment)) await gh.comment(pr.number, text);
       else if (d.notice !== "none" && checkName) {
         // The Approvals check is the merge gate, and GitHub accepts "neutral" as passed. A draft keeps its head commit when it is made ready, so it blocks too.
         const row = agent === "approvals" && d.notice === "opt_out"
@@ -145,9 +192,10 @@ export async function prepare(input: PrepareInput): Promise<Record<string, strin
     pr: contextPr(pr),
     actor: { login: actor, permission: actorPermission },
     config: config!, agentVersion: input.agentVersion, traceId,
-    state: isInfo || run.collect ? null : await gh.readState(agent, pr.number),
+    state: isInfo || run.collect ? null : prState !== undefined ? prState : await gh.readState(agent, pr.number),
     ...(push ? { push } : {}),
     ...(notice ? { notice } : {}),
+    ...(event.attempt ? { attempt: event.attempt } : {}),
   };
   writeArtifact(input.contextDir, "context", context);
   if (byComment) await gh.react(payload.comment.id);

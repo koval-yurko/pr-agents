@@ -10,6 +10,7 @@ import { checkReviewResult, type CheckWrite, InvalidResult, planWrites, type Wri
 import { type Published, publishReview, type ReviewGitHub } from "../review-publish.ts";
 import { closeScores, sendScores as realSendScores } from "../scores.ts";
 import { type FeedbackRow, type FindingRow, openStore, type RunEnd, type Store } from "../store.ts";
+import { RETRY_EVENT } from "../route.ts";
 import { type Remote } from "../steward-git.ts";
 import { publishSteward, type StewardPublishGitHub } from "../steward-publish.ts";
 import { stewardPlanSchema, type StewardResult, WORK_LABEL } from "../steward.ts";
@@ -25,7 +26,7 @@ export interface PublishInput {
   runUrl: string;
   /** The outputs of prepare. The agent job cannot change them. */
   expected: { agent: string; runId: string; pr: number; headSha: string };
-  gh: Pick<GitHub, "comment"> & ReviewGitHub & StewardPublishGitHub & ApprovalsPublishGitHub;
+  gh: Pick<GitHub, "comment" | "dispatch"> & ReviewGitHub & StewardPublishGitHub & ApprovalsPublishGitHub;
   store: Omit<Store, "monthCost" | "startRun">;
   /** The Steward pushes here. */
   remote: Remote;
@@ -35,17 +36,25 @@ export interface PublishInput {
 }
 
 /** Without a state, so the next push covers the same changes again. Without a severity line, so nobody reads it as a result. */
-const failedCheck = (runUrl: string): CheckWrite => ({
+const failedCheck = (runUrl: string, retrying: boolean, again = "review"): CheckWrite => ({
   type: "check_run", name: AGENTS.reviewer.checkName!, conclusion: "neutral",
-  title: "Review did not finish: the run failed", summary: `See the [log](${runUrl}).`, text: "",
+  title: "Review did not finish: the run failed",
+  summary: `See the [log](${runUrl}). ${retrying ? "A second attempt starts now." : again === "review" ? "Comment `@pr-agents review` to run the review again." : `Comment \`@pr-agents ${again}\` to run it again.`}`, text: "",
 });
 
-function failureWrites(context: RunContext, runUrl: string): Write[] {
+/** The two subscription commands get no retry, so their final check names the same command. */
+const subscriptionCommand = (context: RunContext) => context.command?.name.match(/^review (always|once)$/)?.[0];
+
+/** A missing check would block Approvals for ever. */
+const CHECK_KEYS = ["reviewer:pr_opened", "reviewer:pr_pushed", "reviewer:retry", "command:review", "command:review always", "command:review once"];
+/** A retry has no command, so it would lose the subscription of review always and review once. Nobody waits for a close run, but it retries. */
+const RETRY_KEYS = [...CHECK_KEYS.filter((k) => !k.startsWith("command:review ")), "reviewer:pr_closed"];
+
+function failureWrites(context: RunContext, runUrl: string, retrying: boolean): Write[] {
   const key = handlerKey(context);
   // Nobody waits for the result of a close run.
   if (key === "reviewer:pr_closed") return [];
-  // A missing check would block Approvals for ever.
-  if (["reviewer:pr_opened", "reviewer:pr_pushed", "command:review"].includes(key)) return [failedCheck(runUrl)];
+  if (CHECK_KEYS.includes(key)) return [failedCheck(runUrl, retrying, subscriptionCommand(context))];
   return [{ type: "comment", body: `The ${agentTitle(context.agent)} run failed. See the [log](${runUrl}).` }];
 }
 
@@ -147,7 +156,17 @@ export async function publish(input: PublishInput): Promise<void> {
     writes = [];
     review = undefined;
   } else if (status === "failed" || status === "invalid_result") {
-    writes = failureWrites(context, input.runUrl);
+    // Only 1 retry, and only for a failed run: an invalid result would fail again.
+    let retrying = false;
+    if (status === "failed" && context.agent === "reviewer" && !context.attempt && RETRY_KEYS.includes(handlerKey(context))) {
+      try {
+        await gh.dispatch(RETRY_EVENT, { pr: context.pr.number, trigger: context.trigger, attempt: 2 });
+        retrying = true;
+      } catch (e) {
+        console.error(`::error::The retry could not be started: ${(e as Error).message.slice(0, 500).replaceAll("\n", " ")}`);
+      }
+    }
+    writes = failureWrites(context, input.runUrl, retrying);
   }
 
   let githubError: unknown;
@@ -183,7 +202,7 @@ export async function publish(input: PublishInput): Promise<void> {
   if (githubError) {
     status = "failed";
     if (review && review.kind !== "feedback") {
-      await gh.checkRun(context.pr.headSha, failedCheck(input.runUrl))
+      await gh.checkRun(context.pr.headSha, failedCheck(input.runUrl, false, subscriptionCommand(context)))
         .catch((e: Error) => console.error(`::error::The check could not be written: ${e.message.slice(0, 500).replaceAll("\n", " ")}`));
     }
   }

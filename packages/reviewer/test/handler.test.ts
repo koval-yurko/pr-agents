@@ -111,6 +111,21 @@ test("a command, or a person who resolved an important finding since the review,
   assert.equal((await runReview(context({ state: state(), known }), runner().oc, dir)).kind, "kept");
 });
 
+test("review always, review once and a retry run a full review, never kept", async () => {
+  const { dir, context, state } = pr();
+  const known = [sampleKnown({ line: 30 })];
+  const cases: Partial<RunContext>[] = [
+    { trigger: "command", command: { name: "review always", agent: "reviewer", arg: "" } },
+    { trigger: "command", command: { name: "review once", agent: "reviewer", arg: "" } },
+    { trigger: "retry" },
+  ];
+  for (const over of cases) {
+    // The same fingerprint as the state: a push would be kept.
+    const result = await review(context({ state: state([known[0]!.id]), known }, over), runner().oc, dir);
+    assert.equal(result.mode, "full");
+  }
+});
+
 test("a push with new changes is incremental, also after a person resolved a finding", async () => {
   const { dir, context, state } = pr();
   const known = [sampleKnown({ status: "resolved_by_person", line: 30 })];
@@ -472,7 +487,7 @@ test("texts over the limits of the contract are cut, so the result is valid", as
 
 test("core has the handlers of the Reviewer, and each one gives its kind of result", async () => {
   const { dir, context } = pr();
-  for (const [key, kind] of [["reviewer:pr_opened", "review"], ["reviewer:pr_pushed", "review"], ["command:review", "review"], ["reviewer:pr_closed", "final"], ["command:feedback", "feedback"]] as const) {
+  for (const [key, kind] of [["reviewer:pr_opened", "review"], ["reviewer:pr_pushed", "review"], ["command:review", "review"], ["command:review always", "review"], ["command:review once", "review"], ["reviewer:retry", "review"], ["reviewer:pr_closed", "final"], ["command:feedback", "feedback"]] as const) {
     assert.equal(handlers[key], reviewerHandlers[key]);
     const { oc, asks } = runner();
     const { actions, review } = await handlers[key]!.run(context(), oc, dir, "/result");
@@ -480,7 +495,7 @@ test("core has the handlers of the Reviewer, and each one gives its kind of resu
     assert.equal(handlers[key]!.collect === undefined, kind === "feedback");
     if (kind === "feedback") assert.equal(asks.length, 0);
   }
-  assert.equal(Object.keys(reviewerHandlers).length, 5);
+  assert.equal(Object.keys(reviewerHandlers).length, 8);
   await assert.rejects(runReview(context({}, { input: { reviewed: true } }), runner().oc, dir));
   await assert.rejects(runFinal(context({}, { input: undefined }), runner().oc, dir));
 });

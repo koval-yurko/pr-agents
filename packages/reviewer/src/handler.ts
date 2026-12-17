@@ -81,7 +81,8 @@ export async function runReview(context: RunContext, oc: Runner, dir: string, no
   // Only a push is reviewed incrementally. An opened, reopened or ready PR gets a full review.
   // A finding that was fixed after this state can be back in old lines, for example after a force push to an earlier commit.
   let diff = readDiff(dir, context.pr, context.trigger === "pr_pushed" && !important.includes("fixed") ? state : null);
-  if (!context.command && diff.fingerprint === state?.reviewed?.fingerprint) {
+  // A retry is a full review, so it is never "not repeated".
+  if (!context.command && context.trigger !== "retry" && diff.fingerprint === state?.reviewed?.fingerprint) {
     // A withdrawn finding is no bug and is never posted again, so a full review would not change the result.
     if (important.every((status) => status === "open" || status === "withdrawn")) return { kind: "kept", fingerprint: diff.fingerprint };
     // With the state, the diff would have no changed lines to review.
@@ -183,6 +184,9 @@ export const reviewerHandlers: Record<string, Handler> = {
   "reviewer:pr_opened": review,
   "reviewer:pr_pushed": review,
   "command:review": review,
+  "command:review always": review,
+  "command:review once": review,
+  "reviewer:retry": review,
   "reviewer:pr_closed": {
     stage: "judge", collect,
     run: async (context, oc, dir) => ({ actions: [], review: await runFinal(context, oc, dir) }),

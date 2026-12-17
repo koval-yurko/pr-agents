@@ -280,3 +280,29 @@ test("markQueued sets the queue item of 1 trace", async (t) => {
   assert.equal(await openStore(url, "key").markQueued("tr", "q1"), true);
   assert.deepEqual(seen, [["PATCH", "/rest/v1/failed_cases?trace_id=eq.tr", { queue_item_id: "q1" }]]);
 });
+
+test("unjudgedPrs leaves out a PR with a done close run and a PR with a close run of the last 6 hours", async (t) => {
+  const urls: string[] = [];
+  const url = await fakeSupabase(t, (req, _body, res) => {
+    const u = decodeURIComponent(req.url!);
+    urls.push(u);
+    if (u.includes("trigger=eq.pr_closed")) return json(res, 200, [{ pr: 2 }, { pr: 3 }]);
+    json(res, 200, [{ pr: 1 }, { pr: 2 }, { pr: 3 }, { pr: 4 }, { pr: 4 }]);
+  });
+  assert.deepEqual(await openStore(url, "key").unjudgedPrs("o/r", new Date("2026-12-17T02:23:00Z")), [1, 4]);
+  assert.match(urls[0]!, /runs\?select=pr&repo=eq\.o\/r&agent=eq\.reviewer&trigger=in\.\(pr_opened,pr_pushed,command,retry\)&started_at=gte\.2026-09-18T02:23:00\.000Z&order=started_at\.desc&limit=1000/);
+  assert.match(urls[1]!, /trigger=eq\.pr_closed&pr=in\.\(1,2,3,4\)&or=\(status\.eq\.done,started_at\.gte\.2026-12-16T20:23:00\.000Z\)/);
+});
+
+test("unjudgedPrs gives null without Supabase", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const url = await fakeSupabase(t, (_req, _body, res) => json(res, 500, { message: "x" }));
+  assert.equal(await openStore(url, "key").unjudgedPrs("o/r", new Date()), null);
+});
+
+test("unjudgedPrs makes no close read when no PR has a review run", async (t) => {
+  const urls: string[] = [];
+  const url = await fakeSupabase(t, (req, _body, res) => (urls.push(req.url!), json(res, 200, [])));
+  assert.deepEqual(await openStore(url, "key").unjudgedPrs("o/r", new Date()), []);
+  assert.equal(urls.length, 1);
+});

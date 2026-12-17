@@ -16,6 +16,8 @@ import type { CloseScores } from "../src/scores.ts";
 import type { FailedCaseRow, FeedbackRow, FindingRow, OutcomeRow, Store } from "../src/store.ts";
 import { WATCH_LABEL, WORK_LABEL } from "../src/steward.ts";
 import { ZERO_SHA } from "../../approvals/src/people.ts";
+import { decodeState, encodeState } from "../src/state.ts";
+import { STOP_TEXT, TIP_MANUAL, TIP_NO_WRITE } from "../src/subscription.ts";
 import { reviewContext, sampleContext, sampleFinding, sampleKnown, samplePlan, sampleResult, sampleReview } from "./samples.ts";
 
 const dir = () => mkdtempSync(join(tmpdir(), "job-"));
@@ -79,9 +81,12 @@ test("an automatic run gets the state and no reaction", async () => {
 
 test("prepare says if the run needs collect, and then does not read the state", async () => {
   const collecting: Handler = { ...noop, collect: async () => ({ input: {} }) };
-  const { input } = setup({ ...pushEvent, handlers: { "reviewer:pr_pushed": collecting } }, { readState: () => assert.fail("readState") });
+  let reads = 0;
+  const { input } = setup({ ...pushEvent, handlers: { "reviewer:pr_pushed": collecting } }, { readState: async () => (reads++, null) });
   assert.equal((await prepare(input)).collect, "true");
   assert.equal(readArtifact(input.contextDir, "context").state, null);
+  // The only read is the one for the subscription.
+  assert.equal(reads, 1);
 });
 
 test("an event without a handler makes no API call", async () => {
@@ -94,10 +99,10 @@ test("an event without a handler makes no API call", async () => {
 
 test("a known command without a handler gets a reply, but only for writers", async () => {
   const payload = commentEvent("@pr-agents review once");
-  const writer = setup({ payload });
+  const writer = setup({ payload, handlers: {} });
   assert.equal((await prepare(writer.input)).run, "false");
   assert.match(String(writer.r.log[0]![2]), /`@pr-agents review once` is not available yet/);
-  const stranger = setup({ payload }, { permission: async () => "read" });
+  const stranger = setup({ payload, handlers: {} }, { permission: async () => "read" });
   await prepare(stranger.input);
   assert.deepEqual(stranger.r.log, []);
 });
@@ -175,6 +180,132 @@ test("a bot edit before its push run starts no Approvals run; a person's edit an
 test("a config error stops prepare", async () => {
   const { input } = setup({}, { defaultBranchFile: async () => "capUsd: 1" });
   await assert.rejects(prepare(input), ConfigError);
+});
+
+test("the nightly event runs the judge and starts no agent job", async () => {
+  const dispatched: unknown[] = [];
+  const { r, input } = setup({ eventName: "schedule", payload: {} },
+    { closedPrs: async () => [7], dispatch: async (type) => void dispatched.push(type), pr: () => assert.fail("pr") }, { unjudgedPrs: async () => [7] });
+  assert.deepEqual(await prepare(input), { run: "false" });
+  assert.deepEqual(dispatched, ["pr-agents-judge"]);
+  assert.deepEqual(r.log, []);
+  for (const agent of ["steward", "approvals"] as const) {
+    const fail = () => assert.fail("API call");
+    const other = setup({ agent, eventName: "schedule", payload: {} }, { closedPrs: fail, dispatch: fail, pr: fail }, { unjudgedPrs: fail });
+    assert.deepEqual(await prepare(other.input), { run: "false" });
+  }
+});
+
+const reviewerPush = (state: unknown, config: string | null = null) => {
+  const reads: unknown[][] = [];
+  const s = setup({ ...pushEvent, configVariable: config, handlers: { "reviewer:pr_pushed": noop } },
+    { readState: async (...args) => (reads.push(args), state) });
+  return { ...s, reads };
+};
+
+test("a push without a readable marker follows the repo mode", async () => {
+  assert.equal((await prepare(reviewerPush(null).input)).run, "true");
+  assert.equal((await prepare(reviewerPush(null, "reviewer:\n  mode: once").input)).run, "false");
+});
+
+const reviewState = (subscription: string) => ({ v: 1, reviewed: null, incomplete: 0, openImportant: [], findings: [], subscription });
+
+test("a push whose marker read fails follows the repo mode", async () => {
+  // The Reviewer collects, so its context needs no state from prepare.
+  const handlers = { "reviewer:pr_pushed": { ...noop, collect: async () => ({ input: {} }) } };
+  const fails = { readState: async () => { throw new Error("GitHub 502"); } };
+  const { input } = setup({ ...pushEvent, handlers }, fails);
+  assert.equal((await prepare(input)).run, "true");
+  const once = setup({ ...pushEvent, configVariable: "reviewer:\n  mode: once", handlers }, fails);
+  assert.equal((await prepare(once.input)).run, "false");
+});
+
+test("a Reviewer push reads the state once and uses it for the subscription and the context", async () => {
+  const { input, reads } = reviewerPush(reviewState("always"));
+  assert.equal((await prepare(input)).run, "true");
+  assert.equal(reads.length, 1);
+  assert.equal((readArtifact(input.contextDir, "context").state as { subscription: string }).subscription, "always");
+});
+
+test("a push with the subscription stopped does not run", async () => {
+  const { r, input } = reviewerPush(reviewState("stopped"));
+  assert.deepEqual(await prepare(input), { run: "false" });
+  assert.deepEqual(r.log, []);
+});
+
+test("a push with the subscription always runs in the mode manual", async () => {
+  assert.equal((await prepare(reviewerPush(reviewState("always"), "reviewer:\n  mode: manual").input)).run, "true");
+});
+
+test("a Reviewer push reads the marker", async () => {
+  const { input, reads } = reviewerPush(null);
+  await prepare(input);
+  assert.deepEqual(reads[0], ["reviewer", 7]);
+});
+
+const opened = (action: string, config: string | null, gh: Partial<GitHub> = {}) => setup({
+  eventName: "pull_request", configVariable: config, handlers: { "reviewer:pr_opened": noop },
+  payload: { action, sender: { login: "ann" }, pull_request: { number: 7 } },
+}, gh);
+
+test("the manual tip is a comment, once", async () => {
+  const first = opened("opened", "reviewer:\n  mode: manual");
+  assert.deepEqual(await prepare(first.input), { run: "false" });
+  assert.deepEqual(first.r.log, [["comment", 7, TIP_MANUAL]]);
+  const ready = opened("ready_for_review", "reviewer:\n  mode: manual");
+  await prepare(ready.input);
+  assert.deepEqual(ready.r.log, [["comment", 7, TIP_MANUAL]]);
+  const again = opened("reopened", "reviewer:\n  mode: manual");
+  assert.deepEqual(await prepare(again.input), { run: "false" });
+  assert.deepEqual(again.r.log, []);
+});
+
+test("reviewer.tips false posts no tip", async () => {
+  const { r, input } = opened("opened", "reviewer:\n  mode: manual\n  tips: false");
+  assert.deepEqual(await prepare(input), { run: "false" });
+  assert.deepEqual(r.log, []);
+});
+
+test("the tip for no write access", async () => {
+  const { r, input } = opened("opened", null, { permission: async () => "read" });
+  assert.deepEqual(await prepare(input), { run: "false" });
+  assert.deepEqual(r.log, [["comment", 7, TIP_NO_WRITE]]);
+});
+
+test("review stop copies the newest check with the new subscription, and starts no agent job", async () => {
+  const marker = encodeState({ v: 1, reviewed: null, incomplete: 0, openImportant: [], findings: [] });
+  const check = { sha: "aaa", title: "T", summary: "S", text: `Body\n\n${marker}`, conclusion: "success" };
+  const { r, input } = setup({ payload: commentEvent("@pr-agents review stop") }, { newestCheck: async () => check });
+  assert.deepEqual(await prepare(input), { run: "false" });
+  assert.deepEqual(r.names(), ["checkRun", "comment"]);
+  const [, sha, written] = r.log[0] as [string, string, any];
+  assert.deepEqual([sha, written.title, written.summary, written.conclusion], ["aaa", "T", "S", "success"]);
+  assert.equal((decodeState(written.text) as any).subscription, "stopped");
+  assert.deepEqual(r.log[1], ["comment", 7, STOP_TEXT]);
+  assert.ok(!existsSync(join(input.contextDir, "context.json")));
+
+  const stranger = setup({ payload: commentEvent("@pr-agents review stop") }, { permission: async () => "read", newestCheck: () => assert.fail("newestCheck") });
+  assert.deepEqual(await prepare(stranger.input), { run: "false" });
+  assert.deepEqual(stranger.r.log, []);
+});
+
+for (const [name, over, text] of [
+  ["a closed PR", { state: "closed" as const }, "Reviewer did not run: the PR is closed."],
+  ["an opted-out PR", { body: "<!-- pr-agents-disable: reviewer -->" }, "Reviewer did not run: the PR description turns reviewer off."],
+] as const) {
+  test(`review stop on ${name} writes no check and replies`, async () => {
+    const { r, input } = setup({ payload: commentEvent("@pr-agents review stop") }, { pr: async () => prData(over), newestCheck: () => assert.fail("newestCheck") });
+    assert.deepEqual(await prepare(input), { run: "false" });
+    assert.deepEqual(r.log, [["comment", 7, text]]);
+  });
+}
+
+test("a retry dispatch puts attempt 2 in the context", async () => {
+  const payload = { action: "pr-agents-retry", client_payload: { pr: 7, trigger: "pr_pushed" }, sender: { login: "bob" } };
+  const { input } = setup({ eventName: "repository_dispatch", payload, handlers: { "reviewer:retry": noop } });
+  assert.equal((await prepare(input)).run, "true");
+  const context = readArtifact(input.contextDir, "context");
+  assert.deepEqual([context.trigger, context.attempt], ["retry", 2]);
 });
 
 // --- agent ---
@@ -263,7 +394,7 @@ const fakeGh = (add: ReturnType<typeof recorder>["add"]): PublishInput["gh"] => 
   appSlug: "app", reviewThreads: async () => [], comment: add("comment"), checkRun: add("checkRun"), createReview: add("createReview"),
   createReviewComment: add("createReviewComment"), replyToComment: add("replyToComment"), editReviewComment: add("editReviewComment"), resolveThread: add("resolveThread"),
   pr: async () => prData({ headSha: "a".repeat(40), labels: [WATCH_LABEL] }), removeLabel: add("removeLabel"), upsertComment: async () => 1, rerunJob: add("rerunJob"),
-  readState: add("readState"),
+  readState: add("readState"), dispatch: add("dispatch"),
 });
 
 /** A store that records its rows. A name in `down` is a call that Supabase does not answer. */
@@ -280,7 +411,7 @@ const fakeStore = (r: ReturnType<typeof recorder>, down: (keyof Store)[] = []): 
     },
     watch: async () => "none", saveWatch: async () => true, history: async () => ({ attempts: [], signals: [] }),
     saveAttempts: async () => true, saveSignals: async () => true, markReverted: async () => true,
-    saveFailedCases: async (rows) => (r.log.push(["saveFailedCases", rows]), true), unqueuedCases: async () => [], markQueued: async () => true, saveDecision: async (row) => (r.log.push(["saveDecision", row]), true),
+    saveFailedCases: async (rows) => (r.log.push(["saveFailedCases", rows]), true), unqueuedCases: async () => [], markQueued: async () => true, unjudgedPrs: async () => [], saveDecision: async (row) => (r.log.push(["saveDecision", row]), true),
   };
 };
 
@@ -356,8 +487,8 @@ test("publish counts no cost when collect failed or was cancelled", async () => 
     const { r, done } = publishJob(null, { collectJob, agentJob: "skipped" }, reviewContext({}, { input: undefined }));
     await done;
     const failed = collectJob === "failure";
-    assert.deepEqual(r.names(), failed ? ["checkRun", "sendTrace", "finishRun"] : ["finishRun"], collectJob);
-    if (failed) assert.match((r.log[0]![2] as any).title, /^Review did not finish/);
+    assert.deepEqual(r.names(), failed ? ["dispatch", "checkRun", "sendTrace", "finishRun"] : ["finishRun"], collectJob);
+    if (failed) assert.match((r.log[1]![2] as any).title, /^Review did not finish/);
     const end = r.log.at(-1)![2] as any;
     assert.equal(end.status, failed ? "failed" : "cancelled", collectJob);
     assert.equal(end.cost_usd, 0, collectJob);
@@ -368,7 +499,7 @@ test("a close run with a failed collect posts nothing and saves no outcomes or s
   const context = reviewContext({}, { trigger: "pr_closed", input: undefined });
   const { r, done } = publishJob(null, { collectJob: "failure", agentJob: "skipped" }, context);
   await done;
-  assert.deepEqual(r.names(), ["sendTrace", "finishRun"]);
+  assert.deepEqual(r.names(), ["dispatch", "sendTrace", "finishRun"]);
 });
 
 test("a GitHub error still records the run, then fails the job", async () => {
@@ -393,7 +524,7 @@ const reviewed = (review: AgentResult["review"], over: Partial<AgentResult> = {}
 test("a review writes its comments and its check, then the run is recorded", async () => {
   const { r, done } = publishJob(reviewed(sampleReview({ findings: [sampleFinding()] }), { status: "cap_reached" }), {}, reviewContext());
   await done;
-  assert.deepEqual(r.names(), ["createReview", "checkRun", "saveFindings", "sendTrace", "finishRun"]);
+  assert.deepEqual(r.names(), ["createReview", "readState", "checkRun", "saveFindings", "sendTrace", "finishRun"]);
   assert.equal((r.log.at(-1)![2] as any).status, "cap_reached");
 });
 
@@ -402,17 +533,89 @@ test("a failed Reviewer review writes a neutral check, a failed close run writes
   for (const context of [reviewContext(), reviewContext({}, { trigger: "pr_opened" }), commandRun("review")]) {
     const { r, done } = publishJob(failed, { agentJob: "failure" }, context);
     await done;
-    assert.deepEqual(r.names(), ["checkRun", "sendTrace", "finishRun"]);
-    const check = r.log[0]![2] as any;
+    assert.deepEqual(r.names(), ["dispatch", "checkRun", "sendTrace", "finishRun"]);
+    const check = r.log[1]![2] as any;
     assert.deepEqual([check.name, check.conclusion], ["PR Agents Review", "neutral"]);
     assert.match(check.title, /^Review did not finish/);
     assert.match(check.summary, /https:\/\/run/);
     assert.ok(!JSON.stringify(check).includes("<!--"));
   }
-  for (const [context, names] of [[closedRun, []], [sampleContext(), ["comment"]], [commandRun("feedback"), ["comment"]]] as const) {
+  for (const [context, names] of [[closedRun, ["dispatch"]], [sampleContext(), ["comment"]], [commandRun("feedback"), ["comment"]]] as const) {
     const { r, done } = publishJob(failed, { agentJob: "failure" }, context);
     await done;
     assert.deepEqual(r.names(), [...names, "sendTrace", "finishRun"]);
+  }
+});
+
+const retryRun = (context: RunContext, over: Partial<PublishInput> = {}, agentJob = "failure") =>
+  publishJob(sampleResult({ status: "failed", actions: [] }), { agentJob, ...over }, context);
+const FINAL = "Comment `@pr-agents review` to run the review again.";
+
+test("a failed review run sends 1 retry", async () => {
+  const { r, done } = retryRun(reviewContext({}, { trigger: "pr_pushed" }));
+  await done;
+  assert.deepEqual(r.log[0], ["dispatch", "pr-agents-retry", { pr: 7, trigger: "pr_pushed", attempt: 2 }]);
+  assert.match((r.log[1]![2] as any).summary, /A second attempt starts now\.$/);
+});
+
+test("review always and review once send no retry: the final check asks for a new command", async () => {
+  for (const name of ["review always", "review once"] as const) {
+    const { r, done } = retryRun(reviewContext({}, { trigger: "command", command: { name, agent: "reviewer", arg: "" } }));
+    await done;
+    assert.deepEqual(r.names(), ["checkRun", "sendTrace", "finishRun"], name);
+    assert.ok((r.log[0]![2] as any).summary.endsWith(`Comment \`@pr-agents ${name}\` to run it again.`), name);
+  }
+});
+
+test("a reviewer:retry run without attempt sends a retry", async () => {
+  const { r, done } = retryRun(reviewContext({}, { trigger: "retry" }));
+  await done;
+  assert.deepEqual(r.log[0], ["dispatch", "pr-agents-retry", { pr: 7, trigger: "retry", attempt: 2 }]);
+});
+
+test("a failed close run sends a retry of the close", async () => {
+  const { r, done } = retryRun(closedRun);
+  await done;
+  assert.deepEqual(r.names(), ["dispatch", "sendTrace", "finishRun"]);
+  assert.deepEqual(r.log[0]![2], { pr: 7, trigger: "pr_closed", attempt: 2 });
+});
+
+test("attempt 2 sends no retry", async () => {
+  const { r, done } = retryRun(reviewContext({}, { trigger: "retry", attempt: 2 }));
+  await done;
+  assert.ok(!r.names().includes("dispatch"));
+  assert.ok((r.log[0]![2] as any).summary.endsWith(FINAL));
+});
+
+test("a cancelled run and an invalid result send no retry", async () => {
+  for (const [result, agentJob] of [[sampleResult({ status: "failed", actions: [] }), "cancelled"], ["{", "success"]] as const) {
+    const { r, done } = publishJob(result, { agentJob }, reviewContext({}, { trigger: "pr_pushed" }));
+    await done;
+    assert.ok(!r.names().includes("dispatch"), agentJob);
+  }
+});
+
+test("a failed dispatch writes the final failed check", async () => {
+  const errors: string[] = [];
+  const error = console.error;
+  console.error = (m: string) => void errors.push(m);
+  try {
+    const rec = recorder();
+    const gh = { ...fakeGh(rec.add), dispatch: async () => { throw new Error("no token"); } };
+    await retryRun(reviewContext({}, { trigger: "pr_pushed" }), { gh }).done;
+    assert.ok((rec.log[0]![2] as any).summary.endsWith(FINAL));
+  } finally {
+    console.error = error;
+  }
+  assert.ok(errors.some((e) => e.startsWith("::error::")));
+});
+
+test("the Steward and Approvals never send a retry", async () => {
+  for (const agent of ["steward", "approvals"] as const) {
+    const context = sampleContext({ agent, trigger: "pr_pushed" });
+    const { r, done } = retryRun(context, { expected: { agent, runId: context.runId, pr: 7, headSha: context.pr.headSha } });
+    await done.catch(() => {});
+    assert.ok(!r.names().includes("dispatch"), agent);
   }
 });
 
@@ -551,7 +754,7 @@ test("a review saves its findings after the GitHub writes", async () => {
   const table = sampleFinding({ id: B, fix: null, inline: false });
   const { r, done, runId } = publishJob(reviewed(sampleReview({ findings: [inline, table] })), {}, reviewContext({ reviewMdHash: "h1" }));
   await done;
-  assert.deepEqual(r.names(), ["createReview", "checkRun", "saveFindings", "sendTrace", "finishRun"]);
+  assert.deepEqual(r.names(), ["createReview", "readState", "checkRun", "saveFindings", "sendTrace", "finishRun"]);
   const row: FindingRow = {
     repo: "o/r", pr: 7, finding_id: inline.id, run_id: runId, severity: "important", category: "logic", path: "src/cart.js", line: 13,
     title: inline.title, body: `${inline.explanation}\n\nSuggested fix: ${inline.fix}`, reasoning: inline.reasoning, inline: true,

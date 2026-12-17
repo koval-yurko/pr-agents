@@ -2,7 +2,7 @@ import type { Config } from "./config.ts";
 import { type GitHub, MERGEABLE_ASKS, MERGEABLE_WAIT_MS, type PrData } from "./github.ts";
 import { renderStopped } from "./steward-render.ts";
 import { type StewardDecision, decideSteward } from "./steward-route.ts";
-import { LIMITS, WATCH_LABEL, WORK_LABEL, type Watch } from "./steward.ts";
+import { DISPATCH_EVENT, LIMITS, WATCH_LABEL, WORK_LABEL, type Watch } from "./steward.ts";
 import type { Store } from "./store.ts";
 
 export type StewardPrepareGitHub = Pick<GitHub, "permission" | "comment" | "openPrs" | "mergeable" | "addLabel" | "removeLabel" | "dispatch">;
@@ -118,7 +118,7 @@ export async function checkConflicts(i: {
   for (const p of chosen) {
     const push = byPerson && p.headRef === branch ? { before: payload.before as string, after: payload.after as string } : null;
     try {
-      await gh.dispatch({ pr: p.number, push });
+      await gh.dispatch(DISPATCH_EVENT, { pr: p.number, push });
       started.push(p.number);
     } catch (e) {
       failed(p.number, e);

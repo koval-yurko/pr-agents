@@ -28,7 +28,8 @@ async function run(context: RunContext, review: ReviewResult, over: Partial<Revi
   const { threads = known.filter((f) => f.inline).map((f) => threadOf(f)), ...rest } = over;
   const gh: ReviewGitHub = {
     appSlug: "app", reviewThreads: async () => threads, createReview: add("review"), createReviewComment: add("comment"),
-    replyToComment: add("reply"), editReviewComment: add("edit"), resolveThread: add("resolve"), checkRun: add("check"), ...rest,
+    replyToComment: add("reply"), editReviewComment: add("edit"), resolveThread: add("resolve"), checkRun: add("check"),
+    readState: async () => null, ...rest,
   };
   const published = await publishReview(context, review, gh);
   const check = log.find((l) => l[0] === "check")?.[2] as Check;
@@ -145,7 +146,7 @@ test("an ID that is not in the context is refused, and nothing is written", asyn
     ["no input", { ...context, input: undefined }, sampleReview()],
   ];
   const any = async () => assert.fail("a call to GitHub");
-  const gh = { appSlug: "app", reviewThreads: any, createReview: any, createReviewComment: any, replyToComment: any, editReviewComment: any, resolveThread: any, checkRun: any };
+  const gh = { appSlug: "app", reviewThreads: any, createReview: any, createReviewComment: any, replyToComment: any, editReviewComment: any, resolveThread: any, checkRun: any, readState: any };
   for (const [name, c, review] of refused) await assert.rejects(publishReview(c, review, gh), InvalidResult, name);
   assert.deepEqual(await publishReview(closed, { kind: "final", outcomes: [outcome], missed: [] }, gh), { findings: [], githubError: undefined });
 });
@@ -239,6 +240,13 @@ test("an incomplete review has no severity line", async () => {
   }
 });
 
+test("each check Review did not finish ends with the line about @pr-agents review", async () => {
+  for (const incomplete of ["cost", "time", "error"] as const) {
+    const { check } = await run(reviewContext(), sampleReview({ incomplete }));
+    assert.ok(check.summary.endsWith("Comment `@pr-agents review` to run the review again."), incomplete);
+  }
+});
+
 test("each new finding without a thread becomes an annotation", async () => {
   const { names, check } = await run(reviewContext(), sampleReview({ findings: [
     sampleFinding({ id: A, inline: false }), sampleFinding({ id: B, inline: false, severity: "nit", fix: null }),
@@ -307,4 +315,48 @@ test("a GitHub error stops the writes, and the result says what was posted", asy
   const noSlug = await run(context, review, { appSlug: "" });
   assert.deepEqual(noSlug.names, []);
   assert.match(String(noSlug.published.githubError), /APP_SLUG/);
+});
+
+const cmd = (name: "review always" | "review once") => ({ trigger: "command" as const, command: { name, agent: "reviewer" as const, arg: "" } });
+const sub = async (old: ReviewState | null, over: Partial<RunContext> = {}, fresh?: unknown) =>
+  (await run(reviewContext({ state: old }, over), sampleReview(), fresh === undefined ? {} : { readState: async () => fresh })).state.subscription;
+
+test("review always writes the subscription always, review once writes stopped", async () => {
+  assert.equal(await sub(null, cmd("review always")), "always");
+  assert.equal(await sub(sampleState({ subscription: "stopped" }), cmd("review always")), "always");
+  assert.equal(await sub(sampleState({ subscription: "always" }), cmd("review once")), "stopped");
+});
+
+test("a push review keeps the old subscription, and leaves the field out when it is default", async () => {
+  assert.equal(await sub(sampleState({ subscription: "always" })), "always");
+  assert.equal(await sub(sampleState()), undefined);
+  assert.equal(await sub(sampleState({ subscription: "default" })), undefined);
+});
+
+test("a complete review after incomplete ones keeps the subscription", async () => {
+  const old = sampleState({ subscription: "always", incomplete: 1 });
+  const { state } = await run(reviewContext({ state: old }), sampleReview({ incomplete: "cost" }));
+  assert.equal(state.subscription, "always");
+  assert.equal(await sub(old), "always");
+});
+
+test("a kept review keeps the subscription", async () => {
+  const { state } = await run(reviewContext({ state: sampleState({ subscription: "always" }) }), { kind: "kept", fingerprint: sampleState().reviewed!.fingerprint });
+  assert.equal(state.subscription, "always");
+});
+
+test("publish keeps a subscription that changed during the run", async (t) => {
+  const fresh = sampleState({ subscription: "stopped" });
+  assert.equal(await sub(sampleState(), {}, fresh), "stopped");
+  // A command is newer than the marker.
+  assert.equal(await sub(sampleState(), cmd("review always"), fresh), "always");
+  // A stop that came during a kept run.
+  const { state } = await run(reviewContext({ state: sampleState({ subscription: "always" }) }),
+    { kind: "kept", fingerprint: sampleState().reviewed!.fingerprint }, { readState: async () => fresh });
+  assert.equal(state.subscription, "stopped");
+  // The read fails: keep the value of the context, and still publish.
+  t.mock.method(console, "warn", () => {});
+  const failed = await run(reviewContext({ state: sampleState({ subscription: "always" }) }), sampleReview(), { readState: async () => { throw new Error("down"); } });
+  assert.equal(failed.state.subscription, "always");
+  assert.equal(failed.published.githubError, undefined);
 });

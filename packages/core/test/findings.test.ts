@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { decodeFindingMarker, encodeFindingMarker, type FindingMarker, newFindingSchema, reviewResultSchema } from "../src/findings.ts";
+import { decodeFindingMarker, encodeFindingMarker, type FindingMarker, newFindingSchema, reviewResultSchema, reviewStateSchema } from "../src/findings.ts";
 import { stripMarkers } from "../src/state.ts";
 
 const marker: FindingMarker = { id: "0123456789ab", severity: "important", category: "logic", run: "r", closed: "fixed" };
@@ -44,4 +44,15 @@ test("a new finding has a line number that GitHub can read", () => {
   const finding = { id: "a".repeat(12), severity: "nit", category: "api", path: "a", title: "t", explanation: "", fix: null, reasoning: "", inline: true };
   assert.ok(newFindingSchema.safeParse({ ...finding, line: 10_000_000 }).success);
   assert.ok(!newFindingSchema.safeParse({ ...finding, line: 10_000_001 }).success);
+});
+
+const state = { v: 1, reviewed: null, incomplete: 0, openImportant: [], findings: [] };
+
+test("the review state accepts each subscription and a state without one", () => {
+  for (const subscription of ["default", "always", "stopped"]) assert.ok(reviewStateSchema.safeParse({ ...state, subscription }).success);
+  assert.ok(reviewStateSchema.safeParse(state).success);
+});
+
+test("the review state refuses the subscription once", () => {
+  assert.ok(!reviewStateSchema.safeParse({ ...state, subscription: "once" }).success);
 });

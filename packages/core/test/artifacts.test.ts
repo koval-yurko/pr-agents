@@ -37,3 +37,10 @@ test("rejects a missing file", () => assert.throws(() => readArtifact(dir(), "re
 test("does not write an invalid value", () => {
   assert.throws(() => writeArtifact(dir(), "result", { schema: 1 } as AgentResult));
 });
+
+test("the context accepts attempt 2 and refuses attempt 3", () => {
+  const d = dir();
+  writeArtifact(d, "context", { ...sampleContext(), attempt: 2 });
+  assert.equal(readArtifact(d, "context").attempt, 2);
+  assert.throws(() => writeArtifact(dir(), "context", { ...sampleContext(), attempt: 3 } as never));
+});

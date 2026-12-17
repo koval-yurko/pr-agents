@@ -35,8 +35,11 @@ export const reviewStateSchema = z.strictObject({
   findings: z.array(checkFindingSchema),
   /** A part of the PR was never reviewed: the reviewed commit moved after incomplete reviews, or not all possible findings were verified. Only a complete full review clears it. */
   partial: z.literal(true).optional(),
+  /** What the people chose for pushes. No field means default. */
+  subscription: z.enum(["default", "always", "stopped"]).optional(),
 });
 export type ReviewState = z.infer<typeof reviewStateSchema>;
+export type Subscription = NonNullable<ReviewState["subscription"]>;
 
 export const personSchema = z.strictObject({ login: z.string(), isBot: z.boolean(), permission });
 export type Person = z.infer<typeof personSchema>;

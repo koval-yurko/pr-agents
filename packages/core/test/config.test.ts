@@ -17,7 +17,7 @@ test("the defaults are the model table and the caps of the PRD", () => {
     },
     capsUsd: { reviewer: 3, steward: 6, approvals: 1 },
     monthlyCapUsd: 40,
-    reviewer: { mode: "every_push" },
+    reviewer: { mode: "every_push", tips: true },
     steward: { mode: "auto" },
   });
 });
@@ -77,4 +77,15 @@ test("each model has prices above 0, so the cap can work", () => {
   for (const [name, m] of Object.entries(MODELS)) {
     assert.ok(m.cost.input > 0 && m.cost.output > 0, name);
   }
+});
+
+test("reviewer.tips is true by default", () => assert.equal(loadConfig(null, null).config.reviewer.tips, true));
+
+test("the config file can set reviewer.tips to false", () => {
+  assert.equal(loadConfig("reviewer: { tips: false }", null).config.reviewer.tips, false);
+});
+
+test("PR_AGENTS_CONFIG can set reviewer.tips alone, and the mode stays the default", () => {
+  const { config } = loadConfig(null, "reviewer: { tips: false }");
+  assert.deepEqual(config.reviewer, { mode: "every_push", tips: false });
 });

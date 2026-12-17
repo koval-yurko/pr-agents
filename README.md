@@ -40,9 +40,18 @@ It looks for bugs, not for style. Each finding is a comment on its line. GitHub 
 
 - **Push:** it checks the open findings again, resolves the fixed ones and posts only new Important findings. When the PR has the same changes as before, it repeats nothing and uses no model. Exception: when an Important finding was resolved since then, it does 1 full review.
 - **Reply in a thread:** on the next push or review, it resolves the finding or answers 1 time.
-- **`@pr-agents review`:** a new full review.
+- **`@pr-agents review`:** a new full review. It keeps the subscription of the PR.
+- **`@pr-agents review always`:** a review now. Later pushes get a review in every mode, also with `reviewer.mode: manual` or `once`.
+- **`@pr-agents review once`:** a review now. Later pushes get none.
+- **`@pr-agents review stop`:** no review now. The Reviewer comments "Reviews of each push are stopped. `@pr-agents review always` starts them again." and copies the newest check to the same commit with the new subscription, so Approvals keeps its severity line. It uses no model. The final judgement at close runs in all cases. When the Reviewer cannot read the subscription of the PR, the repo mode decides.
 - **`@pr-agents feedback <text>`:** saves a note about the Reviewer. A 👎 on a finding counts too.
 - **Closed PR:** it judges if each finding was fixed, and sends the scores to the Langfuse dashboard "Reviewer".
+
+**Tips.** When a PR opens or becomes ready for review, the Reviewer posts 1 comment if no automatic review follows. With `reviewer.mode: manual` it says "Automatic reviews are off in this repo. Comment `@pr-agents review` for a review." When the author has no write access it says "No automatic review, because the author has no write access. A person with write access can comment `@pr-agents review`." A reopened PR, a draft and a fork PR get no tip. `reviewer.tips: false` turns the tips off.
+
+**Retry.** When a run of a new PR, a push, `@pr-agents review` or a close fails, the Reviewer starts it once more with 1 `repository_dispatch` event `pr-agents-retry`. The first check then says "A second attempt starts now." If the second run fails too, the check ends with "Comment `@pr-agents review` to run the review again." A cancelled run or an invalid result starts no retry. `review always` and `review once` start none either, because the retry would lose the subscription.
+
+**Nightly judge.** A run at 02:23 UTC (`schedule`, or `workflow_dispatch` by hand) finds PRs that closed in the last 30 days, had a Reviewer run and have no close run with the status `done`. A close run that started in the last 6 hours counts as done. It takes at most 5 PRs, the highest number first, and only while the monthly budget allows. For each PR it sends 1 `repository_dispatch` event `pr-agents-judge`, which starts a normal close run. So a missed close event, for example from a PR with a merge conflict, still gets its judgement.
 
 **Rule files.** It reads `CLAUDE.md`, `AGENTS.md` and `REVIEW.md` from the default branch, in the root and in the folders of the changed files. A PR cannot change the rules of its own review. Each list item under a heading "Always check" in `REVIEW.md` gets its own check. `REVIEW.md` can also limit the nits and name paths or categories to skip.
 
@@ -290,7 +299,7 @@ models:
   steward: { model: claude-sonnet-5-5 }
 capsUsd: { reviewer: 3, steward: 6, approvals: 1 } # for each run; you can only lower them
 monthlyCapUsd: 40 # for each repo and UTC month; you can only lower it
-reviewer: { mode: every_push } # once: no review after a push. manual: only `@pr-agents review`
+reviewer: { mode: every_push, tips: true } # mode once: no review after a push. manual: only `@pr-agents review`. tips: false posts no tip comment
 steward: { mode: auto } # manual: only after `@pr-agents fix` or the label. off: never
 ```
 
@@ -304,7 +313,7 @@ The marker does not stay on a Dependabot PR. When Dependabot rebases or updates 
 
 The first 4 facts were tested on 13 Dec 2026 in [pr-agents-sandbox](https://github.com/koval-yurko/pr-agents-sandbox), on PR 6. The Reviewer facts were tested on 14 Dec 2026. The next 6 facts were tested on 14 and 15 Dec 2026 for the Steward. The last 12 facts are the live tests of the Steward MVP on 15 Dec 2026, on PRs 6 and 71 to 79. All 18 Steward runs with model work cost $0.67 together. The next 25 facts are the live tests of the Approvals MVP on 16 Dec 2026, on PRs 82 to 104. Only 1 Approvals run asked the model, for $0.0005.
 
-The 4 facts after them are the live tests of the score gate on 17 Dec 2026, in `pr-agents`, on PRs 11 to 13. The last 4 facts are the live test of the failed-case loop on 17 Dec 2026, on sandbox PR 108 and `pr-agents` PR 15.
+The 4 facts after them are the live tests of the score gate on 17 Dec 2026, in `pr-agents`, on PRs 11 to 13. The next 4 facts are the live test of the failed-case loop on 17 Dec 2026, on sandbox PR 108 and `pr-agents` PR 15. The last 6 facts are the live tests of the reliable runs on 17 Dec 2026, on sandbox PRs 111 to 114 and `pr-agents` PR 16.
 
 | Fact | Run |
 | --- | --- |
@@ -378,6 +387,12 @@ The 4 facts after them are the live tests of the score gate on 17 Dec 2026, in `
 | **Sync with no labels.** The sync before a person sets a label reports `queued 0, confirmed 0, rejected 0` and changes nothing | local run of `node evals/sync.ts`: `workflow_dispatch` needs the workflow file on `master` |
 | **Sync with labels.** After a person set `confirmed` on 1 item and `rejected` on the other, the sync reports `confirmed 1, rejected 1`. It writes 1 row in `eval_cases` and the ACTIVE item `fc-a97e9c82` in the dataset `pr-agents-reviewer`, which then has 11 items | local run of `node evals/sync.ts` |
 | **New case in the gate.** The eval run on the branch replays 11 cases, finds 8 of 8 bugs with 0 false positives, and shows `fc-a97e9c82` as "not in master (complete, found 1)". It costs $0.99 | [50044539010](https://github.com/koval-yurko/pr-agents/actions/runs/50044539010) |
+| **No close run after a conflict.** Sandbox PR 111 was closed while `mergeable` was `false`, after PR 112 changed the same file. GitHub started no close run | no run for PR 111 at 14:55 UTC |
+| **Nightly judge.** The run started with `workflow_dispatch` sent 1 `pr-agents-judge` dispatch. That dispatch started a close run of PR 111 with the status `done` and 1 row in `finding_outcomes` | [50082458531](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/50082458531), [50082631992](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/50082631992) |
+| **Review stop.** `@pr-agents review stop` posted the stop comment and copied the newest Reviewer check to its own commit with `subscription: stopped`. The next push gave "reviewer does not run: reviews of each push are stopped" | [50081599489](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/50081599489), [50082072181](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/50082072181) |
+| **Review always in manual mode.** With `reviewer: { mode: manual }`, `@pr-agents review always` wrote `subscription: always`, and the next push got a full review | [50082465102](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/50082465102), [50083422471](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/50083422471) |
+| **Tip in manual mode.** A new PR in manual mode got 1 comment: "Automatic reviews are off in this repo. Comment `@pr-agents review` for a review." | [50083446029](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/50083446029) |
+| **Re-run after the cost limit.** With `capsUsd: { reviewer: 0.0001 }`, the check "Review did not finish: it reached the cost limit" ended with "Comment `@pr-agents review` to run the review again." Without the cap, that command gave a complete review | [50084053805](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/50084053805), [50084659106](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/50084659106) |
 
 ## Develop
 

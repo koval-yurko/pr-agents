@@ -20,7 +20,7 @@ export const configSchema = z.strictObject({
   models: z.record(z.enum(STAGES), modelChoice),
   capsUsd: z.strictObject({ reviewer: usd, steward: usd, approvals: usd }),
   monthlyCapUsd: usd,
-  reviewer: z.strictObject({ mode: z.enum(["every_push", "once", "manual"]) }),
+  reviewer: z.strictObject({ mode: z.enum(["every_push", "once", "manual"]), tips: z.boolean() }),
   steward: z.strictObject({ mode: z.enum(["auto", "manual", "off"]) }),
 });
 export type Config = z.infer<typeof configSchema>;
@@ -46,7 +46,7 @@ const DEFAULTS: Config = {
   },
   capsUsd: { reviewer: AGENTS.reviewer.capUsd, steward: AGENTS.steward.capUsd, approvals: AGENTS.approvals.capUsd },
   monthlyCapUsd: 40,
-  reviewer: { mode: "every_push" },
+  reviewer: { mode: "every_push", tips: true },
   steward: { mode: "auto" },
 };
 

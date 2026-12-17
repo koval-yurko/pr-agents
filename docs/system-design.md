@@ -127,7 +127,9 @@ The router is the `on:` block of the thin workflow plus `route` logic in `packag
 | `pull_request_review`, `pull_request_review_comment` | replies to findings (Reviewer replies) | human review requests (Steward: human review comments) | re-evaluate (approval counting) | missed-bug candidates |
 | `workflow_run` completed, CI workflows listed by name | | plan: fix failing or flaky check | | |
 | `push` to any branch | | look for open PRs with a conflict, with this branch as base or head; send a `repository_dispatch` event for each (at most 3 for each push) | | |
-| `repository_dispatch` from the Steward App | | a normal run for the PR number in the event | | |
+| `repository_dispatch` `pr-agents-steward` from the Steward App | | a normal run for the PR number in the event | | |
+| `repository_dispatch` `pr-agents-judge` from the nightly judge, `pr-agents-retry` after a failed run | a close run (judge) or the run again (retry) for the PR number in the event | | | |
+| `schedule` (02:23 UTC), `workflow_dispatch` | nightly judge: send a `pr-agents-judge` event for each PR closed in the last 30 days with no judged close | | | |
 | `pull_request` labeled, unlabeled (`pr-agents-steward-watching`) | | label added by a person with write access: start; label removed: stop | | |
 | `check_run` completed, check `PR Agents Review` from the Reviewer App | | plan: Important findings to fix (Steward: Reviewer findings) | evaluate with new `reviewer/code_review` (Approvals reads the Reviewer result) | |
 | `check_run` completed, `status` (non-Actions CI) | | plan: fix failing check | | |
@@ -136,6 +138,8 @@ The router is the `on:` block of the thin workflow plus `route` logic in `packag
 **Approvals waits for Reviewer through `check_run`.** The Reviewer App creates its check run, so GitHub delivers the `check_run` event (tested in epic Platform). GitHub blocks this event only when Actions created the check suite. All agents share 1 thin workflow, and a `workflow_run` trigger on that workflow would start itself. When the check `PR Agents Review` completes, Approvals runs again and reads its output. The router accepts the check only from the Reviewer App.
 
 **Steward wake-up.** An event only wakes the Steward. The Steward reads the current PR and plans the work; it does not act on the content of the event. The new triggers `push`, `repository_dispatch`, `labeled` and `unlabeled` start only the `steward` job of the thin workflow, so they cost no jobs of the other agents. GitHub starts no `pull_request` workflow for a PR that has a conflict, so the `push` trigger finds such PRs. Design: Steward MVP.
+
+**Nightly judge and retry.** The nightly run reaches `prepare` of the Reviewer, which finds the candidates (Supabase: PRs with a Reviewer run and no close run `done`, a close run of the last 6 hours counts; GitHub: PRs closed in the last 30 days), takes at most 5 within the monthly budget and sends 1 `repository_dispatch` event `pr-agents-judge` for each PR. The event starts a normal close run, and the nightly run itself starts no agent job. The retry works the same way: when a Reviewer run of `pr_opened`, `pr_pushed`, `@pr-agents review` or a close fails (not a cancel, not an invalid result, and only for the first attempt), `publish` sends 1 `repository_dispatch` event `pr-agents-retry`. Both dispatches use the Reviewer App token with `contents: write`. The commands `review always` and `review once` start no retry, because the retry has no command and would lose the subscription. The `steward` job accepts only the `pr-agents-steward` event, the `approvals` job none.
 
 **Commands.** `route` parses only the first line of a new top-level comment, case-insensitive, with the prefix `@pr-agents`. It routes the text in the 3 layers of the PRD comment commands: exact words for `approve`, `stop` and `fix <instruction>`; a synonym table in `packages/core`; otherwise a Haiku 5.5 suggestion that runs nothing. It checks the commenter's permission live. Unknown commands get a help reply and nothing runs.
 
@@ -191,7 +195,7 @@ sequenceDiagram
 - **Merge conflicts:** `agent` merges the base branch locally; the merge commit travels in the bundle.
 - **Re-runs of flaky checks:** the agent answers `flaky`; `publish` calls the Actions API with the Steward token.
 - **Loop guards** live in `collect` and `publish`, with counts read from Supabase (the tables `steward_watches`, `steward_attempts` and `steward_signals`), not from the model and not from a comment. Without an answer of Supabase there is no push.
-- **Tokens.** Only `publish` makes a token with `contents: write` and `actions: write`. `prepare` makes a second token with `contents: write` only for a `push` event, because `repository_dispatch` needs it.
+- **Tokens.** Only `publish` makes a token with `contents: write` and `actions: write`. `prepare` makes a second token with `contents: write` only for a `push` event of the Steward and for the nightly run of the Reviewer, because `repository_dispatch` needs it.
 - **Concurrency:** queue, not cancel, so a push is never half-published.
 
 ### 6.3 Approvals (deterministic, LLM only for classifiers)
