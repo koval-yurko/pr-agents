@@ -547,12 +547,19 @@ test("a failed review run sends 1 retry", async () => {
   assert.match((r.log[1]![2] as any).summary, /A second attempt starts now\.$/);
 });
 
-test("a failed command run for review always sends a retry and writes the check", async () => {
-  const context = reviewContext({}, { trigger: "command", command: { name: "review always", agent: "reviewer", arg: "" } });
-  const { r, done } = retryRun(context);
+test("review always and review once send no retry: the final check asks for a new command", async () => {
+  for (const name of ["review always", "review once"] as const) {
+    const { r, done } = retryRun(reviewContext({}, { trigger: "command", command: { name, agent: "reviewer", arg: "" } }));
+    await done;
+    assert.deepEqual(r.names(), ["checkRun", "sendTrace", "finishRun"], name);
+    assert.ok((r.log[0]![2] as any).summary.endsWith(FINAL), name);
+  }
+});
+
+test("a reviewer:retry run without attempt sends a retry", async () => {
+  const { r, done } = retryRun(reviewContext({}, { trigger: "retry" }));
   await done;
-  assert.deepEqual(r.log[0], ["dispatch", "pr-agents-retry", { pr: 7, trigger: "command", attempt: 2 }]);
-  assert.equal(r.log[1]![0], "checkRun");
+  assert.deepEqual(r.log[0], ["dispatch", "pr-agents-retry", { pr: 7, trigger: "retry", attempt: 2 }]);
 });
 
 test("a failed close run sends a retry of the close", async () => {

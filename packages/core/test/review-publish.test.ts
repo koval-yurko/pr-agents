@@ -243,7 +243,7 @@ test("an incomplete review has no severity line", async () => {
 test("each check Review did not finish ends with the line about @pr-agents review", async () => {
   for (const incomplete of ["cost", "time", "error"] as const) {
     const { check } = await run(reviewContext(), sampleReview({ incomplete }));
-    assert.ok(check.summary.includes("Comment `@pr-agents review` to run the review again."), incomplete);
+    assert.ok(check.summary.endsWith("Comment `@pr-agents review` to run the review again."), incomplete);
   }
 });
 
