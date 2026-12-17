@@ -63,6 +63,19 @@ The Reviewer MVP finds bugs and measures if its findings are correct. This epic 
 - A skipped job never reports its check, so a required check that is skipped blocks the PR.
 - A fork PR gets no secrets on a `pull_request` event, so no App can post on it.
 
+## Facts from the sandbox
+
+Tested on 17 Dec 2026, before the owner approved this design.
+
+| Fact | Evidence |
+| --- | --- |
+| The "Re-run" button of the App check `PR Agents Review` starts no workflow. A click set the check suite of the Reviewer App to `queued`, but neither the thin workflow nor a probe workflow with `check_run: { types: [rerequested, requested_action] }` started. GitHub sends the event only to the webhook of the App, and the Apps have no server | Sandbox PR 6, check 152405108925, check suite 133818741582; probe added in sandbox PR 105 and removed in PR 106 |
+| A user token with the `repo` scope gets HTTP 404 from `POST /check-runs/{id}/rerequest` and `POST /check-suites/{id}/rerequest` for a check of the App | Same check |
+| The Langfuse API creates a score config (`POST /api/public/score-configs`, categorical with `categories: [{label, value}]`) and an annotation queue (`POST /api/public/annotation-queues` with `name` and `scoreConfigIds`) | The queue `pr-agents-failed-cases` and the score config `failed_case` (`rejected` 0, `confirmed` 1) now exist in the Langfuse project. Phase 2 uses them |
+| `POST /api/public/annotation-queues/{queueId}/items` with `objectId` (the trace ID) and `objectType: TRACE` adds a trace. An item has only `status` (`PENDING` or `COMPLETED`), `objectId` and times, no score | Test item on a Reviewer trace, deleted after the test |
+| The score of a person is a normal score on the trace with `source: ANNOTATION`, `queueId` and `configId`. `GET /api/public/v3/scores?queueId=<id>&name=failed_case&fields=details,subject,annotation` finds it. Without `fields=subject` the answer has no trace ID. The score appeared about 1 minute after the write | Test score, deleted after the test |
+| `GET /api/public/traces/{id}` answers HTTP 410: Langfuse removed it on 16 Nov 2026. Use `GET /api/public/v2/observations` | Same test |
+
 ## The phases
 
 | Phase | Content | Done when |
@@ -183,12 +196,12 @@ Feedback from people without write access and from bots never makes a failed cas
 ### The review queue in Langfuse
 
 - 1 annotation queue `pr-agents-failed-cases`, with 1 score config `failed_case`, categorical: `confirmed` or `rejected`.
-- The trusted job that finds a candidate saves the row and adds the trace of the review that made the finding (or of the close run, for a missed bug) to the queue. The trace gets the candidate as metadata: the source, the PR link, the finding, the comment or the fix PR, and the expected result.
+- The trusted job that finds a candidate saves the row. It then writes 1 small trace `failed-case` for that candidate and adds this trace to the queue. A review trace can have more than 1 candidate, but a queue score belongs to a whole trace, so each candidate needs its own trace. The trace holds the candidate ID, the source, the PR link, the finding, the comment or the fix PR, the expected result, and the ID of the review trace (or of the close run, for a missed bug).
 - A person opens the queue in Langfuse, reads the case, and sets the score `confirmed` or `rejected`.
 
 ### The confirmation sync
 
-A small job in the nightly run of `pr-agents` (a `schedule` in `eval.yml`, and `workflow_dispatch`) reads the scores `failed_case` of the queue items. For each `confirmed` one, it:
+A small job in the nightly run of `pr-agents` (a `schedule` in `eval.yml`, and `workflow_dispatch`) reads the scores with `GET /api/public/v3/scores?queueId=<queue>&name=failed_case&fields=details,subject,annotation`. The trace ID of the score (`subject.id`) finds the row in `failed_cases`. A trace can have more than 1 candidate, so the candidate ID is in the trace metadata, and the queue holds 1 trace for each candidate. This is my call. For each `confirmed` score, it:
 1. sets the row in `failed_cases` to `confirmed`,
 2. adds 1 row to the new table `eval_cases` (the case ID, the repo, the base and head SHA, the title, `bugs`, `notBugs`, the agent, and the ID of the failed case),
 3. upserts the case as an item of the Langfuse dataset `pr-agents-reviewer`.
@@ -233,8 +246,7 @@ The state marker of the Reviewer check gets a field `subscription`: `default`, `
 ### Retry and re-run
 
 - **An interrupted run retries once.** When the `agent` job fails without a `result.json` (the runner was lost, or OpenCode stopped), `publish` sends 1 `repository_dispatch` event `pr-agents-retry` with the PR, the trigger and the attempt number 2. A second failure posts the check "Review did not finish". A cancel by a new push is not a failure and gets no retry.
-- **A failed check can be re-run from GitHub.** The check `PR Agents Review` gets the "Re-run" button. GitHub then sends `check_run` with the action `rerequested`. `classify` maps it to a full review, like `@pr-agents review`.
-- **To prove first.** It is not proven that a `check_run.rerequested` event of an App check starts the thin workflow. The first task of phase 3 tests it on the sandbox. When it does not work, the check text names `@pr-agents review` in place of the button.
+- **A failed check is re-run with a command, not with the button.** The "Re-run" button of an App check starts no workflow (see [Facts from the sandbox](#facts-from-the-sandbox)). So the text of a check "Review did not finish" ends with: "Comment `@pr-agents review` to run the review again." No new trigger is needed.
 
 ### Tip comments
 
@@ -253,7 +265,7 @@ The state marker of the Reviewer check gets a field `subscription`: `default`, `
 1. Unit tests: the routing of `nightly`, `rerequested` and the subscriptions, the list of PRs for the nightly judge, the tips.
 2. Live: a sandbox PR that is closed with a merge conflict gets no close run. The next nightly run (started with `workflow_dispatch`) judges it.
 3. Live: `review stop`, then a push: no review. `review always` in `manual` mode, then a push: a review.
-4. Live: the "Re-run" button, or the text of the check when the button does not work.
+4. Live: a review stopped by a very low cost cap shows the text with `@pr-agents review`, and that command runs the review again.
 
 ## Phase 4: rules and levels
 
