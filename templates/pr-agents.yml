@@ -13,8 +13,8 @@ on:
     workflows: ["CI"]
     types: [completed]
   push: { branches: ["**"] } # the Steward looks for PRs with a merge conflict
-  schedule: [{ cron: "23 2 * * *" }] # the nightly judge of the Reviewer
-  workflow_dispatch: # the same nightly judge, started by hand
+  schedule: [{ cron: "23 2 * * *" }] # the nightly judge of the Reviewer, and the nightly run of the Steward (learned-rule PRs)
+  workflow_dispatch: # the same nightly runs, started by hand
   repository_dispatch: { types: [pr-agents-steward, pr-agents-judge, pr-agents-retry] } # Steward: a PR with a conflict. Reviewer: a close run of the nightly judge, and the retry of a failed run
 permissions: {}
 jobs:
