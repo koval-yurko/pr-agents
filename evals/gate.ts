@@ -5,7 +5,7 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
 import { sendTrace } from "../packages/core/src/traces.ts";
-import { DATASET, ensureDataset, sendItemScores, upsertItems } from "./langfuse.ts";
+import { DATASET, ensureDataset, runUrl, sendItemScores, upsertItems } from "./langfuse.ts";
 import { type CaseResult, type EvalCase, loadCases } from "./replay.ts";
 import { type CaseScore, gate, scoreCase, type Totals, totals } from "./score.ts";
 
@@ -17,6 +17,7 @@ export interface EvalRow {
 export interface GateStore { masterResults(): Promise<CaseScore[] | null>; saveRun(row: EvalRow): Promise<void> }
 export interface GateLangfuse {
   ensureDataset: typeof ensureDataset; upsertItems: typeof upsertItems; sendTrace: typeof sendTrace; sendItemScores: typeof sendItemScores;
+  runUrl: typeof runUrl;
 }
 export interface GateInput {
   results: CaseResult[]; rerun: CaseResult[] | null; event: string; branch: string; commit: string;
@@ -37,7 +38,8 @@ export async function runGate(o: GateInput): Promise<{ exitCode: number; rerun: 
   const verdict = gate(scores, master);
   const name = `${o.commit} ${o.event}`;
   const push = o.event === "push";
-  const text = (line: string) => summary(name, line, scores, master);
+  let url = "";
+  const text = (line: string) => summary(name, line, scores, master, url);
 
   if (!broken && !push && !verdict.pass && !o.rerun && verdict.worse.length) {
     return { exitCode: 0, rerun: verdict.worse, summary: text(`Worse: ${verdict.reason}. Running ${verdict.worse.join(", ")} once more.`) };
@@ -47,17 +49,19 @@ export async function runGate(o: GateInput): Promise<{ exitCode: number; rerun: 
     commit_sha: o.commit, branch: o.branch, event: o.event, cases: t.cases, expected: t.expected, found: t.found, matched: t.matched,
     false_positives: t.falsePositives, recall: t.recall, precision: t.precision, cost_usd: t.costUsd, results: scores, status: broken ? "error" : t.status,
   });
-  await sendExperiment(o, merged, scores, name);
+  url = await sendExperiment(o, merged, scores, name);
   if (broken) return { exitCode: 1, rerun: null, summary: text("Failed: the results have no case of evals/cases.json, so the replay is broken.") };
+  // An error case never passes, also on a push: the row is not a baseline.
+  if (push && t.status === "error") return { exitCode: 1, rerun: null, summary: text(`Not a baseline: ${verdict.reason}.`) };
   if (push) return { exitCode: 0, rerun: null, summary: text(`The new master baseline. ${verdict.pass ? "" : "Drop: "}${verdict.reason}.`) };
   return { exitCode: verdict.pass ? 0 : 1, rerun: null, summary: text(`${verdict.pass ? "Passed" : "Failed"}: ${verdict.reason}.`) };
 }
 
-/** 1 trace for each case that has a review, as 1 item of the experiment run, with its scores. */
-async function sendExperiment(o: GateInput, merged: Map<string, CaseResult>, scores: CaseScore[], name: string): Promise<void> {
+/** 1 trace for each case that has a review, as 1 item of the experiment run, with its scores. Returns the link to the run, or "". */
+async function sendExperiment(o: GateInput, merged: Map<string, CaseResult>, scores: CaseScore[], name: string): Promise<string> {
   const lf = o.langfuse;
   const datasetId = await lf.ensureDataset(DATASET);
-  if (!datasetId) return;
+  if (!datasetId) return "";
   await lf.upsertItems(DATASET, o.cases);
   const id = randomUUID();
   for (const c of o.cases) {
@@ -80,13 +84,14 @@ async function sendExperiment(o: GateInput, merged: Map<string, CaseResult>, sco
     await lf.sendItemScores([["found", s.found], ["false_positives", s.falsePositives], ["cost_usd", s.costUsd]]
       .map(([n, value]) => ({ traceId, observationId: rootId, name: n as string, value: value as number })));
   }
+  return lf.runUrl(datasetId, id);
 }
 
 const num = (n: number | null, digits = 2) => (n === null ? "-" : Number(n).toFixed(digits));
 const line = (label: string, t: Totals) =>
   `| ${label} | ${t.cases} | ${t.found} / ${t.expected} | ${t.falsePositives} | ${num(t.recall)} | ${num(t.precision)} | $${num(t.costUsd)} |`;
 
-function summary(name: string, verdict: string, scores: CaseScore[], master: CaseScore[] | null): string {
+function summary(name: string, verdict: string, scores: CaseScore[], master: CaseScore[] | null, url: string): string {
   const before = new Map((master ?? []).map((s) => [s.id, s]));
   const changed = scores.flatMap((s) => {
     const m = before.get(s.id);
@@ -99,7 +104,7 @@ function summary(name: string, verdict: string, scores: CaseScore[], master: Cas
     "| Run | Cases | Found / expected | False positives | Recall | Precision | Cost |", "| --- | --- | --- | --- | --- | --- | --- |",
     line("This change", totals(scores)), master ? line("Master", totals(master)) : "| Master | no complete run | | | | | |", "",
     "**Changed cases**", "", ...(changed.length ? changed : ["None."]), "",
-    `Langfuse experiment run \`${name}\` on the dataset \`${DATASET}\`.`, "",
+    `Langfuse experiment run ${url ? `[\`${name}\`](${url})` : `\`${name}\``} on the dataset \`${DATASET}\`.`, "",
   ].join("\n");
 }
 
@@ -147,7 +152,7 @@ async function main(): Promise<number> {
   if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) { console.error("SUPABASE_URL and SUPABASE_SERVICE_KEY must be set"); return 2; }
   const out = await runGate({
     results: readResults(results), rerun: rerun ? readResults(rerun) : null, event, branch, commit, cases: loadCases(),
-    store: supabaseStore(SUPABASE_URL, SUPABASE_SERVICE_KEY), langfuse: { ensureDataset, upsertItems, sendTrace, sendItemScores },
+    store: supabaseStore(SUPABASE_URL, SUPABASE_SERVICE_KEY), langfuse: { ensureDataset, upsertItems, sendTrace, sendItemScores, runUrl },
   });
   console.log(out.summary);
   if (GITHUB_STEP_SUMMARY) appendFileSync(GITHUB_STEP_SUMMARY, out.summary);

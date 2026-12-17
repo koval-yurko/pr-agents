@@ -26,6 +26,7 @@ function fakes(master: CaseScore[] | null) {
     upsertItems: async () => {},
     sendTrace: async (_c: unknown, _r: unknown, _e: unknown, x?: { itemId: string }) => { traces.push(x!.itemId); return "0123456789abcdef"; },
     sendItemScores: async (s: { name: string; value: number }[]) => { scores.push(...s); },
+    runUrl: async (datasetId: string, id: string) => `https://lf.example/project/p1/datasets/${datasetId}/runs/${id}`,
   };
   return { rows, traces, scores, store, langfuse };
 }
@@ -50,7 +51,7 @@ test("the rerun results replace the first ones before the second decision", asyn
   assert.equal(f.rows[0]!.status, "complete");
   assert.deepEqual(f.traces, ["a", "b"]);
   assert.ok(f.scores.some((s) => s.name === "found" && s.value === 2));
-  assert.match(out.summary, new RegExp(`${base.commit} pull_request`));
+  assert.match(out.summary, new RegExp(`\\[\`${base.commit} pull_request\`\\]\\(https://lf\\.example/project/p1/datasets/ds1/runs/[0-9a-f-]{36}\\)`));
 });
 
 test("a push to master writes the row and never fails", async () => {
@@ -61,6 +62,15 @@ test("a push to master writes the row and never fails", async () => {
   assert.equal(f.rows.length, 1);
   assert.equal(f.rows[0]!.branch, "master");
   assert.match(out.summary, /found 0 of 4 known bugs, master found 4/);
+});
+
+test("a push with an error case is not a baseline and fails", async () => {
+  const f = fakes([masterScore("a", 2), masterScore("b", 2)]);
+  const out = await runGate({ ...base, ...f, event: "push", branch: "master", results: [result("a", [10, 40]), result("b", [], "error")], rerun: null });
+  assert.equal(out.exitCode, 1);
+  assert.equal(out.rerun, null);
+  assert.equal(f.rows[0]!.status, "error");
+  assert.match(out.summary, /Not a baseline: the replay has errors in b/);
 });
 
 test("the row has status error when a case is error", async () => {

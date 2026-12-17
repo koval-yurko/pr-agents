@@ -41,7 +41,15 @@ export async function upsertItems(name: string, cases: EvalCase[]): Promise<void
   }
 }
 
+/** 1 request for each score: the endpoint takes 1 score. */
 export async function sendItemScores(scores: { traceId: string; observationId: string; name: string; value: number }[]): Promise<void> {
-  if (!scores.length) return;
-  await call("/api/public/scores", scores.map((s) => ({ ...s, dataType: "NUMERIC" }))).catch(warn);
+  for (const s of scores) await call("/api/public/scores", { ...s, dataType: "NUMERIC" }).catch(warn);
+}
+
+/** The link to the experiment run in the Langfuse app, or "" when Langfuse failed. */
+export async function runUrl(datasetId: string, experimentId: string): Promise<string> {
+  try {
+    const project = ((await call("/api/public/projects")) as { data: { id: string }[] }).data[0]!.id;
+    return new URL(`/project/${project}/datasets/${datasetId}/runs/${experimentId}`, process.env.LANGFUSE_BASE_URL).href;
+  } catch (e) { warn(e as Error); return ""; }
 }
