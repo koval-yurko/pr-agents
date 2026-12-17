@@ -138,7 +138,10 @@ export function decide(input: DecideInput): Decision {
   const skip = (reason: string, notice: Notice = "none"): Decision => ({ run: false, reason, notice });
   const byComment = trigger === "command" || trigger === "suggest";
 
-  if (byComment) {
+  if (trigger === "retry") {
+    // Only a token with contents: write can send the dispatch, and the first run already passed the gate. So only the shared rules below apply.
+    if (pr.state === "closed") return skip("the PR is closed");
+  } else if (byComment) {
     // Silence: a stranger must not be able to make the bot post.
     if (!canWrite(input.actorPermission)) return skip("the commenter has no write access");
     if (pr.state === "closed" && command?.agent === "reviewer" && command.name.startsWith("review")) {

@@ -181,7 +181,7 @@ const event = (event_name: string, ev: object) => ({ event_name, repository: "o/
 
 test("a push, a dispatch and a label start only the steward job", () => {
   assert.deepEqual(thin.on.push, { branches: ["**"] });
-    assert.ok(thin.on.pull_request.types.includes("labeled") && thin.on.pull_request.types.includes("unlabeled"));
+  assert.ok(thin.on.pull_request.types.includes("labeled") && thin.on.pull_request.types.includes("unlabeled"));
   const label = { name: "pr-agents-steward-watching" };
   for (const github of [
     event("push", { ref: "refs/heads/main" }),

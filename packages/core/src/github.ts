@@ -179,12 +179,13 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
       });
     },
 
-    /** PRs closed since the date. The list is newest update first, so it stops at the first older update. */
+    /** PRs of this repo closed since the date, without fork and bot PRs: a close run skips them, so they could never be judged. The list is newest update first, so it stops at the first older update. */
     async closedPrs(since: Date): Promise<number[]> {
       const out: number[] = [];
       for await (const { data } of api.paginate.iterator(api.rest.pulls.list, { owner, repo, state: "closed", sort: "updated", direction: "desc", per_page: 100 })) {
         for (const p of data) {
           if (new Date(p.updated_at) < since) return out;
+          if (p.head.repo?.full_name !== fullName || p.user?.type === "Bot") continue;
           if (p.closed_at && new Date(p.closed_at) >= since) out.push(p.number);
         }
       }

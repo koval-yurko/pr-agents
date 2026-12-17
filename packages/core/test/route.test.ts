@@ -113,6 +113,20 @@ test("a command runs on a draft and on a fork", () => {
   assert.equal(decide(input(review, { isDraft: true, isFork: true, author: { login: "eve", isBot: false } })).run, true);
   assert.equal(decide(input({ ...review, authorPermission: "none" }, { isFork: true })).run, true);
 });
+const retry = { trigger: "retry" } as const;
+test("a retry runs on a draft PR", () => {
+  assert.equal(decide(input(retry, { isDraft: true })).run, true);
+  assert.equal(decide(input({ ...retry, authorPermission: "none" }, { isFork: true, author: { login: "x", isBot: true } })).run, true);
+});
+test("a retry runs on a PR whose author has no write access", () => {
+  assert.equal(decide(input({ ...retry, authorPermission: "none", reviewerMode: "manual" })).run, true);
+});
+test("a retry on a closed PR is skipped", () => {
+  assert.equal(decide(input(retry, { state: "closed" })).run, false);
+});
+test("a retry with the budget used is skipped", () => {
+  assert.equal(decide(input({ ...retry, monthCost: 40 })).run, false);
+});
 test("a command without write access is ignored in silence", () => {
   for (const actorPermission of ["read", "none"] as const) {
     const d = decide(input({ ...review, actorPermission }));

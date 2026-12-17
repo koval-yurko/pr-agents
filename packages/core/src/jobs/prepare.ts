@@ -74,7 +74,17 @@ export async function prepare(input: PrepareInput): Promise<Record<string, strin
   // `review stop` only writes the marker, so it needs no budget and no agent job.
   if (command?.name === "review stop") {
     if (!canWrite(await gh.permission(payload.sender.login))) return skip("the commenter has no write access");
-    await stopReviews({ gh: gh as Pick<GitHub, "newestCheck" | "checkRun" | "comment">, pr: await gh.pr(event.pr!) });
+    const pr = await gh.pr(event.pr!);
+    // The same closed-PR and opt-out replies as the other review commands; the budget does not count.
+    const d = decide({
+      agent, trigger, command, pr, actorPermission: "write", authorPermission: "none",
+      monthCost: 0, monthlyCapUsd: Infinity, reviewerMode: "manual",
+    });
+    if (!d.run) {
+      await gh.comment(pr.number, `${agentTitle(agent)} did not run: ${d.reason}.`);
+      return skip(d.reason);
+    }
+    await stopReviews({ gh: gh as Pick<GitHub, "newestCheck" | "checkRun" | "comment">, pr });
     return skip("review stop needs no agent job");
   }
   const byComment = trigger === "command" || trigger === "suggest";

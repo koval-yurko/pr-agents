@@ -36,11 +36,14 @@ export interface PublishInput {
 }
 
 /** Without a state, so the next push covers the same changes again. Without a severity line, so nobody reads it as a result. */
-const failedCheck = (runUrl: string, retrying: boolean): CheckWrite => ({
+const failedCheck = (runUrl: string, retrying: boolean, again = "review"): CheckWrite => ({
   type: "check_run", name: AGENTS.reviewer.checkName!, conclusion: "neutral",
   title: "Review did not finish: the run failed",
-  summary: `See the [log](${runUrl}). ${retrying ? "A second attempt starts now." : "Comment `@pr-agents review` to run the review again."}`, text: "",
+  summary: `See the [log](${runUrl}). ${retrying ? "A second attempt starts now." : again === "review" ? "Comment `@pr-agents review` to run the review again." : `Comment \`@pr-agents ${again}\` to run it again.`}`, text: "",
 });
+
+/** The two subscription commands get no retry, so their final check names the same command. */
+const subscriptionCommand = (context: RunContext) => context.command?.name.match(/^review (always|once)$/)?.[0];
 
 /** A missing check would block Approvals for ever. */
 const CHECK_KEYS = ["reviewer:pr_opened", "reviewer:pr_pushed", "reviewer:retry", "command:review", "command:review always", "command:review once"];
@@ -51,7 +54,7 @@ function failureWrites(context: RunContext, runUrl: string, retrying: boolean): 
   const key = handlerKey(context);
   // Nobody waits for the result of a close run.
   if (key === "reviewer:pr_closed") return [];
-  if (CHECK_KEYS.includes(key)) return [failedCheck(runUrl, retrying)];
+  if (CHECK_KEYS.includes(key)) return [failedCheck(runUrl, retrying, subscriptionCommand(context))];
   return [{ type: "comment", body: `The ${agentTitle(context.agent)} run failed. See the [log](${runUrl}).` }];
 }
 
@@ -199,7 +202,7 @@ export async function publish(input: PublishInput): Promise<void> {
   if (githubError) {
     status = "failed";
     if (review && review.kind !== "feedback") {
-      await gh.checkRun(context.pr.headSha, failedCheck(input.runUrl, false))
+      await gh.checkRun(context.pr.headSha, failedCheck(input.runUrl, false, subscriptionCommand(context)))
         .catch((e: Error) => console.error(`::error::The check could not be written: ${e.message.slice(0, 500).replaceAll("\n", " ")}`));
     }
   }

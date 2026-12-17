@@ -299,17 +299,30 @@ test("dispatch uses the second token and sends the event type", async () => {
   await assert.rejects(fake({}).gh.dispatch("pr-agents-judge", { pr: 7 }), /second token/);
 });
 
+const own = { head: { repo: { full_name: "o/r" } }, user: { type: "User" } };
 test("closedPrs gives the PRs closed since the date and stops at an older update", async () => {
   const { gh, calls } = fake({
     "GET /repos/o/r/pulls?state=closed&sort=updated&direction=desc&per_page=100": { body: [
-      { number: 9, closed_at: "2026-12-10T00:00:00Z", updated_at: "2026-12-16T00:00:00Z" },
-      { number: 8, closed_at: "2026-10-01T00:00:00Z", updated_at: "2026-12-01T00:00:00Z" },
-      { number: 7, closed_at: "2026-11-30T00:00:00Z", updated_at: "2026-11-30T00:00:00Z" },
-      { number: 6, closed_at: "2026-10-01T00:00:00Z", updated_at: "2026-10-02T00:00:00Z" },
+      { ...own, number: 9, closed_at: "2026-12-10T00:00:00Z", updated_at: "2026-12-16T00:00:00Z" },
+      { ...own, number: 8, closed_at: "2026-10-01T00:00:00Z", updated_at: "2026-12-01T00:00:00Z" },
+      { ...own, number: 7, closed_at: "2026-11-30T00:00:00Z", updated_at: "2026-11-30T00:00:00Z" },
+      { ...own, number: 6, closed_at: "2026-10-01T00:00:00Z", updated_at: "2026-10-02T00:00:00Z" },
     ], headers: { link: '<https://api.github.com/repos/o/r/pulls?page=2>; rel="next"' } },
   });
   assert.deepEqual(await gh.closedPrs(new Date("2026-11-17T00:00:00Z")), [9, 7]);
   assert.equal(calls.length, 1);
+});
+
+test("closedPrs leaves out fork and bot PRs", async () => {
+  const mk = (number: number, repo: string, type: string) =>
+    ({ number, closed_at: "2026-12-10T00:00:00Z", updated_at: "2026-12-16T00:00:00Z", head: { repo: { full_name: repo } }, user: { type } });
+  const { gh } = fake({
+    "GET /repos/o/r/pulls?state=closed&sort=updated&direction=desc&per_page=100": { body: [
+      mk(1, "o/r", "User"), mk(2, "x/r", "User"), mk(3, "o/r", "Bot"),
+      { number: 4, closed_at: "2026-12-10T00:00:00Z", updated_at: "2026-12-16T00:00:00Z", head: { repo: null }, user: { type: "User" } },
+    ] },
+  });
+  assert.deepEqual(await gh.closedPrs(new Date("2026-11-17T00:00:00Z")), [1]);
 });
 
 const stateRun = (id: number, app: number, head_sha: string, conclusion: string, text = `x${id}${encodeState({ n: id })}`) =>

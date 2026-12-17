@@ -289,6 +289,17 @@ test("review stop copies the newest check with the new subscription, and starts 
   assert.deepEqual(stranger.r.log, []);
 });
 
+for (const [name, over, text] of [
+  ["a closed PR", { state: "closed" as const }, "Reviewer did not run: the PR is closed."],
+  ["an opted-out PR", { body: "<!-- pr-agents-disable: reviewer -->" }, "Reviewer did not run: the PR description turns reviewer off."],
+] as const) {
+  test(`review stop on ${name} writes no check and replies`, async () => {
+    const { r, input } = setup({ payload: commentEvent("@pr-agents review stop") }, { pr: async () => prData(over), newestCheck: () => assert.fail("newestCheck") });
+    assert.deepEqual(await prepare(input), { run: "false" });
+    assert.deepEqual(r.log, [["comment", 7, text]]);
+  });
+}
+
 test("a retry dispatch puts attempt 2 in the context", async () => {
   const payload = { action: "pr-agents-retry", client_payload: { pr: 7, trigger: "pr_pushed" }, sender: { login: "bob" } };
   const { input } = setup({ eventName: "repository_dispatch", payload, handlers: { "reviewer:retry": noop } });
@@ -552,7 +563,7 @@ test("review always and review once send no retry: the final check asks for a ne
     const { r, done } = retryRun(reviewContext({}, { trigger: "command", command: { name, agent: "reviewer", arg: "" } }));
     await done;
     assert.deepEqual(r.names(), ["checkRun", "sendTrace", "finishRun"], name);
-    assert.ok((r.log[0]![2] as any).summary.endsWith(FINAL), name);
+    assert.ok((r.log[0]![2] as any).summary.endsWith(`Comment \`@pr-agents ${name}\` to run it again.`), name);
   }
 });
 
