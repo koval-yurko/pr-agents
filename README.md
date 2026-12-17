@@ -60,14 +60,14 @@ The workflow `.github/workflows/eval.yml` replays the 10 planted-bug cases of `e
 - It fails when the PR finds 1 or more fewer known bugs, or when its precision is lower by more than 0.1.
 - When it fails, it runs only the worse cases once more, and fails only if the new totals still fail.
 - When `master` has no row, it passes and says so in the job summary.
-- An error case (a lost checkout, a model error, an incomplete review) never passes. After 1 more try it has the status `error`.
+- An error case (a lost checkout, a model error, an incomplete review) never passes. On a PR or a `workflow_dispatch`, it gets 1 more try and then has the status `error`. On a push to `master` it gets no more try.
 - A push to `master` writes the row that is the new baseline. It does not fail on a drop in the scores; the job summary shows the drop. A push with an error case fails and is not a baseline.
 
 **The result.** The job summary has the totals of the PR and of `master`, the cases that changed and a link to the experiment run in Langfuse (dataset `pr-agents-reviewer`). The row goes to `eval_runs`.
 
 **The cost.** 1 run of the 10 cases costs about $0.50 to $0.80. A failed PR adds a run of only the worse cases.
 
-**The secrets.** Set these in the `pr-agents` repo: `MODEL_API_KEY`, `LANGFUSE_BASE_URL`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`. The step "Secrets check" prints `set` or `empty` for each one, never the value. The review runs as the user `pr-agent` and sees only `MODEL_API_KEY`; a later step with the other keys writes the scores. A PR from a fork gets no secrets, so the job fails. A maintainer then runs the eval with `workflow_dispatch` on the branch.
+**The secrets.** Set these in the `pr-agents` repo: `MODEL_API_KEY`, `LANGFUSE_BASE_URL`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`. The step "Secrets check" prints `set` or `empty` for each one, never the value. The review runs as the user `pr-agent` and sees only `MODEL_API_KEY`; a later step with the other keys writes the scores. A PR from a fork gets no secrets, so the job fails when a gate path changed. A maintainer then runs the eval with `workflow_dispatch` on the branch.
 
 ### Local mode
 

@@ -26,7 +26,7 @@ export function localRules(git: Git, base: string, head: string): Promise<Pick<R
 
 export function localContext(opts: { repo: string; base: string; head: string; title: string; input: ReviewInput }): RunContext {
   let agentVersion = "local";
-  try { agentVersion = gitIn(import.meta.dirname)(["rev-parse", "HEAD"]).trim(); } catch { /* not a git checkout */ }
+  try { agentVersion = gitIn(import.meta.dirname)(["-c", "safe.directory=*", "rev-parse", "HEAD"]).trim(); } catch { /* not a git checkout */ }
   return contextSchema.parse({
     schema: 1, runId: randomUUID(), agent: "reviewer", trigger: "command",
     command: { name: "review", agent: "reviewer", arg: "" },

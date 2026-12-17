@@ -74,6 +74,7 @@ jobs:
           mkdir -p result
       - name: Review
         if: steps.changed.outputs.run == 'true'
+        timeout-minutes: 20
         run: >-
           sudo --preserve-env=MODEL_API_KEY -u pr-agent -H env PATH="$PATH"
           node /opt/pr-agents/evals/replay.ts --out /home/pr-agent/result/results-1.json
@@ -110,6 +111,7 @@ jobs:
           LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
       - name: Review again
         if: steps.changed.outputs.run == 'true' && steps.gate.outputs.rerun != ''
+        timeout-minutes: 20
         run: >-
           sudo usermod --expiredate '' pr-agent &&
           sudo --preserve-env=MODEL_API_KEY -u pr-agent -H env PATH="$PATH"
@@ -129,7 +131,7 @@ jobs:
           done
           if pgrep -u pr-agent; then echo "::error::A process of pr-agent is still running"; exit 1; fi
           # Only regular files leave: a link could point to a file of the runner.
-          sudo find /home/pr-agent/result -maxdepth 1 -type f -name 'results-*.json' -exec cp {} result/ \;
+          sudo find /home/pr-agent/result -maxdepth 1 -type f -name 'results-2.json' -exec cp {} result/ \;
           sudo chown -R runner: result
       # This step decides the job after a rerun.
       - name: Gate again

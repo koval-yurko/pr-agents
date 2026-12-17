@@ -115,7 +115,7 @@ function supabaseStore(url: string, key: string): GateStore {
     new Error(`could not ${what} eval_runs: ${status ? message : "no answer. Check SUPABASE_URL and SUPABASE_SERVICE_KEY"}`);
   return {
     async masterResults() {
-      const { data, error, status } = await db.from("eval_runs").select("results").eq("branch", "master").eq("status", "complete")
+      const { data, error, status } = await db.from("eval_runs").select("results").eq("branch", "master").eq("event", "push").eq("status", "complete")
         .order("created_at", { ascending: false }).limit(1).abortSignal(AbortSignal.timeout(10_000));
       if (error) throw fail("read", status, error.message);
       return (data[0]?.results as CaseScore[] | undefined) ?? null;

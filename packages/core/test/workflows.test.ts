@@ -293,11 +293,15 @@ test("the review steps of eval.yml see only MODEL_API_KEY", () => {
   // The Supabase and Langfuse keys reach only the steps of the runner that check or write the scores.
   const withKeys = evalSteps.filter((s) => names(s).some((n) => n !== "MODEL_API_KEY")).map((s) => s.name);
   assert.deepEqual(withKeys, ["Secrets check", "Gate", "Gate again"]);
-  for (const step of evalSteps.filter((s) => s.name === "Stop the replay")) {
+  const stops = evalSteps.filter((s) => s.name === "Stop the replay");
+  for (const step of stops) {
     assert.match(step.if, /^always\(\)/);
     assert.match(step.run, /pkill -KILL -u pr-agent/);
-    assert.match(step.run, /-type f -name 'results-\*\.json'/);
   }
+  // Each stop copies only the file of its own review, so the rerun cannot overwrite results-1.json.
+  assert.match(stops[0].run, /-type f -name 'results-\*\.json'/);
+  assert.match(stops[1].run, /-type f -name 'results-2\.json'/);
+  for (const name of ["Review", "Review again"]) assert.equal(evalStep(name)["timeout-minutes"], 20);
   assert.match(evalStep("Secrets check").run, /The eval needs the secrets of pr-agents; a maintainer runs it with workflow_dispatch on this branch/);
 });
 
