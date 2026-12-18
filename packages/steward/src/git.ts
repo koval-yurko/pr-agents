@@ -24,9 +24,10 @@ export interface Checkout {
 }
 
 const EXCLUDE = "node_modules/\n.venv/\n__pycache__/\ncoverage/\n*.log\n";
-const PERSON = {
-  GIT_AUTHOR_NAME: AUTHOR.name, GIT_AUTHOR_EMAIL: AUTHOR.email, GIT_COMMITTER_NAME: AUTHOR.name, GIT_COMMITTER_EMAIL: AUTHOR.email,
-};
+export interface Person { name: string; email: string }
+const person = (p: Person) => ({
+  GIT_AUTHOR_NAME: p.name, GIT_AUTHOR_EMAIL: p.email, GIT_COMMITTER_NAME: p.name, GIT_COMMITTER_EMAIL: p.email,
+});
 const NO_FILE = "0".repeat(40);
 /** Git leaves a line of this form: `<<<<<<< ` or `>>>>>>> `, longer with the attribute conflict-marker-size. */
 export const MARKER = /^(<{7,}|>{7,}) /m;
@@ -47,7 +48,7 @@ const refused = (kind: Refusal, paths: string[]): Committed => ({ refused: kind,
  * made before the first session: refs, config, hooks, attributes and the index of the checkout never reach a commit.
  * The checkout reads the objects of that folder, and after each step it gets HEAD, the index and its config back.
  */
-export function openCheckout(dir: string, pr: { headSha: string; baseRef: string }): Checkout {
+export function openCheckout(dir: string, pr: { headSha: string; baseRef: string }, o: { author?: Person } = {}): Checkout {
   const own = join(mkdtempSync(join(tmpdir(), "steward-git-")), "repo");
   const shown = join(dir, ".git");
   const base = run(dir, ["rev-parse", "--verify", `refs/remotes/origin/${pr.baseRef}^{commit}`]).trim();
@@ -61,7 +62,7 @@ export function openCheckout(dir: string, pr: { headSha: string; baseRef: string
   writeFileSync(join(own, "info/exclude"), exclude);
   writeFileSync(join(own, "HEAD"), `${pr.headSha}\n`);
 
-  const env = { GIT_DIR: own, GIT_WORK_TREE: dir, ...PERSON };
+  const env = { GIT_DIR: own, GIT_WORK_TREE: dir, ...person(o.author ?? AUTHOR) };
   const git = (args: string[], input?: string | Buffer) =>
     run(dir, ["-c", "core.bare=false", ...args], env, { input, encoding: "latin1" });
   const commits: string[] = [];

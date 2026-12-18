@@ -57,6 +57,17 @@ function setup(base?: (dir: string) => void, feat = (dir: string) => write(dir, 
 const open = (dir: string, head: string) => openCheckout(dir, { headSha: head, baseRef: "main" });
 const sha = (r: ReturnType<ReturnType<typeof open>["commit"]>) => { assert.ok("sha" in r, JSON.stringify(r)); return r.sha; };
 
+const who = (dir: string, sha: string) => git(dir, "log", "-1", "--format=%an <%ae> / %cn <%ce>", sha);
+test("openCheckout commits with the given author, and the Steward without one", () => {
+  const { dir, head } = setup();
+  const mine = openCheckout(dir, { headSha: head, baseRef: "main" }, { author: { name: "Dev", email: "dev@example.com" } });
+  write(dir, "a.txt", "x");
+  assert.equal(who(dir, sha(mine.commit("fix: a"))), "Dev <dev@example.com> / Dev <dev@example.com>");
+  const bot = open(dir, head);
+  write(dir, "b.txt", "y");
+  assert.equal(who(dir, sha(bot.commit("fix: b"))), `${STEWARD} / ${STEWARD}`);
+});
+
 test("a commit has the Steward as author and committer, and no hook runs", () => {
   const { dir, head } = setup();
   const ran = join(dir, "..", `${dir.split("/").pop()}-ran`);

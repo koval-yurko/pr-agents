@@ -8,7 +8,7 @@ import { type Answer, CLOSES, MAX_SUBJECT, type Problem, SKIP_CI, stewardPlanSch
 import { readJson } from "../../reviewer/src/ask.ts";
 import { cut } from "../../reviewer/src/prompt.ts";
 import { planSteward } from "./collect.ts";
-import { type Committed, MARKER, mergeSubject, openCheckout } from "./git.ts";
+import { type Committed, MARKER, mergeSubject, openCheckout, type Person } from "./git.ts";
 import { type ConflictFiles, fixPrompt, type RunCommit } from "./prompt.ts";
 
 const WORK_MS = 20 * 60_000;
@@ -55,12 +55,13 @@ const hasMarker = (path: string): boolean => {
  * Runs 1 session for each problem of the plan, one after the other, and commits each fix.
  * Never throws CapReached or TimeReached, so the complete fixes stay.
  */
-export async function runSteward(context: RunContext, oc: Runner, dir: string, resultDir: string, now: () => number = Date.now): Promise<StewardResult> {
+export async function runSteward(context: RunContext, oc: Runner, dir: string, resultDir: string, o: { now?: () => number; author?: Person } = {}): Promise<StewardResult> {
+  const now = o.now ?? Date.now;
   const deadline = now() + WORK_MS;
   const plan = stewardPlanSchema.parse(context.input);
   const { pr, config } = context;
   // No PR code ran before this point: withOpenCode cleaned the checkout and no session started.
-  const checkout = openCheckout(dir, { headSha: pr.headSha, baseRef: pr.baseRef });
+  const checkout = openCheckout(dir, { headSha: pr.headSha, baseRef: pr.baseRef }, { author: o.author });
   const row = (problem: Problem, answer: Answer, o: Partial<Row> = {}): Row =>
     ({ key: problem.key, answer, commit: null, subject: "", ...o, text: cut(o.text ?? "", MAX_TEXT) });
 
