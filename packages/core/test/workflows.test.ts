@@ -276,7 +276,7 @@ test("the eval job has no if and runs on each PR to master", () => {
     "packages/reviewer/**", "packages/core/src/opencode.ts", "packages/core/src/config.ts", "opencode/**", "evals/**",
   ]);
   // The list lives in 1 place.
-  assert.equal(JSON.stringify(evalYml).split("packages/reviewer/**").length, 2);
+  assert.equal(JSON.stringify(evalYml).split("packages/reviewer/**").length, 3);
   // Each step after the path check runs only when a gate path changed.
   const at = evalSteps.findIndex((s) => s.id === "changed");
   assert.ok(at > 0);
@@ -315,6 +315,13 @@ test("the review steps of eval.yml see only MODEL_API_KEY", () => {
   assert.match(stops[1].run, /-type f -name 'results-2\.json'/);
   assert.match(stewardStops[0].run, /-type f -name 'steward-\*\.json'/);
   assert.match(stewardStops[1].run, /-type f -name 'steward-2\.json'/);
+  // A failed Reviewer gate must not skip the Steward steps; they wait only for the isolation.
+  assert.equal(evalStep("Isolate the replay").id, "isolate");
+  const RUN = "!cancelled() && steps.isolate.outcome == 'success' && steps.changed.outputs.steward == 'true'";
+  for (const name of ["Review (Steward)", "Gate (Steward)"]) assert.equal(evalStep(name).if, "${{ " + RUN + " }}");
+  for (const name of ["Review again (Steward)", "Gate again (Steward)"]) assert.equal(evalStep(name).if, "${{ " + RUN + " && steps.steward_gate.outputs.rerun != '' }}");
+  assert.equal(evalStep("Stop the replay (Steward)").if, "always() && steps.isolate.outcome == 'success' && steps.changed.outputs.steward == 'true'");
+  assert.match(evalStep("Stop the replay (Steward again)").if, /^always\(\) && steps\.isolate\.outcome == 'success' && .*rerun != ''$/);
   // Each agent's stop runs on its own output, so one replay can be skipped without the other.
   assert.match(stops[0].if, /outputs\.reviewer == 'true'/);
   assert.match(stewardStops[0].if, /outputs\.steward == 'true'/);

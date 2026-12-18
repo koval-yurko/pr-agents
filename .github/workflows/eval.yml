@@ -25,6 +25,7 @@ jobs:
         evals/**
       EVAL_STEWARD_PATHS: |
         packages/steward/**
+        packages/reviewer/**
         packages/core/src/steward*.ts
         packages/core/src/opencode.ts
         packages/core/src/config.ts
@@ -84,6 +85,7 @@ jobs:
       # The replay runs case code as the user pr-agent, the same split as execute.yml. It has no sudo, and it
       # cannot read /home/runner or the ACTIONS_RUNTIME_TOKEN of later steps. The code of pr-agents belongs to root.
       - name: Isolate the replay
+        id: isolate
         if: (steps.changed.outputs.reviewer == 'true' || steps.changed.outputs.steward == 'true')
         run: |
           sudo useradd --create-home --shell /bin/bash pr-agent
@@ -167,7 +169,7 @@ jobs:
           LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
       # The Steward replay: its cases are evals/steward-cases.json, so no Cases step. The user is locked after each stop, so it is unlocked first.
       - name: Review (Steward)
-        if: steps.changed.outputs.steward == 'true'
+        if: ${{ !cancelled() && steps.isolate.outcome == 'success' && steps.changed.outputs.steward == 'true' }}
         timeout-minutes: 20
         run: >-
           sudo usermod --expiredate '' pr-agent &&
@@ -176,7 +178,7 @@ jobs:
         env:
           MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
       - name: Stop the replay (Steward)
-        if: always() && steps.changed.outputs.steward == 'true'
+        if: always() && steps.isolate.outcome == 'success' && steps.changed.outputs.steward == 'true'
         run: |
           id pr-agent >/dev/null 2>&1 || exit 0
           sudo usermod --lock --expiredate 1 pr-agent # cron and at start nothing more for it
@@ -191,7 +193,7 @@ jobs:
           sudo chown -R runner: result
       - name: Gate (Steward)
         id: steward_gate
-        if: steps.changed.outputs.steward == 'true'
+        if: ${{ !cancelled() && steps.isolate.outcome == 'success' && steps.changed.outputs.steward == 'true' }}
         run: node evals/gate.ts --agent steward --results result/steward-1.json --event "$EVENT" --branch "$BRANCH" --commit "$COMMIT"
         env:
           EVENT: ${{ github.event_name }}
@@ -203,7 +205,7 @@ jobs:
           LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
           LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
       - name: Review again (Steward)
-        if: steps.changed.outputs.steward == 'true' && steps.steward_gate.outputs.rerun != ''
+        if: ${{ !cancelled() && steps.isolate.outcome == 'success' && steps.changed.outputs.steward == 'true' && steps.steward_gate.outputs.rerun != '' }}
         timeout-minutes: 20
         run: >-
           sudo usermod --expiredate '' pr-agent &&
@@ -213,7 +215,7 @@ jobs:
           MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
           ONLY: ${{ steps.steward_gate.outputs.rerun }}
       - name: Stop the replay (Steward again)
-        if: always() && steps.changed.outputs.steward == 'true' && steps.steward_gate.outputs.rerun != ''
+        if: always() && steps.isolate.outcome == 'success' && steps.changed.outputs.steward == 'true' && steps.steward_gate.outputs.rerun != ''
         run: |
           id pr-agent >/dev/null 2>&1 || exit 0
           sudo usermod --lock --expiredate 1 pr-agent # cron and at start nothing more for it
@@ -227,7 +229,7 @@ jobs:
           sudo find /home/pr-agent/result -maxdepth 1 -type f -name 'steward-2.json' -exec cp {} result/ \;
           sudo chown -R runner: result
       - name: Gate again (Steward)
-        if: steps.changed.outputs.steward == 'true' && steps.steward_gate.outputs.rerun != ''
+        if: ${{ !cancelled() && steps.isolate.outcome == 'success' && steps.changed.outputs.steward == 'true' && steps.steward_gate.outputs.rerun != '' }}
         run: node evals/gate.ts --agent steward --results result/steward-1.json --rerun result/steward-2.json --event "$EVENT" --branch "$BRANCH" --commit "$COMMIT"
         env:
           EVENT: ${{ github.event_name }}

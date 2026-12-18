@@ -165,4 +165,5 @@ test("the Steward summary says passed cases, not bugs", async () => {
   const out = await runGate({ ...stewardInput, ...f, results: sResults(fail("steward-1-failing-test")), rerun: [fail("steward-1-failing-test")] });
   assert.match(out.summary, /passed 3 of 4 cases, master passed 4/);
   assert.doesNotMatch(out.summary, /bugs/);
+  assert.doesNotMatch(out.summary, /Langfuse|pr-agents-reviewer/);
 });

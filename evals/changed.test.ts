@@ -38,12 +38,16 @@ test("a dot-folder path such as .github/workflows/eval.yml is not matched by acc
 });
 
 const REVIEWER = ["packages/reviewer/**", "packages/core/src/opencode.ts", "packages/core/src/config.ts", "opencode/**", "evals/**"];
-const STEWARD = ["packages/steward/**", "packages/core/src/steward*.ts", "packages/core/src/opencode.ts", "packages/core/src/config.ts", "opencode/**", "evals/**"];
+const STEWARD = ["packages/steward/**", "packages/reviewer/**", "packages/core/src/steward*.ts", "packages/core/src/opencode.ts", "packages/core/src/config.ts", "opencode/**", "evals/**"];
 
 test("a Steward-only change starts only the Steward replay", () => {
   assert.equal(gatePathsChanged(["packages/steward/src/prompt.ts"], STEWARD), true);
   assert.equal(gatePathsChanged(["packages/steward/src/prompt.ts"], REVIEWER), false);
   assert.equal(gatePathsChanged(["packages/core/src/steward-publish.ts"], STEWARD), true);
+});
+
+test("a change to Reviewer code that the Steward imports starts the Steward replay", () => {
+  assert.equal(gatePathsChanged(["packages/reviewer/src/local.ts"], STEWARD), true);
 });
 
 test("a shared path starts both replays", () => {

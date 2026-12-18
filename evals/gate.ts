@@ -49,7 +49,7 @@ export async function runGate(o: GateInput): Promise<{ exitCode: number; rerun: 
   const name = `${o.commit} ${o.event}`;
   const push = o.event === "push";
   let url = "";
-  const text = (line: string) => summary(name, line, scores, master, url);
+  const text = (line: string) => summary(name, line, scores, master, url, o.agent);
 
   if (!broken && !push && !verdict.pass && !o.rerun && verdict.worse.length) {
     return { exitCode: 0, rerun: verdict.worse, summary: text(`Worse: ${verdict.reason}. Running ${verdict.worse.join(", ")} once more.`) };
@@ -102,7 +102,7 @@ const num = (n: number | null, digits = 2) => (n === null ? "-" : Number(n).toFi
 const line = (label: string, t: Totals) =>
   `| ${label} | ${t.cases} | ${t.found} / ${t.expected} | ${t.falsePositives} | ${num(t.recall)} | ${num(t.precision)} | $${num(t.costUsd)} |`;
 
-function summary(name: string, verdict: string, scores: CaseScore[], master: CaseScore[] | null, url: string): string {
+function summary(name: string, verdict: string, scores: CaseScore[], master: CaseScore[] | null, url: string, agent: "reviewer" | "steward"): string {
   const before = new Map((master ?? []).map((s) => [s.id, s]));
   const changed = scores.flatMap((s) => {
     const m = before.get(s.id);
@@ -115,7 +115,7 @@ function summary(name: string, verdict: string, scores: CaseScore[], master: Cas
     "| Run | Cases | Found / expected | False positives | Recall | Precision | Cost |", "| --- | --- | --- | --- | --- | --- | --- |",
     line("This change", totals(scores)), master ? line("Master", totals(master)) : "| Master | no complete run | | | | | |", "",
     "**Changed cases**", "", ...(changed.length ? changed : ["None."]), "",
-    `Langfuse experiment run ${url ? `[\`${name}\`](${url})` : `\`${name}\``} on the dataset \`${DATASET}\`.`, "",
+    ...(agent === "reviewer" ? [`Langfuse experiment run ${url ? `[\`${name}\`](${url})` : `\`${name}\``} on the dataset \`${DATASET}\`.`, ""] : []),
   ].join("\n");
 }
 
