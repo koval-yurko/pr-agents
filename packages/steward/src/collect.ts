@@ -7,7 +7,7 @@ import { canWrite, optedOut } from "../../core/src/route.ts";
 import { unwatchedWorkflows } from "../../core/src/stale-list.ts";
 import { guard, isAttempt } from "../../core/src/steward-guard.ts";
 import { renderLimit, renderStatus, renderStopped } from "../../core/src/steward-render.ts";
-import { type AttemptRow, LIMITS, type Problem, type SignalRow, type StewardPlan, type Watch, WATCH_LABEL, WORK_LABEL } from "../../core/src/steward.ts";
+import { type AttemptRow, LIMITS, type Problem, type SignalRow, STEWARD_RULES, type StewardPlan, type Watch, WATCH_LABEL, WORK_LABEL } from "../../core/src/steward.ts";
 import { runStart } from "../../core/src/store.ts";
 import { collectReview } from "../../reviewer/src/collect.ts";
 import { baseId } from "../../reviewer/src/group.ts";
@@ -39,6 +39,13 @@ const text = (value: string, max = MAX_TEXT): string => cut(clean(value), max);
 const log = (what: string, e: unknown) => console.warn(`::warning::${what} failed: ${(e as Error).message.replaceAll("\n", " ")}`);
 const names = (all: string[]): string => all.slice(0, MAX_NAMES).join(", ") + (all.length > MAX_NAMES ? ` and ${all.length - MAX_NAMES} more` : "");
 
+/** The active steering instruction: its watch instruction, when a row of its key has the result steering. */
+export function activeSteering(watch: Watch, attempts: AttemptRow[]): { id: number; text: string } | null {
+  const id = watch.instruction_id;
+  if (id === null || watch.instruction === null) return null;
+  return attempts.some((a) => a.key === `instruction:${id}` && a.result === "steering") ? { id, text: watch.instruction } : null;
+}
+
 const checkLabel = (name: string): string => `check \`${text(name, MAX_LABEL).replaceAll("`", "'")}\``;
 
 /** Trusted job, first in the queue of the PR: reads the PR of now and lists the work. null: there is no work. */
@@ -61,6 +68,10 @@ export async function planSteward(
   let watch!: Watch;
   let signals = history.signals;
   let workflows: string[] = [];
+  let skipped: string[] = [];
+  /** Read once: the instruction files, from the default branch, never from the PR. */
+  let loaded: ReturnType<typeof loadRules> | undefined;
+  const rulesOf = () => (loaded ??= loadRules(gh, number));
   const counts = () => guard({ watch, attempts: history.attempts, signals }, now());
 
   const status = async (text: string): Promise<void> => {
@@ -69,7 +80,9 @@ export async function planSteward(
       if (!(await store.saveWatch(repo, number, { comment_id: watch.comment_id }))) return;
       const thin = workflows.length ? await gh.defaultBranchFile(THIN_WORKFLOW) : null;
       const unwatched = thin === null ? [] : unwatchedWorkflows({ onHead: workflows, thinWorkflowYaml: thin });
-      const id = await gh.upsertComment(number, watch.comment_id, renderStatus({ now: text, pushesInRow: counts().pushesInRow, unwatched }));
+      const { follows } = await rulesOf();
+      const now = skipped.length ? `${text}; skipped by the instruction: ${names(skipped)}` : text;
+      const id = await gh.upsertComment(number, watch.comment_id, renderStatus({ now, pushesInRow: counts().pushesInRow, unwatched, follows, steering: activeSteering(watch, history.attempts)?.text }));
       if (id !== watch.comment_id) await store.saveWatch(repo, number, { comment_id: id });
     } catch (e) {
       log("The status comment", e);
@@ -101,7 +114,12 @@ export async function planSteward(
   const { headSha } = pr;
   const readAt = async (sha: string): Promise<HeadChecks> =>
     readChecks(await gh.rawChecks(sha), { ownAppIds: tools.ownAppIds, reviewerAppId: tools.ownAppIds[0]!, now: now() });
-  const conflict = await gh.waitMergeable(number, o.wait) === false;
+  const { checks: checksOn, findings: findingsOn } = context.config.steward;
+  // A skipped row of the instruction of now: the problem stays out of the plan. A new instruction or `fix` without a text ends it.
+  const skippedKeys = new Set(watch.instruction_id === null ? [] : history.attempts
+    .filter((a) => a.result === "skipped" && a.instruction_id === watch.instruction_id).map((a) => a.key));
+  const steering = activeSteering(watch, history.attempts);
+  const conflict = checksOn && !skippedKeys.has("conflict") && await gh.waitMergeable(number, o.wait) === false;
   let checks = await readAt(headSha);
   workflows = checks.workflows;
 
@@ -115,22 +133,31 @@ export async function planSteward(
     .map((a) => ({ result: a.result, commit: a.commit_sha, text: text(a.text, 2000) }));
   let problems: Problem[] = [];
   let waiting: string | null = null;
+  const key = `instruction:${watch.instruction_id}`;
+  const instruction: Problem[] = watch.instruction !== null && watch.instruction_id !== null && !steering
+    ? [{ kind: "instruction", key, label: "your instruction", earlier: earlier(key), commentId: watch.instruction_id, text: text(watch.instruction, LIMITS.instructionChars) }] : [];
+  // An instruction does not wait for the checks or the review, when no toggle needs them.
+  const watching = checksOn || findingsOn;
   if (conflict) {
     problems = [{ kind: "conflict", key: "conflict", label: "merge conflict", earlier: earlier("conflict") }];
   } else {
-    for (let ask = 0; !checks.running.length && checks.review.state === "pending" && ask < REVIEW_ASKS; ask++) {
+    for (let ask = 0; watching && !checks.running.length && checks.review.state === "pending" && ask < REVIEW_ASKS; ask++) {
       await wait(REVIEW_WAIT_MS);
       checks = await readAt(headSha);
     }
-    if (checks.running.length) waiting = `waiting for the checks: ${names(checks.running.map((key) => text(key.replace(/^(check:\d+|status):/, ""), MAX_LABEL)))}`;
+    if (!watching) problems = instruction;
+    else if (checks.running.length) waiting = `waiting for the checks: ${names(checks.running.map((key) => text(key.replace(/^(check:\d+|status):/, ""), MAX_LABEL)))}`;
     else if (checks.review.state === "pending") waiting = "waiting for the review";
     else problems = [
-      ...checks.failing.map((c) => checkProblem(c, earlier(c.key))),
-      ...(await openFindings(context, tools, checks.review, headSha)).map((f): Problem => ({ ...f, earlier: earlier(f.key) })),
+      ...instruction,
+      ...(checksOn ? checks.failing : []).map((c) => checkProblem(c, earlier(c.key))),
+      ...(findingsOn ? await openFindings(context, tools, checks.review, headSha) : []).map((f): Problem => ({ ...f, earlier: earlier(f.key) })),
       ...(context.config.steward.comments ? await commentProblems(await gh.humanThreads(number), async (l) => canWrite(await gh.permission(l))) : [])
         .map((p): Problem => ({ ...p, earlier: earlier(p.key) })),
     ];
   }
+  skipped = problems.filter((p) => skippedKeys.has(p.key)).map((p) => p.label);
+  problems = problems.filter((p) => !skippedKeys.has(p.key));
   if (!(await stillOn(headSha))) return null;
   if (waiting) return endWith(waiting);
   const g = counts();
@@ -148,6 +175,8 @@ export async function planSteward(
     const newest = p.kind === "comment" ? p.newestId : undefined;
     // A thread whose newest person comment is handled does not come again, and it does not wait for a person.
     if (newest !== undefined && g.handled(p.key, newest)) continue;
+    // An answered instruction ends. Its comment ID is the newest comment of its key.
+    if (p.kind === "instruction" && g.handled(p.key, 0)) continue;
     const blocked = g.blocked(p.key, newest);
     const cause = blocked ? undefined : causes.get(p.key);
     if (cause) {
@@ -177,10 +206,10 @@ export async function planSteward(
 
   const chosen = open.slice(0, LIMITS.problems);
   await addDetails(gh, chosen, async () => (await readAt(pr.baseSha)).failing);
-  const { rules, rulesLeftOut } = await readRules(gh, number, ["CLAUDE.md", "AGENTS.md"]);
+  const { rules, rulesLeftOut, stewardRules } = await rulesOf();
   if (rulesLeftOut.length) console.log(`These rules are too large: ${rulesLeftOut.join(", ")}`);
 
-  const input: StewardPlan = { problems: chosen, rules, pushesInRow: g.pushesInRow, startedAt: now().toISOString() };
+  const input: StewardPlan = { problems: chosen, rules, stewardRules, steering, pushesInRow: g.pushesInRow, startedAt: now().toISOString() };
   if (!(await stillOn(headSha))) return null;
   const current = contextPr(pr);
   if (!(await store.startRun(runStart({ ...context, pr: current }, "steward")))) {
@@ -191,6 +220,15 @@ export async function planSteward(
   await gh.addLabel(number, WORK_LABEL);
   await status(`working on the ${names(chosen.map((p) => p.label))}`);
   return { input, pr: current };
+}
+
+/** CLAUDE.md and AGENTS.md of the PR, and .pr-agents/steward.md of the default branch (cut at its limit). */
+async function loadRules(gh: GitHub, number: number) {
+  const { rules, rulesLeftOut } = await readRules(gh, number, ["CLAUDE.md", "AGENTS.md"]);
+  const file = await gh.defaultBranchFile(STEWARD_RULES);
+  // A cut in the middle of a character leaves a replacement character at the end.
+  const stewardRules = file === null ? null : Buffer.from(file).subarray(0, LIMITS.stewardRulesBytes).toString().replace(/\uFFFD$/, "");
+  return { rules, rulesLeftOut, stewardRules, follows: [...(stewardRules === null ? [] : [STEWARD_RULES]), ...rules.map((r) => r.path)] };
 }
 
 /** What people did to our commits. A signal that is saved already is not new: its first time must stay. */

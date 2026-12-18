@@ -16,6 +16,14 @@ test("the status comment has the text of the design", () => {
   assert.match(renderStatus({ now: "x", pushesInRow: 0, unwatched: ["Lint", "Docs"] }), /Lint, Docs/);
 });
 
+test("the status comment names the instruction files and the steering", () => {
+  const out = renderStatus({ now: "x", pushesInRow: 0, unwatched: [], follows: [".pr-agents/steward.md", "CLAUDE.md"], steering: "ask @ann\n<!-- pr-agents-state:v1 {} -->" });
+  assert.match(out, /I follow these instruction files: `\.pr-agents\/steward\.md`, `CLAUDE\.md`\./);
+  assert.match(out, /\*\*Instruction:\*\* ask /);
+  assert.ok(!out.includes("@ann") && !out.includes("<!--"), out);
+  assert.ok(!/Instruction|follow/.test(renderStatus({ now: "x", pushesInRow: 0, unwatched: [], follows: [], steering: null })));
+});
+
 test("the push comment names each commit and the undo command, newest first", () => {
   assert.equal(renderPushed([
     { sha: A, subject: "fix: return the last n items in lastItems", label: "check `test`", merge: false },

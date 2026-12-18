@@ -5,11 +5,13 @@ const RESTART = "comment `@pr-agents fix`";
 /** 1 line that keeps code spans. The start of the line must be our own text, so that no code block can open. */
 const line = (text: string): string => safeText(text.replace(/\s+/g, " "));
 
-export function renderStatus(s: { now: string; pushesInRow: number; unwatched: string[] }): string {
+export function renderStatus(s: { now: string; pushesInRow: number; unwatched: string[]; follows?: string[]; steering?: string | null }): string {
   return [
     "## PR Steward", "",
     "I watch this PR. I fix failing checks, merge conflicts and Important review findings, and I push the fixes to this branch.",
     `To stop me, comment \`@pr-agents stop\` or remove the label \`${WATCH_LABEL}\`.`, "",
+    ...(s.follows?.length ? [`I follow these instruction files: ${s.follows.map((f) => `\`${f}\``).join(", ")}.`, ""] : []),
+    ...(s.steering ? [line(`**Instruction:** ${s.steering}`), ""] : []),
     line(`**Now:** ${s.now}`),
     `**Pushes since the last push by a person:** ${s.pushesInRow} of ${LIMITS.inRow}`,
     ...(s.unwatched.length ? ["", `I do not see when these CI workflows end, because \`pr-agents.yml\` does not list them under \`workflow_run\`: ${s.unwatched.map(plainText).join(", ")}`] : []),
