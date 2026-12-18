@@ -36,6 +36,7 @@ interface Over {
   push?: ReturnType<typeof pushHead> | Error;
   commits?: ReturnType<typeof checkBundle>;
   resolveFails?: boolean;
+  replyFailsFirst?: boolean;
 }
 
 function setup(o: Over = {}) {
@@ -56,7 +57,7 @@ function setup(o: Over = {}) {
         baseSha: "b".repeat(40), baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", labels: [WATCH_LABEL, WORK_LABEL], ...o.pr,
       }),
       comment: add("comment"), removeLabel: add("removeLabel"), upsertComment: add("upsertComment", 99), rerunJob: add("rerunJob"),
-      replyToComment: add("replyToComment"),
+      replyToComment: async (...args: unknown[]) => { log.push(["replyToComment", ...args]); if (o.replyFailsFirst && log.filter((l) => l[0] === "replyToComment").length === 1) throw new Error("503"); },
       resolveThread: async (id: string) => { log.push(["resolveThread", id]); if (o.resolveFails) throw new Error("no"); },
     },
     store: {
@@ -324,4 +325,17 @@ test("a resolve that fails is logged and does not fail the run", async (t) => {
   const s = setup({ problems: [thread()], answers: [said("fixed", { commit: C1 })], commits: COMMIT, resolveFails: true });
   assert.deepEqual(await s.run(), { status: "done", githubError: undefined });
   assert.ok(s.names().includes("upsertComment"));
+});
+
+test("a failing reply does not stop the other replies, the resolves and the reruns", async (t) => {
+  quiet(t);
+  const second: Problem = { ...thread(), key: "comment:6", threadId: "T_2", commentId: 6, newestId: 9 };
+  const s = setup({
+    problems: [thread(), second, check("a")], replyFailsFirst: true,
+    answers: [said("fixed", { commit: C1 }), { ...said("fixed", { commit: C2 }), key: "comment:6" }, answer("a", "flaky")],
+    commits: [{ sha: C1, subject: "fix: one", key: "comment:5", merge: false }, { sha: C2, subject: "fix: two", key: "comment:6", merge: false }],
+  });
+  assert.deepEqual(await s.run(), { status: "done", githubError: undefined });
+  assert.deepEqual(s.names().filter((n) => ["replyToComment", "resolveThread", "rerunJob"].includes(n)),
+    ["replyToComment", "resolveThread", "replyToComment", "resolveThread", "rerunJob"]);
 });

@@ -156,14 +156,18 @@ export async function publishSteward(i: StewardPublishInput): Promise<{ status: 
         }
       }
     }
-    if (explained.length) await gh.comment(number, renderExplained(explained));
-    // A fix is answered and resolved only when its push worked, so a failed push is planned again.
-    for (const { p, body, row: r, fixed } of replies) {
-      if (fixed && r.result !== "pushed") continue;
-      if (body) await gh.replyToComment(number, p.commentId, body);
-      if (fixed) await gh.resolveThread(p.threadId).catch((e) => log("The resolve of the thread", e));
+    // The rows are saved, so each step below is tried alone: one failure must not skip the other replies, the resolves or the reruns.
+    try {
+      if (explained.length) await gh.comment(number, renderExplained(explained));
+    } finally {
+      // A fix is answered and resolved only when its push worked, so a failed push is planned again.
+      for (const { p, body, row: r, fixed } of replies) {
+        if (fixed && r.result !== "pushed") continue;
+        if (body) await gh.replyToComment(number, p.commentId, body).catch((e) => log("The reply in the thread", e));
+        if (fixed) await gh.resolveThread(p.threadId).catch((e) => log("The resolve of the thread", e));
+      }
+      for (const id of reruns) await gh.rerunJob(id);
     }
-    for (const id of reruns) await gh.rerunJob(id);
     return text;
   }
 
