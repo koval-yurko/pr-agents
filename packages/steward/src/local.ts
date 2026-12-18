@@ -146,6 +146,10 @@ export async function main(argv: string[], o: { cwd: string; gh?: GitHub; withOp
     console.error(`Stopped: HEAD is ${head.slice(0, 7)}, but the head commit of PR #${number} is ${pr.headSha.slice(0, 7)}: pull or push first.`);
     return 2;
   }
+  try { git(["cat-file", "-e", `${pr.baseSha}^{commit}`]); } catch {
+    console.error(`The base commit ${pr.baseSha.slice(0, 7)} is not in this repo. Run \`git fetch origin ${pr.baseRef}\` first.`);
+    return 2;
+  }
   const key = process.env.MODEL_API_KEY;
   if (!key) { console.error("MODEL_API_KEY is not set"); return 2; }
 

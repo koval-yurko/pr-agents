@@ -196,6 +196,14 @@ test("main stops when HEAD is not the head commit of the PR", async (t) => {
   assert.match(lines.join("\n"), /pull or push first/);
 });
 
+test("main says to fetch the base ref when the base commit is not in the repo", async (t) => {
+  const { dir, headSha } = userRepo();
+  const lines = output(t);
+  const baseSha = "d".repeat(40);
+  assert.equal(await main(["--pr", "7"], { cwd: dir, gh: fakeGh({ headSha, baseSha }).gh, withOpenCode: neverCalled }), 2);
+  assert.match(lines.join("\n"), /The base commit ddddddd is not in this repo\. Run `git fetch origin main` first\./);
+});
+
 const withKey = (t: TestContext) => {
   const key = process.env.MODEL_API_KEY;
   process.env.MODEL_API_KEY = "k";
