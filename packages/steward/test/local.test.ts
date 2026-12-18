@@ -160,6 +160,20 @@ test("localProblems --only comments plans only the threads of writers", async ()
   assert.deepEqual((await localProblems(gh, 7, ["comments"], NOW, as)).problems.map((p) => p.key), ["comment:50"]);
 });
 
+test("localProblems default plan reads no threads when steward.comments is off", async () => {
+  const { gh, as } = fakeGh();
+  let read = 0;
+  (gh as unknown as { humanThreads: () => Promise<unknown[]> }).humanThreads = async () => { read++; return []; };
+  const { problems } = await localProblems(gh, 7, null, NOW, as, false);
+  assert.deepEqual(problems.map((p) => p.kind), ["check", "finding"]);
+  assert.equal(read, 0);
+});
+
+test("localProblems --only comments plans the threads even when steward.comments is off", async () => {
+  const { gh, as } = fakeGh();
+  assert.deepEqual((await localProblems(gh, 7, ["comments"], NOW, as, false)).problems.map((p) => p.key), ["comment:50"]);
+});
+
 test("localProblems keeps only the kinds of --only", async () => {
   const { gh, as } = fakeGh({ mergeable: false });
   assert.deepEqual((await localProblems(gh, 7, ["findings"], NOW, as)).problems.map((p) => p.kind), ["finding"]);

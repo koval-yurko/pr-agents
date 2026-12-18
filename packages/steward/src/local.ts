@@ -95,6 +95,7 @@ export function ownAppIds(raw: RawChecks): { own: number[]; reviewer: number } {
  */
 export async function localProblems(
   gh: GitHub, number: number, only: Only[] | null, now: Date, as: (appId: number, slug: string) => GitHub,
+  commentsOn = loadConfig(null, null).config.steward.comments,
 ): Promise<{ pr: PrData; problems: Problem[]; notes: string[] }> {
   const want = (kind: Only) => !only || only.includes(kind);
   const pr = await gh.pr(number);
@@ -116,7 +117,8 @@ export async function localProblems(
     problems.push(...findingProblems(input, pr.headSha).map((f): Problem => ({ ...f, earlier: [] })));
   }
   // No guard in local mode: each open thread of a writer is planned.
-  if (want("comments")) problems.push(...(await commentProblems(await gh.humanThreads(number), async (l) => canWrite(await gh.permission(l)))).map((p): Problem => ({ ...p, earlier: [] })));
+  // The default plan honours steward.comments; --only comments asks for threads.
+  if (only ? only.includes("comments") : commentsOn) problems.push(...(await commentProblems(await gh.humanThreads(number), async (l) => canWrite(await gh.permission(l)))).map((p): Problem => ({ ...p, earlier: [] })));
   const chosen = problems.slice(0, LIMITS.problems);
   await addDetails(gh, chosen, async () => read(await gh.rawChecks(pr.baseSha)).failing);
   return { pr, problems: chosen, notes };
