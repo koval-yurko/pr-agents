@@ -91,3 +91,7 @@ export function renderLimit(p: { kind: "limit"; label: string; tries: string[] }
 export function renderStopped(): string {
   return `Stopped. I push nothing more to this PR. To start me again, ${RESTART}.`;
 }
+
+export function renderUpdateNever(baseRef: string): string {
+  return line(`This PR has a merge conflict with \`${baseRef}\`. \`steward.update\` is \`never\`, so a person must solve it.`);
+}

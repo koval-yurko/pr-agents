@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { renderCommentReply, renderInstructionReply, renderExplained, renderLimit, renderPushed, renderStatus } from "../src/steward-render.ts";
+import { renderCommentReply, renderInstructionReply, renderExplained, renderLimit, renderPushed, renderStatus, renderUpdateNever } from "../src/steward-render.ts";
 
 const A = "a1b2c3d" + "0".repeat(33);
 const B = "d4e5f6a" + "0".repeat(33);
@@ -89,4 +89,8 @@ test("the reply to an instruction", () => {
   const s = renderInstructionReply("always use tabs", { answer: "steering", text: "Understood." });
   assert.match(s, /I follow this instruction in the next runs on this PR, until a new `@pr-agents fix`\.\n\nUnderstood\./);
   assert.ok(!/(^|\s)@alice/.test(renderInstructionReply("ask @alice", { answer: "no_change", text: "ping @bob" }).replace(/@\u200b/g, "")));
+});
+
+test("the comment of update never has the text of the design", () => {
+  assert.equal(renderUpdateNever("main"), "This PR has a merge conflict with `main`. `steward.update` is `never`, so a person must solve it.");
 });

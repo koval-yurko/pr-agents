@@ -1021,7 +1021,7 @@ test("the collect job keeps all other fields of the context", async () => {
   writeArtifact(contextDir, "context", before);
   const gh = { appSlug: "app" } as GitHub;
   const handlers = { "reviewer:pr_opened": { stage: "reviewer.find", collect: async (c, g) => ({ input: { slug: g.appSlug, repo: c.repo } }), run: noop.run } satisfies Handler };
-  assert.deepEqual(await collect({ contextDir, gh, tools, handlers }), { run: "true", head_sha: before.pr.headSha });
+  assert.deepEqual(await collect({ contextDir, gh, tools, handlers }), { run: "true", head_sha: before.pr.headSha, workflows: "false" });
   assert.deepEqual(readArtifact(contextDir, "context"), { ...before, input: { slug: "app", repo: "o/r" } });
 });
 
@@ -1034,10 +1034,20 @@ test("collect says run=false for null and gives the head commit of the plan", as
     contextDir, gh: {} as GitHub, tools, runId: before.runId,
     handlers: { "steward:ci_completed": { ...noop, plans: true, collect: async (_c, _gh, t) => (assert.equal(t, tools), answer) } },
   });
-  assert.deepEqual(await go(null), { run: "false", head_sha: before.pr.headSha });
+  assert.deepEqual(await go(null), { run: "false", head_sha: before.pr.headSha, workflows: "false" });
   assert.deepEqual(readArtifact(contextDir, "context"), before);
-  assert.deepEqual(await go({ input: { a: 1 }, pr }), { run: "true", head_sha: pr.headSha });
+  assert.deepEqual(await go({ input: { a: 1 }, pr }), { run: "true", head_sha: pr.headSha, workflows: "false" });
   assert.deepEqual(readArtifact(contextDir, "context"), { ...before, pr, input: { a: 1 } });
+});
+
+test("collect gives workflows=true only for a Steward run with steward.workflows", async () => {
+  for (const [agent, flag, want] of [["steward", true, "true"], ["steward", false, "false"], ["reviewer", true, "false"]] as const) {
+    const contextDir = dir();
+    const base = sampleContext({ agent, command: null, trigger: agent === "steward" ? "ci_completed" : "pr_opened" });
+    writeArtifact(contextDir, "context", { ...base, config: { ...base.config, steward: { ...base.config.steward, workflows: flag } } });
+    const handlers = { [`${agent}:${base.trigger}`]: { ...noop, collect: async () => ({ input: {} }) } };
+    assert.equal((await collect({ contextDir, gh: {} as GitHub, tools, handlers })).workflows, want);
+  }
 });
 
 test("the collect job fails without a collect handler, and for the context of another run", async () => {

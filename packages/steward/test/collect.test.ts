@@ -9,6 +9,7 @@ import { encodeFindingMarker, type ReviewState, type Severity } from "../../core
 import type { GitHub, HumanThread, PrData, Thread } from "../../core/src/github.ts";
 import type { CollectTools } from "../../core/src/handlers.ts";
 import { type AttemptRow, type SignalRow, stewardPlanSchema, type StewardPlan, type Watch, WATCH_LABEL, WORK_LABEL } from "../../core/src/steward.ts";
+import { renderUpdateNever } from "../../core/src/steward-render.ts";
 import { sampleAttempt, sampleContext, sampleState, sampleWatch } from "../../core/test/samples.ts";
 import { planSteward } from "../src/collect.ts";
 
@@ -104,6 +105,37 @@ test("a conflict is the only problem, also with failing checks", async () => {
   // The attempts of the run get this time.
   assert.equal(out!.plan.startedAt, NOW.toISOString());
   assert.equal(now(s), "working on the merge conflict");
+});
+
+test("with update when_behind a PR behind its base gets only the update problem, also with a failing check", async () => {
+  const asked: string[][] = [];
+  const behind = (answer: boolean) => ({ gh: { behind: async (...args: string[]) => (asked.push(args), answer) } });
+  const update = (s: ReturnType<typeof setup>, mode: "when_behind" | "only_on_conflicts") => ((s.context.config.steward.update = mode), s);
+  const failing = [raw(run("test", { conclusion: "failure" }))];
+  const out = await update(setup({ checks: failing, ...behind(true) }), "when_behind").plan();
+  assert.deepEqual(out!.plan.problems, [{ kind: "conflict", key: "conflict", label: "update with the base branch", earlier: [] }]);
+  assert.deepEqual(asked, [["main", HEAD]]);
+  assert.deepEqual(keys(await update(setup({ checks: failing, ...behind(false) }), "when_behind").plan()), [key("test")]);
+  asked.length = 0;
+  assert.deepEqual(keys(await update(setup({ checks: failing, ...behind(true) }), "only_on_conflicts").plan()), [key("test")]);
+  assert.deepEqual(asked, []);
+  // An update is not a check.
+  const noChecks = update(setup({ ...behind(true) }), "when_behind");
+  noChecks.context.config.steward.checks = false;
+  assert.deepEqual(keys(await noChecks.plan()), ["conflict"]);
+});
+
+test("with update never a conflict gets 1 comment for each watch and waits for a person", async () => {
+  const never = (s: ReturnType<typeof setup>) => ((s.context.config.steward.update = "never"), s);
+  const s = never(setup({ mergeable: false, checks: [raw(run("test", { conclusion: "failure" }))] }));
+  assert.equal(await s.plan(), null);
+  assert.deepEqual(s.args("comment"), [[7, renderUpdateNever("main")]]);
+  assert.equal(now(s), "waiting for a person: merge conflict (`steward.update` is `never`)");
+  assert.deepEqual(s.names().slice(0, 2), ["saveAttempts", "comment"]);
+  const rows = s.args("saveAttempts").flatMap((a) => a[0] as AttemptRow[]);
+  const again = never(setup({ mergeable: false, history: { attempts: rows } }));
+  assert.equal(await again.plan(), null);
+  assert.deepEqual(again.args("comment"), []);
 });
 
 test("the plan waits for a running check and says so", async () => {

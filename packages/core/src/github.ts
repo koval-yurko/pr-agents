@@ -464,6 +464,18 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
       }
     },
 
+    /** True when the head misses commits of the base. */
+    async behind(base: string, head: string): Promise<boolean> {
+      try {
+        const { data } = await api.rest.repos.compareCommitsWithBasehead({ owner, repo, basehead: `${base}...${head}` });
+        return data.behind_by > 0;
+      } catch (e) {
+        // A force-pushed base or a gone head: no update, the plan goes on.
+        if ([404, 422].includes((e as { status?: number }).status ?? 0)) return false;
+        throw e;
+      }
+    },
+
     /** The Git mode of each path that the tree of the commit shows. A path that it does not show is not in the map. shortcut: GitHub cuts a tree at about 100,000 entries. */
     async fileModes(sha: string, paths: string[]): Promise<Map<string, string>> {
       const want = new Set(paths);

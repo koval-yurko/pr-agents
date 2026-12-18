@@ -25,12 +25,14 @@ const modelName = z.string().refine((m) => Object.hasOwn(MODELS, m), { error: `m
 const modelChoice = z.strictObject({ model: modelName, effort: z.enum(["low", "medium", "high"]).optional() });
 const usd = z.number().min(0);
 
+export const UPDATE_MODES = ["only_on_conflicts", "when_behind", "never"] as const;
+
 export const configSchema = z.strictObject({
   models: z.record(z.enum(STAGES), modelChoice),
   capsUsd: z.strictObject({ reviewer: usd, steward: usd, approvals: usd }),
   monthlyCapUsd: usd,
   reviewer: z.strictObject({ mode: z.enum(["every_push", "once", "manual"]), tips: z.boolean(), level: z.enum(LEVELS) }),
-  steward: z.strictObject({ mode: z.enum(["auto", "manual", "off"]), comments: z.boolean(), checks: z.boolean(), findings: z.boolean() }),
+  steward: z.strictObject({ mode: z.enum(["auto", "manual", "off"]), comments: z.boolean(), checks: z.boolean(), findings: z.boolean(), drafts: z.boolean(), update: z.enum(UPDATE_MODES), workflows: z.boolean() }),
 });
 export type Config = z.infer<typeof configSchema>;
 export type ModelChoice = z.infer<typeof modelChoice>;
@@ -56,7 +58,7 @@ const DEFAULTS: Config = {
   capsUsd: { reviewer: AGENTS.reviewer.capUsd, steward: AGENTS.steward.capUsd, approvals: AGENTS.approvals.capUsd },
   monthlyCapUsd: 40,
   reviewer: { mode: "every_push", tips: true, level: "standard" },
-  steward: { mode: "auto", comments: true, checks: true, findings: true },
+  steward: { mode: "auto", comments: true, checks: true, findings: true, drafts: false, update: "only_on_conflicts", workflows: false },
 };
 
 export class ConfigError extends Error {}

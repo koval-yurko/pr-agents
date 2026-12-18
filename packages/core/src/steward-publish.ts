@@ -58,6 +58,7 @@ export async function publishSteward(i: StewardPublishInput): Promise<{ status: 
   async function work(): Promise<string> {
     const job: PushJob | null = result && {
       workDir, bundle: join(i.resultDir, "commits.bundle"), remote: i.remote, headRef: context.pr.headRef, headSha, baseRef: context.pr.baseRef, plan, result,
+      workflows: context.config.steward.workflows,
     };
     let commits: ReturnType<typeof realCheckBundle> = [];
     let broken = !job;

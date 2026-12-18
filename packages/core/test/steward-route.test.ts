@@ -10,9 +10,9 @@ const row = (over: Partial<Watch> = {}): Watch => ({ status: "watching", by_pers
 const ev = (trigger: Trigger, over: Partial<StewardEvent> = {}): StewardEvent => ({ trigger, arg: null, isFix: false, isStop: false, pushSha: null, commentId: null, ...over });
 const fix = ev("command", { isFix: true, arg: "" });
 const stop = ev("command", { isStop: true });
-function decide(event: StewardEvent, over: { pr?: Partial<PrFacts>; watch?: Watch | "none"; mode?: "auto" | "manual" | "off"; comments?: boolean; actor?: Permission; author?: Permission } = {}) {
+function decide(event: StewardEvent, over: { pr?: Partial<PrFacts>; watch?: Watch | "none"; mode?: "auto" | "manual" | "off"; comments?: boolean; actor?: Permission; author?: Permission; drafts?: boolean } = {}) {
   return decideSteward({
-    event, pr: { ...pr, ...over.pr }, watch: over.watch ?? "none", steward: { mode: over.mode ?? "auto", comments: over.comments ?? true, checks: true, findings: true },
+    event, pr: { ...pr, ...over.pr }, watch: over.watch ?? "none", steward: { mode: over.mode ?? "auto", comments: over.comments ?? true, checks: true, findings: true, drafts: over.drafts ?? false, update: "only_on_conflicts", workflows: false },
     actorPermission: over.actor ?? "write", authorPermission: over.author ?? "write",
   });
 }
@@ -55,6 +55,14 @@ test("a person can start the Steward on a draft and on a PR of a bot, and later 
   }
   assert.equal(decide(ev("pr_opened"), { author: "read" }).act, "skip");
   assert.deepEqual(decide(ev("ci_completed"), { author: "read", watch: row({ by_person: true }) }), run("none"));
+});
+
+test("steward.drafts makes a draft a normal PR, but not a bot PR or an author without write access", () => {
+  const draft = { isDraft: true };
+  assert.deepEqual(decide(ev("pr_opened"), { pr: draft, drafts: true }), run("start"));
+  assert.equal(decide(ev("pr_opened"), { pr: draft, drafts: false }).act, "skip");
+  assert.equal(decide(ev("pr_opened"), { pr: { ...draft, author: { login: "d[bot]", isBot: true } }, drafts: true }).act, "skip");
+  assert.equal(decide(ev("pr_opened"), { pr: draft, author: "read", drafts: true }).act, "skip");
 });
 
 test("manual mode needs a watching row", () => {

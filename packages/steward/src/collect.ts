@@ -5,8 +5,9 @@ import { contextPr, type GitHub, type PrData } from "../../core/src/github.ts";
 import type { Collected, CollectTools } from "../../core/src/handlers.ts";
 import { canWrite, optedOut } from "../../core/src/route.ts";
 import { unwatchedWorkflows } from "../../core/src/stale-list.ts";
+import { THIN_WORKFLOW } from "../../core/src/steward-git.ts";
 import { guard, isAttempt } from "../../core/src/steward-guard.ts";
-import { followsOf, names, renderLimit, renderStatus, renderStopped, withSkipped } from "../../core/src/steward-render.ts";
+import { followsOf, names, renderLimit, renderStatus, renderStopped, renderUpdateNever, withSkipped } from "../../core/src/steward-render.ts";
 import { type AttemptRow, LIMITS, type Problem, type SignalRow, STEWARD_RULES, type StewardPlan, type Watch, WATCH_LABEL, WORK_LABEL } from "../../core/src/steward.ts";
 import { runStart } from "../../core/src/store.ts";
 import { collectReview } from "../../reviewer/src/collect.ts";
@@ -24,7 +25,6 @@ const MAX_EARLIER = 10;
 const MAX_LABEL = 200;
 const MAX_TITLE = 500;
 const MAX_TEXT = 10_000;
-const THIN_WORKFLOW = ".github/workflows/pr-agents.yml";
 
 const BLOCKED = { limit: "my attempts did not solve it", explained: "I explained it in a comment", reverted: "a person reverted my fix" };
 const PAUSED = {
@@ -113,13 +113,16 @@ export async function planSteward(
   const { headSha } = pr;
   const readAt = async (sha: string): Promise<HeadChecks> =>
     readChecks(await gh.rawChecks(sha), { ownAppIds: tools.ownAppIds, reviewerAppId: tools.ownAppIds[0]!, now: now() });
-  const { checks: checksOn, findings: findingsOn } = context.config.steward;
+  const { checks: checksOn, findings: findingsOn, update } = context.config.steward;
   // A skipped row of the instruction of now: the problem stays out of the plan. A new instruction or `fix` without a text ends it.
   // A merge conflict is never skippable.
   const steering = activeSteering(watch, history.attempts);
   const skippedKeys = new Set(steering === null ? [] : history.attempts
     .filter((a) => a.result === "skipped" && a.instruction_id === steering.id && a.key !== "conflict").map((a) => a.key));
-  const conflict = checksOn && await gh.waitMergeable(number, o.wait) === false;
+  // An update is not a check, so `when_behind` reads the merge state also with `checks` off.
+  const mergeable = checksOn || update === "when_behind" ? await gh.waitMergeable(number, o.wait) : null;
+  const conflict = checksOn && mergeable === false;
+  const behind = update === "when_behind" && mergeable === true && await gh.behind(pr.baseRef, headSha);
   let checks = await readAt(headSha);
   workflows = checks.workflows;
 
@@ -139,7 +142,10 @@ export async function planSteward(
   const running = () => checksOn && checks.running.length > 0;
   const reviewPending = () => findingsOn && checks.review.state === "pending";
   if (conflict) {
-    problems = [{ kind: "conflict", key: "conflict", label: "merge conflict", earlier: earlier("conflict") }];
+    // With `never` no problem: the comment follows below, where the counts are known.
+    if (update !== "never") problems = [{ kind: "conflict", key: "conflict", label: "merge conflict", earlier: earlier("conflict") }];
+  } else if (behind) {
+    problems = [{ kind: "conflict", key: "conflict", label: "update with the base branch", earlier: earlier("conflict") }];
   } else {
     for (let ask = 0; !running() && reviewPending() && ask < REVIEW_ASKS; ask++) {
       await wait(REVIEW_WAIT_MS);
@@ -167,6 +173,10 @@ export async function planSteward(
     const row: AttemptRow = { repo, pr: number, run_id: context.runId, key, kind, result: "limit", head_sha: headSha, commit_sha: null, text: "", created_at: now().toISOString() };
     if (await store.saveAttempts([row])) await gh.comment(number, body).catch((e) => log("The limit comment", e));
   };
+  if (conflict && update === "never") {
+    await postOnce("update:never", "conflict", renderUpdateNever(pr.baseRef));
+    return endWith("waiting for a person: merge conflict (`steward.update` is `never`)");
+  }
   const causes = await sameCause(gh, problems, g, history.attempts);
   const open: Problem[] = [];
   const left: string[] = [];

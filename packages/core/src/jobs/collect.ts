@@ -14,17 +14,17 @@ export interface CollectInput {
 }
 
 /** Trusted job: runs the handler `collect` and writes its output into `context.input`. Returns the job outputs. */
-export async function collect(input: CollectInput): Promise<{ run: "true" | "false"; head_sha: string }> {
+export async function collect(input: CollectInput): Promise<{ run: "true" | "false"; head_sha: string; workflows: "true" | "false" }> {
   const { handlers = allHandlers } = input;
   const context = readArtifact(input.contextDir, "context");
   if (input.runId && context.runId !== input.runId) throw new Error("the context does not match the outputs of prepare");
   const handler = handlers[handlerKey(context)];
   if (!handler?.collect) throw new Error("there is no collect step for this run");
   const collected = await handler.collect(context, input.gh, input.tools);
-  if (!collected) return { run: "false", head_sha: context.pr.headSha };
+  if (!collected) return { run: "false", head_sha: context.pr.headSha, workflows: "false" };
   const pr = collected.pr ?? context.pr;
   writeArtifact(input.contextDir, "context", { ...context, pr, input: collected.input });
-  return { run: "true", head_sha: pr.headSha };
+  return { run: "true", head_sha: pr.headSha, workflows: context.agent === "steward" && context.config.steward.workflows ? "true" : "false" };
 }
 
 if (import.meta.main) {

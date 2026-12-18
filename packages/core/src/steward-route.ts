@@ -55,7 +55,7 @@ export function decideSteward(i: {
   }
 
   if (row?.status === "stopped") return skip("the Steward is stopped");
-  if ((pr.isDraft || pr.author.isBot || !canWrite(i.authorPermission)) && !row?.by_person) return skip("the PR is a draft, from a bot or from an author without write access");
+  if (((pr.isDraft && !i.steward.drafts) || pr.author.isBot || !canWrite(i.authorPermission)) && !row?.by_person) return skip("the PR is a draft, from a bot or from an author without write access");
   if (event.trigger === "review") {
     // A review wakes a watched PR and never starts a watch.
     if (row?.status !== "watching") return skip("the PR is not watched");

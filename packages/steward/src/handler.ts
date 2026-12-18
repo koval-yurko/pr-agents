@@ -61,7 +61,7 @@ export async function runSteward(context: RunContext, oc: Runner, dir: string, r
   const plan = stewardPlanSchema.parse(context.input);
   const { pr, config } = context;
   // No PR code ran before this point: withOpenCode cleaned the checkout and no session started.
-  const checkout = openCheckout(dir, { headSha: pr.headSha, baseRef: pr.baseRef }, { author: o.author });
+  const checkout = openCheckout(dir, { headSha: pr.headSha, baseRef: pr.baseRef }, { author: o.author, workflows: config.steward.workflows });
   const row = (problem: Problem, answer: Answer, o: Partial<Row> = {}): Row =>
     ({ key: problem.key, answer, commit: null, subject: "", ...o, text: cut(o.text ?? "", MAX_TEXT) });
 
@@ -72,7 +72,10 @@ export async function runSteward(context: RunContext, oc: Runner, dir: string, r
     }
     checkout.reset();
     if (committed.refused === "workflow") {
-      return row(problem, "cannot_fix", { subject, text: `The fix needs a change in a workflow file, and I do not change these files: ${committed.detail}. ${text}` });
+      const why = config.steward.workflows
+        ? "The fix needs a change in a protected workflow path (the workflow `.github/workflows/pr-agents.yml` that starts the Steward, or its folders), and I never change it"
+        : "The fix needs a change in a workflow file, and I do not change these files";
+      return row(problem, "cannot_fix", { subject, text: `${why}: ${committed.detail}. ${text}` });
     }
     if (committed.refused === "too_large") return row(problem, "too_large", { subject, text: committed.detail });
     const reason = committed.refused === "markers" ? `The conflict is not solved in these files: ${committed.detail}` : committed.detail;
