@@ -7,11 +7,11 @@ import { safeText } from "./review-render.ts";
 import { optedOut } from "./route.ts";
 import { checkBundle as realCheckBundle, type PushJob, pushHead as realPushHead, type Remote } from "./steward-git.ts";
 import { guard } from "./steward-guard.ts";
-import { renderExplained, renderPushed, renderStatus } from "./steward-render.ts";
+import { renderCommentReply, renderExplained, renderPushed, renderStatus } from "./steward-render.ts";
 import { type AttemptRow, InvalidResult, type Problem, type StewardPlan, type StewardResult, WATCH_LABEL, WORK_LABEL } from "./steward.ts";
 import type { Store } from "./store.ts";
 
-export type StewardPublishGitHub = Pick<GitHub, "pr" | "comment" | "removeLabel" | "upsertComment" | "rerunJob">;
+export type StewardPublishGitHub = Pick<GitHub, "pr" | "comment" | "removeLabel" | "upsertComment" | "rerunJob" | "replyToComment" | "resolveThread">;
 
 export interface StewardPublishInput {
   context: RunContext; plan: StewardPlan;
@@ -40,6 +40,7 @@ export async function publishSteward(i: StewardPublishInput): Promise<{ status: 
   let createdAt = plan.startedAt;
   const row = (p: Problem, result: AttemptRow["result"], commit: string | null = null, text = ""): AttemptRow => ({
     repo, pr: number, run_id: context.runId, key: p.key, kind: p.kind, result, head_sha: headSha, commit_sha: commit, text, created_at: createdAt,
+    ...(p.kind === "comment" && { comment_id: p.newestId }),
   });
   const read = async () => {
     const [watch, history] = await Promise.all([store.watch(repo, number), store.history(repo, number)]);
@@ -96,14 +97,22 @@ export async function publishSteward(i: StewardPublishInput): Promise<{ status: 
     const rows: AttemptRow[] = [];
     const explained: Parameters<typeof renderExplained>[0] = [];
     const reruns: number[] = [];
+    const replies: { p: Extract<Problem, { kind: "comment" }>; body: string | null; row: AttemptRow; fixed: boolean }[] = [];
     for (const p of plan.problems) {
       const a = answers.get(p.key);
       if (!a) continue;
       if (a.answer === "failed") rows.push(row(p, "failed", null, a.text));
-      if (!["fixed", "not_ours", "cannot_fix", "flaky"].includes(a.answer)) continue;
+      if (!["fixed", "not_ours", "cannot_fix", "flaky", "too_large", "no_change"].includes(a.answer)) continue;
       // Without the live state, nothing that writes to the PR counts.
       if (!live) {
         rows.push(row(p, "dropped", commitOf.get(p.key)?.sha ?? null));
+      } else if (p.kind === "comment") {
+        // The answer goes to the thread, not to the PR. A fix is answered after its push.
+        const sha = commitOf.get(p.key)?.sha ?? "";
+        const r = a.answer === "fixed" ? row(p, "pushed", sha, commitOf.get(p.key)!.subject) : row(p, "explained", null, a.text);
+        rows.push(r);
+        const kind = a.answer as "fixed" | "too_large" | "no_change" | "cannot_fix";
+        replies.push({ p, row: r, fixed: kind === "fixed", body: renderCommentReply(kind === "fixed" ? { answer: kind, sha, text: a.text } : { answer: kind, text: a.text }) });
       } else if (a.answer === "fixed") {
         rows.push(row(p, "pushed", commitOf.get(p.key)!.sha, commitOf.get(p.key)!.subject));
       } else if (a.answer === "flaky" && p.kind === "check" && p.jobIds.length
@@ -148,6 +157,12 @@ export async function publishSteward(i: StewardPublishInput): Promise<{ status: 
       }
     }
     if (explained.length) await gh.comment(number, renderExplained(explained));
+    // A fix is answered and resolved only when its push worked, so a failed push is planned again.
+    for (const { p, body, row: r, fixed } of replies) {
+      if (fixed && r.result !== "pushed") continue;
+      if (body) await gh.replyToComment(number, p.commentId, body);
+      if (fixed) await gh.resolveThread(p.threadId).catch((e) => log("The resolve of the thread", e));
+    }
     for (const id of reruns) await gh.rerunJob(id);
     return text;
   }

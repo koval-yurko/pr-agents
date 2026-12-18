@@ -34,6 +34,8 @@ interface Over {
   saved?: boolean;
   check?: typeof checkBundle;
   push?: ReturnType<typeof pushHead> | Error;
+  commits?: ReturnType<typeof checkBundle>;
+  resolveFails?: boolean;
 }
 
 function setup(o: Over = {}) {
@@ -41,7 +43,7 @@ function setup(o: Over = {}) {
   const add = (name: string, value?: unknown) => async (...args: unknown[]): Promise<any> => (log.push([name, ...args]), value);
   const problems = o.problems ?? [check("a"), check("b")];
   const plan = samplePlan({ problems, startedAt: STARTED });
-  const commits = [{ sha: C1, subject: "fix: the commit subject", key: "check:1:a", merge: false }];
+  const commits = o.commits ?? [{ sha: C1, subject: "fix: the commit subject", key: "check:1:a", merge: false }];
   const watch = () => (o.watch === null || o.watch === "none" ? o.watch : sampleWatch({ comment_id: 99, ...o.watch }));
   const input: StewardPublishInput = {
     context: sampleContext({ agent: "steward", trigger: "ci_completed", command: null, commentText: "", commentId: null, input: plan }),
@@ -54,6 +56,8 @@ function setup(o: Over = {}) {
         baseSha: "b".repeat(40), baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", labels: [WATCH_LABEL, WORK_LABEL], ...o.pr,
       }),
       comment: add("comment"), removeLabel: add("removeLabel"), upsertComment: add("upsertComment", 99), rerunJob: add("rerunJob"),
+      replyToComment: add("replyToComment"),
+      resolveThread: async (id: string) => { log.push(["resolveThread", id]); if (o.resolveFails) throw new Error("no"); },
     },
     store: {
       watch: async () => watch(),
@@ -262,4 +266,62 @@ test("a status comment that is gone is posted again, and a watch that is gone ge
   const none = setup({ watch: "none" });
   await none.run();
   assert.ok(!none.names().includes("upsertComment"));
+});
+
+const thread = (): Problem => ({
+  kind: "comment", key: "comment:5", label: "review comment in src/cart.js:12", earlier: [], threadId: "T_1", commentId: 5, newestId: 8,
+  path: "src/cart.js", line: 12, outdated: false, hunk: "@@", comments: [{ id: 5, author: "ann", body: "rename" }],
+});
+const said = (a: Answer["answer"], o: Partial<Answer> = {}): Answer => ({ key: "comment:5", answer: a, commit: null, subject: "", text: "Renamed `total`.", ...o });
+const COMMIT = [{ sha: C1, subject: "fix: rename", key: "comment:5", merge: false }];
+const rowsFull = (s: ReturnType<typeof setup>, i = 0): AttemptRow[] => s.log.filter((l) => l[0] === "saveAttempts")[i]![1];
+
+test("a fixed comment is pushed, then answered in the thread, and the thread is resolved", async () => {
+  const s = setup({ problems: [thread()], answers: [said("fixed", { commit: C1, subject: "fix: rename" })], commits: COMMIT });
+  await s.run();
+  assert.deepEqual(s.names(), ["saveAttempts", "pushHead", "comment", "replyToComment", "resolveThread", "removeLabel", "upsertComment"]);
+  assert.match(s.comments()[0]!, /review comment in src\/cart\.js:12/);
+  assert.deepEqual(s.log[3]!.slice(0, 3), ["replyToComment", 7, 5]);
+  assert.match(s.log[3]![3], /^Done in `1111111`: Renamed `total`\.\nTo undo: `git revert 1111111`, then push\./);
+  assert.deepEqual(s.log[4], ["resolveThread", "T_1"]);
+  assert.equal(rowsFull(s)[0]!.result, "pushed");
+  assert.equal(rowsFull(s)[0]!.comment_id, 8);
+});
+
+test("a comment that is too large gets 1 reply in the thread, no push, no resolve and no comment on the PR", async () => {
+  const s = setup({ problems: [thread()], answers: [said("too_large", { text: "It touches 30 files." })], commits: [] });
+  await s.run();
+  assert.deepEqual(s.names(), ["saveAttempts", "replyToComment", "removeLabel", "upsertComment"]);
+  assert.match(s.log[1]![3], /^I did not change the code\. This is larger than a small fix\./);
+  assert.equal(rowsFull(s)[0]!.result, "explained");
+  assert.equal(rowsFull(s)[0]!.comment_id, 8);
+});
+
+test("no_change with an empty text gives no reply, and the row is explained", async () => {
+  const s = setup({ problems: [thread()], answers: [said("no_change", { text: "" })], commits: [] });
+  await s.run();
+  assert.deepEqual(s.names(), ["saveAttempts", "removeLabel", "upsertComment"]);
+  assert.equal(rowsFull(s)[0]!.result, "explained");
+});
+
+test("a refused push gives no reply and no resolve, and the row is failed", async (t) => {
+  quiet(t);
+  const s = setup({ problems: [thread()], answers: [said("fixed", { commit: C1 })], commits: COMMIT, push: { state: "refused", reason: "no" } });
+  await s.run();
+  assert.ok(!s.names().includes("replyToComment") && !s.names().includes("resolveThread"));
+  assert.equal(rowsFull(s, 1)[0]!.result, "failed");
+});
+
+test("a comment fix is dropped, with no reply, when a person pushed during the run", async () => {
+  const s = setup({ problems: [thread()], answers: [said("fixed", { commit: C1 })], commits: COMMIT, pr: { headSha: "f".repeat(40) } });
+  await s.run();
+  assert.ok(!s.names().includes("replyToComment"));
+  assert.equal(rowsFull(s)[0]!.result, "dropped");
+});
+
+test("a resolve that fails is logged and does not fail the run", async (t) => {
+  quiet(t);
+  const s = setup({ problems: [thread()], answers: [said("fixed", { commit: C1 })], commits: COMMIT, resolveFails: true });
+  assert.deepEqual(await s.run(), { status: "done", githubError: undefined });
+  assert.ok(s.names().includes("upsertComment"));
 });

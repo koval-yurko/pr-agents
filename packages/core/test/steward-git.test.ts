@@ -273,6 +273,19 @@ test("a hostile bundle is refused", async (t) => {
   }
 });
 
+test("a comment fix of 11 files is refused, and the same commit for a check passes", () => {
+  const s = scenario();
+  const many = Object.fromEntries(Array.from({ length: LIMITS.commentFiles + 1 }, (_, i) => [`f${i}.txt`, "x"]));
+  const c = make(s.work, { ...s.files, ...many }, [s.head]);
+  const thread: Problem = {
+    kind: "comment", key: "comment:5", label: "l", earlier: [], threadId: "T", commentId: 5, newestId: 8, path: "a.txt", line: 1, outdated: false, hunk: "", comments: [{ id: 5, author: "a", body: "b" }],
+  };
+  assert.throws(() => checkBundle(s.job(c, [thread], [fixed("comment:5", c)])), (e: Error) => e instanceof InvalidResult && /11 files/.test(e.message));
+  assert.equal(checkBundle(s.job(c, [check("a")], [fixed("a", c)])).length, 1);
+  const few = make(s.work, { ...s.files, "f0.txt": "x" }, [s.head]);
+  assert.equal(checkBundle(s.job(few, [thread], [fixed("comment:5", few)])).length, 1);
+});
+
 test("a run without a bundle and without a fix has no commits", () => {
   const s = scenario();
   assert.deepEqual(checkBundle(s.job(null, [check("a")], [{ ...fixed("a", null), answer: "cannot_fix" }])), []);
