@@ -2,7 +2,8 @@
 // replaySteward runs the Steward on each case; stewardPassed and scoreStewardCase say whether the run was good.
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
@@ -10,7 +11,8 @@ import { matchPaths } from "../packages/approvals/src/glob.ts";
 import type { RunContext } from "../packages/core/src/artifacts.ts";
 import type { Usage } from "../packages/core/src/opencode.ts";
 import { type Answer, LIMITS, problemSchema, stewardResultSchema } from "../packages/core/src/steward.ts";
-import { stewardLocal } from "../packages/steward/src/local.ts";
+import { git } from "../packages/core/src/steward-git.ts";
+import { LOCAL_ENV, stewardLocal } from "../packages/steward/src/local.ts";
 import { ATTEMPTS, cloneBare, noUsage, twice } from "./replay.ts";
 import type { CaseScore } from "./score.ts";
 
@@ -51,19 +53,25 @@ const BUFFER = 64 * 1024 * 1024;
 
 /** Fetches the commits of the bundle into the work clone, checks them out, and runs the checks of the case there. */
 async function inspectWork(c: StewardCase, dir: string, bundle: string | null): Promise<Pick<StewardCaseResult, "changed" | "checks">> {
-  // The session could have planted hooks in the work clone.
-  const git = (args: string[]) => run("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd: dir, maxBuffer: BUFFER });
+  // The session controls the .git of the work clone: the hardened git sets no hooks, no fsmonitor and a minimal env.
   let changed: string[] = [];
   if (bundle) {
-    await git(["fetch", "-q", bundle, "+refs/heads/steward:refs/heads/steward-result"]);
-    changed = (await git(["diff", "--name-only", c.head, "refs/heads/steward-result"])).stdout.split("\n").filter(Boolean);
+    git(dir, ["fetch", "-q", bundle, "+refs/heads/steward:refs/heads/steward-result"]);
+    changed = git(dir, ["diff", "--name-only", c.head, "refs/heads/steward-result"]).split("\n").filter(Boolean);
     // The checks see the commits only, not files the session left uncommitted.
-    await git(["checkout", "-q", "-f", "--detach", "refs/heads/steward-result"]);
+    git(dir, ["checkout", "-q", "-f", "--detach", "refs/heads/steward-result"]);
   }
+  // The checks run code that the session wrote: no keys of the replay, and a fresh HOME.
+  const home = mkdtempSync(join(tmpdir(), "steward-check-home-"));
+  const env = { PATH: process.env.PATH, HOME: home, ...LOCAL_ENV };
   const checks: StewardCaseResult["checks"] = [];
-  for (const command of c.checks) {
-    const ok = await run("sh", ["-c", command], { cwd: dir, timeout: CHECK_TIMEOUT, maxBuffer: BUFFER }).then(() => true, () => false);
-    checks.push({ command, ok });
+  try {
+    for (const command of c.checks) {
+      const ok = await run("sh", ["-c", command], { cwd: dir, env, timeout: CHECK_TIMEOUT, maxBuffer: BUFFER }).then(() => true, () => false);
+      checks.push({ command, ok });
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
   }
   return { changed, checks };
 }

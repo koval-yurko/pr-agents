@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -62,7 +62,8 @@ const git = (dir: string, ...args: string[]) =>
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: dir, env: ENV, encoding: "utf8" }).trim();
 const usage = { costUsd: 0.5, estimated: false, sessions: [] };
 
-test("replaySteward runs the checks in the fixed checkout", async (t) => {
+/** A replay of 1 case with a fake stewardLocal: its work clone stays at head, and its bundle adds fixed.txt. */
+async function replayFixed(t: { after: (fn: () => void) => void }, checks: string[]) {
   const tmp = mkdtempSync(join(tmpdir(), "steward-replay-"));
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
   const src = join(tmp, "src");
@@ -87,15 +88,32 @@ test("replaySteward runs the checks in the fixed checkout", async (t) => {
     const bundle = join(tmp, "commits.bundle");
     git(dir, "bundle", "create", "-q", bundle, "refs/heads/steward", `^${head}`);
     git(dir, "checkout", "-q", "--detach", head);
+    // A session controls the .git of the work clone.
+    git(dir, "config", "core.fsmonitor", `touch ${join(tmp, "fsmonitor-ran")}; false`);
     const res = { problems: [{ key: K, answer: "fixed" as const, commit: null, subject: "fix", text: "" }] };
     return { status: "done", result: res, usage, context: null, inspected: await o.inspect!({ dir, bundle, result: res }) };
   }) as unknown as typeof stewardLocal;
-  const [r] = await replaySteward([{ ...c, head, checks: ["test -f fixed.txt", "false"] }], { cacheDir: join(tmp, "cache"), modelApiKey: "k", local, cloneUrl: () => `file://${src}` });
+  const [r] = await replaySteward([{ ...c, head, checks }], { cacheDir: join(tmp, "cache"), modelApiKey: "k", local, cloneUrl: () => `file://${src}` });
+  assert.equal(existsSync(join(tmp, "fsmonitor-ran")), false);
+  return r!;
+}
+
+test("replaySteward runs the checks in the fixed checkout", async (t) => {
+  const r = await replayFixed(t, ["test -f fixed.txt", "false"]);
   assert.equal(r!.status, "complete");
   assert.deepEqual(r!.answers, [{ key: K, answer: "fixed" }]);
   assert.deepEqual(r!.checks, [{ command: "test -f fixed.txt", ok: true }, { command: "false", ok: false }]);
   assert.deepEqual(r!.changed, ["fixed.txt"]);
   assert.equal(r!.costUsd, 0.5);
+});
+
+test("the checks get no key of the replay and a fresh HOME", async (t) => {
+  const saved = { SUPABASE_SERVICE_KEY: process.env.SUPABASE_SERVICE_KEY, MODEL_API_KEY: process.env.MODEL_API_KEY };
+  process.env.SUPABASE_SERVICE_KEY = "leak";
+  process.env.MODEL_API_KEY = "leak";
+  t.after(() => { for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v; });
+  const r = await replayFixed(t, ['test -z "$SUPABASE_SERVICE_KEY"', "! env | grep -q MODEL_API_KEY", `test "$HOME" != "${process.env.HOME}"`]);
+  assert.deepEqual(r.checks.map((k) => k.ok), [true, true, true]);
 });
 
 test("replaySteward gives an error after 2 failed tries", async (t) => {
