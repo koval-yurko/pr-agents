@@ -171,6 +171,12 @@ test("stopped PRs, drafts and a missing store use no place", async () => {
   assert.deepEqual(f.asked, []);
 });
 
+test("with steward.drafts a conflicting draft PR gets a run", async () => {
+  const f = fakes({ prs: [prData({ number: 9, isDraft: true, headRef: "f9", baseRef: "main" })], merge: { 9: [false] } });
+  const steward = { mode: "auto", comments: true, checks: true, findings: true, drafts: true, update: "only_on_conflicts", workflows: false } as const;
+  assert.deepEqual(await checkConflicts({ payload: push(), repo: "o/r", steward, gh: f.gh as any, store: f.store as any, wait: async () => {} }), [9]);
+});
+
 test("only a push by a person to the head branch goes with the event", async () => {
   const head = prData({ number: 9, headRef: "main", baseRef: "dev" });
   const base = prData({ number: 8, headRef: "x", baseRef: "main" });
