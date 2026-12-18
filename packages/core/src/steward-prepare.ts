@@ -67,7 +67,8 @@ export async function checkConflicts(i: {
 }): Promise<number[]> {
   const { payload, gh } = i;
   const wait = i.wait ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms)));
-  if (i.steward.mode === "off" || !i.steward.checks || payload.deleted || !payload.ref?.startsWith("refs/heads/")) return [];
+  const { checks, update } = i.steward;
+  if (i.steward.mode === "off" || (!checks && update !== "when_behind") || payload.deleted || !payload.ref?.startsWith("refs/heads/")) return [];
   const branch = (payload.ref as string).slice("refs/heads/".length);
   const byPerson = payload.sender?.type !== "Bot";
   const failed = (pr: number, e: unknown) => console.warn(`::warning::The conflict check of PR ${pr} failed: ${(e as Error).message}`);
@@ -110,10 +111,12 @@ export async function checkConflicts(i: {
     if (await Promise.race([round(open), deadline]) === "late") break;
   }
 
-  const conflicting = candidates.filter((p) => state.get(p.number) === false);
-  const chosen = conflicting.slice(0, LIMITS.conflictRuns);
-  const later = conflicting.slice(LIMITS.conflictRuns).map((p) => p.number);
-  if (later.length) console.log(`These PRs have a conflict and wait for the next push: ${later.join(", ")}`);
+  const conflicting = checks ? candidates.filter((p) => state.get(p.number) === false) : [];
+  const behind = update === "when_behind" ? candidates.filter((p) => state.get(p.number) === true && p.baseRef === branch && p.headRef !== branch) : [];
+  const all = [...conflicting, ...behind];
+  const chosen = all.slice(0, LIMITS.conflictRuns);
+  const later = all.slice(LIMITS.conflictRuns).map((p) => p.number);
+  if (later.length) console.log(`These PRs have a conflict or are behind, and wait for the next push: ${later.join(", ")}`);
   const started: number[] = [];
   for (const p of chosen) {
     const push = byPerson && p.headRef === branch ? { before: payload.before as string, after: payload.after as string } : null;

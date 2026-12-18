@@ -177,6 +177,27 @@ test("with steward.drafts a conflicting draft PR gets a run", async () => {
   assert.deepEqual(await checkConflicts({ payload: push(), repo: "o/r", steward, gh: f.gh as any, store: f.store as any, wait: async () => {} }), [9]);
 });
 
+test("with update when_behind a push to the base also starts the PRs without a conflict, conflicts first", async () => {
+  const steward = (update: "when_behind" | "only_on_conflicts", checks = true) =>
+    ({ mode: "auto", comments: true, checks, findings: true, drafts: false, update, workflows: false }) as const;
+  const run = (f: ReturnType<typeof fakes>, s: ReturnType<typeof steward>) =>
+    checkConflicts({ payload: push(), repo: "o/r", steward: s, gh: f.gh as any, store: f.store as any, wait: async () => {} });
+  const abc = () => [prData({ number: 1, headRef: "a", baseRef: "main" }), prData({ number: 2, headRef: "b", baseRef: "main" }), prData({ number: 3, headRef: "main", baseRef: "release" })];
+  const merge = { 1: [true], 2: [false], 3: [true] };
+  assert.deepEqual(await run(fakes({ prs: abc(), merge }), steward("when_behind")), [2, 1]);
+  assert.deepEqual(await run(fakes({ prs: abc(), merge }), steward("only_on_conflicts")), [2]);
+  // An update is not a check.
+  assert.deepEqual(await run(fakes({ prs: abc(), merge }), steward("when_behind", false)), [1]);
+  const five = fakes({ prs: prs(9, 8, 7, 6, 5), merge: { 9: [true], 8: [true], 7: [true], 6: [false], 5: [true] } });
+  const log = console.log;
+  console.log = () => {};
+  try {
+    assert.deepEqual(await run(five, steward("when_behind")), [6, 9, 8]);
+  } finally {
+    console.log = log;
+  }
+});
+
 test("only a push by a person to the head branch goes with the event", async () => {
   const head = prData({ number: 9, headRef: "main", baseRef: "dev" });
   const base = prData({ number: 8, headRef: "x", baseRef: "main" });

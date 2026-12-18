@@ -583,6 +583,15 @@ test("prFiles, compareFiles and reviews map the API, and compareFiles gives [] f
   assert.deepEqual(await gh.reviews(7), [{ login: "Bob", isBot: false, state: "APPROVED", commitId: "c1" }]);
 });
 
+test("behind is true when the head misses commits of the base", async () => {
+  const { gh } = fake({
+    "GET /repos/o/r/compare/main...c1": { body: { behind_by: 2 } },
+    "GET /repos/o/r/compare/main...c2": { body: { behind_by: 0 } },
+  });
+  assert.equal(await gh.behind("main", "c1"), true);
+  assert.equal(await gh.behind("main", "c2"), false);
+});
+
 const protection = (rules: Reply, branch: Reply) => fake({
   "GET /repos/o/r": { body: { default_branch: "main" } },
   "GET /repos/o/r/rules/branches/main": rules,
