@@ -134,6 +134,8 @@ export async function publishSteward(i: StewardPublishInput): Promise<{ status: 
 
     let text = explained.length ? "waiting for a person" : reruns.length ? "waiting for the jobs that I started again" : "the last run pushed nothing";
     const pushed = rows.filter((r) => r.result === "pushed");
+    // A failed comment about the push is thrown after the thread replies, so those threads are still answered.
+    let commentError: unknown;
     if (pushed.length) {
       let push: ReturnType<typeof realPushHead>;
       try {
@@ -143,13 +145,13 @@ export async function publishSteward(i: StewardPublishInput): Promise<{ status: 
         push = { state: "refused", reason: "The push failed." };
       }
       if (push.state === "pushed") {
-        await gh.comment(number, renderPushed(commits.map((c) => ({ ...c, label: plan.problems.find((p) => p.key === c.key)!.label }))));
+        await gh.comment(number, renderPushed(commits.map((c) => ({ ...c, label: plan.problems.find((p) => p.key === c.key)!.label })))).catch((e) => (commentError = e));
         text = "waiting for the checks of my push";
       } else {
         for (const r of pushed) r.result = push.state === "moved" ? "dropped" : "failed";
         await store.saveAttempts(rows);
         if (push.state === "refused") {
-          await gh.comment(number, `GitHub refused my push. Nothing was pushed. The answer of GitHub:\n\n${safeText(push.reason)}`);
+          await gh.comment(number, `GitHub refused my push. Nothing was pushed. The answer of GitHub:\n\n${safeText(push.reason)}`).catch((e) => (commentError = e));
           text = "GitHub refused my push";
         } else {
           text = "nothing was pushed, because a person pushed during my work";
@@ -168,6 +170,7 @@ export async function publishSteward(i: StewardPublishInput): Promise<{ status: 
       }
       for (const id of reruns) await gh.rerunJob(id);
     }
+    if (commentError) throw commentError;
     return text;
   }
 
