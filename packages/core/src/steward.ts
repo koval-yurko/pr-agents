@@ -38,7 +38,7 @@ const base = {
   label: z.string(),
   earlier: z.array(z.strictObject({ result: attemptResult, commit: z.string().nullable(), text: z.string() })),
 };
-const problemSchema = z.discriminatedUnion("kind", [
+export const problemSchema = z.discriminatedUnion("kind", [
   z.strictObject({ ...base, kind: z.literal("conflict") }),
   z.strictObject({
     ...base, kind: z.literal("check"), title: z.string(), summary: z.string(), url: z.string(), workflow: z.string().nullable(),
