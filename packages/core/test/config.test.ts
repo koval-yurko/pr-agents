@@ -18,7 +18,7 @@ test("the defaults are the model table and the caps of the PRD", () => {
     capsUsd: { reviewer: 3, steward: 6, approvals: 1 },
     monthlyCapUsd: 40,
     reviewer: { mode: "every_push", tips: true, level: "standard" },
-    steward: { mode: "auto" },
+    steward: { mode: "auto", comments: true },
   });
 });
 
@@ -116,4 +116,13 @@ test("standard keeps the configured models", () => {
 
 test("a bad level is rejected like other bad values", () => {
   assert.throws(() => loadConfig("reviewer: { level: max }", null), (e) => e instanceof ConfigError && /reviewer\.level/.test(e.message));
+});
+
+test("the config has steward.comments true by default", () => {
+  assert.equal(loadConfig(null, null).config.steward.comments, true);
+});
+
+test("PR_AGENTS_CONFIG can turn steward.comments off", () => {
+  const { config } = loadConfig(null, "steward: { comments: false }");
+  assert.deepEqual(config.steward, { mode: "auto", comments: false });
 });

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { guard, type History } from "../src/steward-guard.ts";
-import { stewardPlanSchema, stewardResultSchema } from "../src/steward.ts";
+import { problemSchema, stewardPlanSchema, stewardResultSchema } from "../src/steward.ts";
 import { sampleAttempt, samplePlan, sampleWatch } from "./samples.ts";
 
 const T0 = Date.parse("2026-12-15T10:00:00Z");
@@ -121,4 +121,23 @@ test("the Steward result refuses a commit that is no SHA, and long texts", () =>
 test("the plan has 1 to 10 problems", () => {
   assert.ok(stewardPlanSchema.parse(samplePlan()));
   assert.throws(() => stewardPlanSchema.parse(samplePlan({ problems: [] })));
+});
+
+const commentProblem = {
+  key: "comment:7", label: "review comment in a.ts:3", earlier: [], kind: "comment", threadId: "T1", commentId: 7, newestId: 9,
+  path: "a.ts", line: 3, outdated: false, hunk: "@@ -1 +1 @@", comments: [{ id: 7, author: "ann", body: "rename this" }],
+};
+
+test("problemSchema parses a comment problem", () => {
+  assert.equal(problemSchema.parse(commentProblem).kind, "comment");
+});
+
+test("a comment problem without comments is refused", () => {
+  assert.throws(() => problemSchema.parse({ ...commentProblem, comments: [] }));
+});
+
+test("stewardResultSchema accepts too_large and no_change", () => {
+  for (const answer of ["too_large", "no_change"]) {
+    stewardResultSchema.parse({ problems: [{ key: "k", answer, commit: null, subject: "", text: "t" }] });
+  }
 });
