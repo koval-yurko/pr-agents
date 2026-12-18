@@ -32,6 +32,7 @@ jobs:
       context_artifact_id: ${{ steps.context.outputs.artifact-id }}
       run: ${{ steps.collect.outputs.run }}
       head_sha: ${{ steps.collect.outputs.head_sha }}
+      workflows: ${{ steps.collect.outputs.workflows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -208,6 +209,17 @@ jobs:
           private-key: ${{ secrets.app_key }}
           permission-contents: write
           permission-actions: write
+      # With steward.workflows the push needs this permission. Without it the push of a workflow file fails, and the rest still works.
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: workflows
+        if: inputs.agent == 'steward' && needs.collect.outputs.workflows == 'true'
+        continue-on-error: true
+        with:
+          client-id: ${{ inputs.app_id }} # the App ID works here too
+          private-key: ${{ secrets.app_key }}
+          permission-contents: write
+          permission-actions: write
+          permission-workflows: write
       - run: node pr-agents/packages/core/src/jobs/publish.ts
         env:
           AGENT: ${{ inputs.agent }}
@@ -222,7 +234,7 @@ jobs:
           RESULT_DIR: ${{ github.workspace }}/result
           GITHUB_APP_TOKEN: ${{ steps.app.outputs.token }}
           RESOLVE_TOKEN: ${{ steps.resolve.outputs.token }}
-          SECOND_TOKEN: ${{ steps.push.outputs.token }}
+          SECOND_TOKEN: ${{ steps.workflows.outputs.token || steps.push.outputs.token }}
           SUPABASE_URL: ${{ secrets.supabase_url }}
           SUPABASE_SERVICE_KEY: ${{ secrets.supabase_service_key }}
           LANGFUSE_BASE_URL: ${{ secrets.langfuse_base_url }}

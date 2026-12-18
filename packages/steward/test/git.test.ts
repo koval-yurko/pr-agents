@@ -264,6 +264,24 @@ test("a change in a workflow file is refused, and reset removes it", () => {
   assert.equal(checkout.bundle(join(dir, "..", "none.bundle")), false);
 });
 
+test("with workflows, a change in ci.yml is committed and the thin workflow is refused", () => {
+  const { dir, head } = setup();
+  const checkout = openCheckout(dir, { headSha: head, baseRef: "main" }, { workflows: true });
+  write(dir, CI, "on: pull_request\n");
+  assert.equal(git(dir, "show", `${sha(checkout.commit("fix: ci"))}:${CI}`), "on: pull_request");
+  write(dir, ".github/workflows/pr-agents.yml", "x\n");
+  const result = checkout.commit("fix: thin");
+  assert.ok("refused" in result && result.refused === "workflow", JSON.stringify(result));
+});
+
+test("with workflows, a conflict in ci.yml is not refused for the workflow", () => {
+  const { dir, head } = setup((d) => { write(d, CI, "base\n"); commit(d, "base"); }, (d) => write(d, CI, "head\n"));
+  const checkout = openCheckout(dir, { headSha: head, baseRef: "main" }, { workflows: true });
+  assert.equal(checkout.startMerge().state, "conflict");
+  write(dir, CI, "head\n");
+  assert.ok("sha" in checkout.commitMerge());
+});
+
 test("reset keeps ignored files and removes new ones", () => {
   const { dir, head } = setup();
   const checkout = open(dir, head);

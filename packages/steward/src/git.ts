@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
 import { cleanCheckout } from "../../core/src/checkout.ts";
 import { AUTHOR, CLOSES, MAX_SUBJECT } from "../../core/src/steward.ts";
-import { foreignWorkflows, git as run, isWorkflow, listFiles, pathText } from "../../core/src/steward-git.ts";
+import { foreignWorkflows, git as run, isProtectedWorkflow, isWorkflow, listFiles, pathText } from "../../core/src/steward-git.ts";
 
 /**
  * collision: a new file or folder of the session takes the place of a file that the Platform removed.
@@ -48,7 +48,7 @@ const refused = (kind: Refusal, paths: string[]): Committed => ({ refused: kind,
  * made before the first session: refs, config, hooks, attributes and the index of the checkout never reach a commit.
  * The checkout reads the objects of that folder, and after each step it gets HEAD, the index and its config back.
  */
-export function openCheckout(dir: string, pr: { headSha: string; baseRef: string }, o: { author?: Person } = {}): Checkout {
+export function openCheckout(dir: string, pr: { headSha: string; baseRef: string }, o: { author?: Person; workflows?: boolean } = {}): Checkout {
   const own = join(mkdtempSync(join(tmpdir(), "steward-git-")), "repo");
   const shown = join(dir, ".git");
   const base = run(dir, ["rev-parse", "--verify", `refs/remotes/origin/${pr.baseRef}^{commit}`]).trim();
@@ -164,7 +164,7 @@ export function openCheckout(dir: string, pr: { headSha: string; baseRef: string
       }
     }
     const sha = git(["commit-tree", tree, ...parents.flatMap((p) => ["-p", p]), "-F", "-"], Buffer.from(message)).trim();
-    const foreign = foreignWorkflows(own, sha, allowed);
+    const foreign = foreignWorkflows(own, sha, allowed, { allowWorkflows: o.workflows });
     if (foreign.length) return refused("workflow", foreign);
     return { sha };
   };
@@ -213,7 +213,7 @@ export function openCheckout(dir: string, pr: { headSha: string; baseRef: string
       const { tree, conflicts } = merge;
       const back = new Set(removed.map((r) => r.slice(r.indexOf("\t") + 1)));
       const hidden = conflicts.filter((p) => back.has(p) || basename(p) === "AGENTS.md");
-      const workflows = conflicts.filter(isWorkflow);
+      const workflows = conflicts.filter(o.workflows ? (p) => isProtectedWorkflow(p) : isWorkflow);
       if (workflows.length) return refused("workflow", workflows.map(pathText));
       const result = save(`${mergeSubject(pr.baseRef)}\n`, [last, base], [pr.headSha, base]);
       if (!("sha" in result)) return result;

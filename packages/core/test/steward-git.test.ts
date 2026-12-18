@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { InvalidResult } from "../src/publish-validate.ts";
 import { AUTHOR, LIMITS, type Problem, type StewardResult } from "../src/steward.ts";
-import { checkBundle, foreignWorkflows, type PushJob, pushHead, git as safeGit } from "../src/steward-git.ts";
+import { checkBundle, foreignWorkflows, isProtectedWorkflow, type PushJob, pushHead, git as safeGit } from "../src/steward-git.ts";
 
 const dirs: string[] = [];
 after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -46,6 +46,24 @@ test("a changed, new, renamed or deleted workflow file is foreign", () => {
   assert.deepEqual(foreign({ [CI]: "a", ".github/workflows/ü \n.yml": "n", ".github/workflows/sub/x": "n" }), [".github/workflows/sub/x", ".github/workflows/ü \n.yml"]);
   assert.deepEqual(foreign({ ".github/workflows/new.yml": "a" }), [CI, ".github/workflows/new.yml"]);
   assert.deepEqual(foreign({ "src/a.ts": "1" }), [CI]);
+});
+
+test("isProtectedWorkflow", () => {
+  for (const p of [".github", ".github/workflows", ".github/workflows/pr-agents.yml", ".GitHub/Workflows/PR-Agents.YML", ".github/workflows/pr-agents.yaml"]) assert.ok(isProtectedWorkflow(p), p);
+  for (const p of [CI, ".github/dependabot.yml", ".github/workflows/pr-agents.yml.bak"]) assert.ok(!isProtectedWorkflow(p), p);
+});
+
+test("checkBundle with workflows allows other workflow files, never the protected paths", () => {
+  const THIN = ".github/workflows/pr-agents.yml";
+  const run = (files: (s: ReturnType<typeof scenario>) => Files, workflows: boolean) => {
+    const s = scenario();
+    const c = make(s.work, files(s), [s.head], "fix: x", BOT);
+    return checkBundle({ ...s.job(c, [check("a")], [fixed("a", c)]), workflows });
+  };
+  assert.equal(run((s) => ({ ...s.files, [CI]: "evil" }), true).length, 1);
+  assert.throws(() => run((s) => ({ ...s.files, [CI]: "evil" }), false), /workflow/);
+  assert.throws(() => run((s) => ({ ...s.files, [THIN]: "evil" }), true), /changes a workflow file/);
+  assert.throws(() => run((s) => ({ ...s.files, ".github/workflows": { mode: "120000", text: "src" } }), true), /workflow/);
 });
 
 test("a link in the place of the workflow folder is foreign", () => {
@@ -135,7 +153,7 @@ function scenario(headRef = "feat") {
     dirs.push(workDir);
     return {
       workDir, bundle: tip ? bundle : join(work, "missing.bundle"), remote: { url, token: null }, headRef, headSha: head, baseRef: "main",
-      plan: { problems, rules: [], pushesInRow: 0, startedAt: "2026-12-15T11:00:00.000Z" }, result: { problems: answers },
+      plan: { problems, rules: [], pushesInRow: 0, startedAt: "2026-12-15T11:00:00.000Z" }, result: { problems: answers }, workflows: false,
     };
   };
   return { work, url, root, old, base, pr, head, files: { ...files, "a.txt": "2" } as Files, job };

@@ -77,13 +77,14 @@ function fake(steps: Step[], dir: string) {
   return { oc, asked };
 }
 
-async function run(problems: Problem[], steps: Step[], o: { base?: (dir: string) => void; feat?: (dir: string) => void; now?: () => number; rules?: StewardPlan["rules"]; resultDir?: string } = {}) {
+async function run(problems: Problem[], steps: Step[], o: { base?: (dir: string) => void; feat?: (dir: string) => void; now?: () => number; rules?: StewardPlan["rules"]; resultDir?: string; workflows?: boolean } = {}) {
   const { dir, head } = setup(o.base, o.feat);
   const resultDir = o.resultDir ?? temp();
   const plan: StewardPlan = { problems, rules: o.rules ?? [], pushesInRow: 0, startedAt: "2026-12-15T11:00:00.000Z" };
   const context = sampleContext({
     agent: "steward", trigger: "pr_pushed", command: null, commentText: "", commentId: null, input: plan,
     pr: { ...sampleContext().pr, title: "Add feat", body: "PR BODY", headSha: head, baseRef: "main" },
+    config: { ...sampleContext().config, steward: { ...sampleContext().config.steward, workflows: o.workflows ?? false } },
   });
   const { oc, asked } = fake(steps, dir);
   const result = await runSteward(context, oc, dir, resultDir, { now: o.now });
@@ -182,6 +183,18 @@ test("a fix in a workflow file becomes an explanation", async () => {
   assert.deepEqual([workflow!.answer, workflow!.commit], ["cannot_fix", null]);
   assert.equal(workflow!.text, `The fix needs a change in a workflow file, and I do not change these files: ${CI}. Run the workflow on PRs.`);
   assert.equal(other!.answer, "not_ours");
+});
+
+test("with workflows, ci.yml is fixed and the thin workflow is never changed", async () => {
+  const THIN = ".github/workflows/pr-agents.yml";
+  const { result } = await run([check("a"), check("b")], [
+    (d) => { write(d, CI, "on: pull_request\n"); return answer("fixed", "ci: run on PRs", "x"); },
+    (d) => { write(d, THIN, "x\n"); return answer("fixed", "ci: thin", "Change it."); },
+  ], { workflows: true });
+  const [ci, thin] = result.problems;
+  assert.equal(ci!.answer, "fixed");
+  assert.deepEqual([thin!.answer, thin!.commit], ["cannot_fix", null]);
+  assert.ok(thin!.text.startsWith("The fix needs a change in `.github/workflows/pr-agents.yml`, the workflow that starts the Steward, and I never change it"), thin!.text);
 });
 
 test("a clean merge uses no session", async () => {

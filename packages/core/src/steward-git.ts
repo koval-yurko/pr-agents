@@ -39,16 +39,25 @@ export function listFiles(dir: string, commit: string): Map<string, string> {
 /** Also the folder itself, because a link or a submodule can take its place. */
 export const isWorkflow = (path: string): boolean => /^\.github(\/workflows(\/|$)|$)/i.test(path);
 
-/** Paths in .github/workflows/ whose content in `commit` is in none of the `allowed` commits. A missing file is a content too. */
-export function foreignWorkflows(dir: string, commit: string, allowed: string[]): string[] {
+/** The thin workflow starts the Steward. With steward.workflows, these paths stay protected: the folders can be replaced by a link. */
+export const THIN_WORKFLOW = ".github/workflows/pr-agents.yml";
+export const isProtectedWorkflow = (path: string): boolean => /^\.github(\/workflows(\/pr-agents\.ya?ml)?)?$/i.test(path);
+
+/**
+ * Paths in .github/workflows/ whose content in `commit` is in none of the `allowed` commits. A missing file is a content too.
+ * With `allowWorkflows`, only the protected paths count.
+ */
+export function foreignWorkflows(dir: string, commit: string, allowed: string[], o: { allowWorkflows?: boolean } = {}): string[] {
   const [now, ...others] = [commit, ...allowed].map((c) => listFiles(dir, c));
-  const paths = new Set([now, ...others].flatMap((files) => [...files.keys()].filter(isWorkflow)));
+  const paths = new Set([now, ...others].flatMap((files) => [...files.keys()].filter(o.allowWorkflows ? isProtectedWorkflow : isWorkflow)));
   return [...paths].filter((path) => !others.some((files) => files.get(path) === now.get(path))).sort().map(pathText);
 }
 
 export interface Remote { url: string; token: string | null }
 export interface PushJob {
   workDir: string; bundle: string; remote: Remote; headRef: string; headSha: string; baseRef: string; plan: StewardPlan; result: StewardResult;
+  /** steward.workflows: the Steward may change workflow files, except the protected paths. */
+  workflows: boolean;
 }
 
 const REPO = "steward.git";
@@ -152,7 +161,7 @@ export function checkBundle(job: PushJob, run: typeof git = git): { sha: string;
       allowed = [headSha, base];
     }
     // Each commit, not only the last: a commit in between also runs its workflows when somebody checks it out in CI.
-    const foreign = foreignWorkflows(dir, sha, allowed);
+    const foreign = foreignWorkflows(dir, sha, allowed, { allowWorkflows: job.workflows });
     if (foreign.length) throw new InvalidResult(`the commit ${sha} changes a workflow file: ${foreign.join(", ")}`);
     if (message.search(SKIP_CI) >= 0) throw new InvalidResult(`the message of the commit ${sha} makes GitHub skip CI`);
     // A body can add co-authors or other trailers, so only the 1 line that the job makes is allowed.

@@ -57,12 +57,13 @@ test("contents: write is asked for 4 times: nightly, resolve, push and dispatch,
     ["prepare", "nightly", NIGHTLY_IF, { "permission-contents": "write", "permission-pull-requests": "write" }],
     ["publish", "resolve", "inputs.agent == 'reviewer'", { "permission-contents": "write" }],
     ["publish", "push", "inputs.agent == 'steward'", { "permission-contents": "write", "permission-actions": "write" }],
+    ["publish", "workflows", "inputs.agent == 'steward' && needs.collect.outputs.workflows == 'true'", { "permission-contents": "write", "permission-actions": "write", "permission-workflows": "write" }],
   ]);
   // An installation without the new permission must not stop the review.
   assert.equal(writers[2]!.step["continue-on-error"], true);
   const users = (id: string) => jobs.flatMap((j) => j.steps ?? []).filter((s) => JSON.stringify(s).includes(`steps.${id}.`)).map((s) => s.env);
   assert.deepEqual(users("resolve").map((e) => e.RESOLVE_TOKEN), ["${{ steps.resolve.outputs.token }}"]);
-  assert.deepEqual(users("push").map((e) => [e.SECOND_TOKEN, e.RESOLVE_TOKEN]), [["${{ steps.push.outputs.token }}", "${{ steps.resolve.outputs.token }}"]]);
+  assert.deepEqual(users("push").map((e) => [e.SECOND_TOKEN, e.RESOLVE_TOKEN]), [["${{ steps.workflows.outputs.token || steps.push.outputs.token }}", "${{ steps.resolve.outputs.token }}"]]);
   // A token without a list of permissions gets all permissions of the App.
   for (const token of jobs.flatMap(tokens)) assert.notDeepEqual(asked(token), {});
 });
@@ -85,6 +86,7 @@ test("agent and publish do not start when collect found no work", () => {
   const { collect, agent, publish } = execute.jobs;
   assert.deepEqual(collect.outputs, {
     context_artifact_id: "${{ steps.context.outputs.artifact-id }}", run: "${{ steps.collect.outputs.run }}", head_sha: "${{ steps.collect.outputs.head_sha }}",
+    workflows: "${{ steps.collect.outputs.workflows }}",
   });
   const step = collect.steps.find((s: any) => s.id === "collect");
   assert.equal(step.env.RUN_ID, "${{ inputs.run_id }}");
@@ -418,4 +420,15 @@ test("the steward job runs on schedule and workflow_dispatch and for its own dis
 test("the approvals job runs for none of schedule, workflow_dispatch and repository_dispatch", () => {
   for (const name of ["schedule", "workflow_dispatch"]) assert.equal(runs("approvals", { ...repo, event_name: name, event: {} }), false, name);
   for (const action of ["pr-agents-steward", "pr-agents-judge", "pr-agents-retry"]) assert.equal(runs("approvals", dispatch(action)), false, action);
+});
+
+test("the publish job gets a workflows token only for the Steward with steward.workflows, and falls back to the push token", () => {
+  const step = execute.jobs.publish.steps.find((s: any) => s.id === "workflows");
+  assert.match(step.if, /inputs\.agent == 'steward'/);
+  assert.match(step.if, /needs\.collect\.outputs\.workflows == 'true'/);
+  assert.equal(step["continue-on-error"], true);
+  for (const p of ["contents", "actions", "workflows"]) assert.equal(step.with[`permission-${p}`], "write");
+  const env = execute.jobs.publish.steps.find((s: any) => s.run?.includes("jobs/publish.ts")).env;
+  assert.equal(env.SECOND_TOKEN, "${{ steps.workflows.outputs.token || steps.push.outputs.token }}");
+  assert.ok(execute.jobs.collect.outputs.workflows);
 });

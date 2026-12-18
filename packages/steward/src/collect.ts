@@ -5,6 +5,7 @@ import { contextPr, type GitHub, type PrData } from "../../core/src/github.ts";
 import type { Collected, CollectTools } from "../../core/src/handlers.ts";
 import { canWrite, optedOut } from "../../core/src/route.ts";
 import { unwatchedWorkflows } from "../../core/src/stale-list.ts";
+import { THIN_WORKFLOW } from "../../core/src/steward-git.ts";
 import { guard, isAttempt } from "../../core/src/steward-guard.ts";
 import { followsOf, names, renderLimit, renderStatus, renderStopped, withSkipped } from "../../core/src/steward-render.ts";
 import { type AttemptRow, LIMITS, type Problem, type SignalRow, STEWARD_RULES, type StewardPlan, type Watch, WATCH_LABEL, WORK_LABEL } from "../../core/src/steward.ts";
@@ -24,7 +25,6 @@ const MAX_EARLIER = 10;
 const MAX_LABEL = 200;
 const MAX_TITLE = 500;
 const MAX_TEXT = 10_000;
-const THIN_WORKFLOW = ".github/workflows/pr-agents.yml";
 
 const BLOCKED = { limit: "my attempts did not solve it", explained: "I explained it in a comment", reverted: "a person reverted my fix" };
 const PAUSED = {
