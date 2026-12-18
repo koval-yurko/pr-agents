@@ -9,8 +9,8 @@ import { loadStewardCases, replaySteward, scoreStewardCase, type StewardCaseResu
 
 test("the Steward cases load and are valid", () => {
   const cases = loadStewardCases();
-  assert.equal(cases.length, 4);
-  assert.deepEqual(cases.map((c) => c.problems.map((p) => p.kind)), [["check"], ["check"], ["finding"], ["conflict"]]);
+  assert.equal(cases.length, 7);
+  assert.deepEqual(cases.map((c) => c.problems.map((p) => p.kind)), [["check"], ["check"], ["finding"], ["conflict"], ["comment"], ["comment"], ["comment"]]);
   for (const c of cases) {
     assert.ok(c.problems.length >= 1 && c.problems.length <= 10);
     assert.deepEqual(Object.keys(c.expected).sort(), c.problems.map((p) => p.key).sort());

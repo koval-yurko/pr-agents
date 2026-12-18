@@ -163,7 +163,7 @@ test("a Steward replay with errors in all cases fails and saves no baseline on p
 test("the Steward summary says passed cases, not bugs", async () => {
   const f = fakes(sMaster());
   const out = await runGate({ ...stewardInput, ...f, results: sResults(fail("steward-1-failing-test")), rerun: [fail("steward-1-failing-test")] });
-  assert.match(out.summary, /passed 3 of 4 cases, master passed 4/);
+  assert.match(out.summary, /passed 6 of 7 cases, master passed 7/);
   assert.doesNotMatch(out.summary, /bugs/);
   assert.doesNotMatch(out.summary, /Langfuse|pr-agents-reviewer/);
 });
