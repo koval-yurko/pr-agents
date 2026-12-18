@@ -25,7 +25,7 @@ export const PERMISSIONS: PermissionRule[] = [
 ];
 
 const replySchema = z.object({
-  answer: z.enum(["fixed", "already_fixed", "flaky", "not_ours", "cannot_fix", "too_large", "no_change"]),
+  answer: z.enum(["fixed", "already_fixed", "flaky", "not_ours", "cannot_fix", "too_large", "no_change", "steering", "skipped"]),
   subject: z.string(),
   text: z.string(),
 });
@@ -80,6 +80,8 @@ export async function runSteward(context: RunContext, oc: Runner, dir: string, r
   };
 
   let stopped = false;
+  /** The steering of the PR. An instruction that answers steering in this run sets it for the later sessions. */
+  let steering = plan.steering;
   const fix = async (problem: Problem): Promise<Row> => {
     let conflict: ConflictFiles | undefined;
     if (problem.kind === "conflict") {
@@ -91,7 +93,7 @@ export async function runSteward(context: RunContext, oc: Runner, dir: string, r
     let answer: string;
     try {
       answer = await oc.ask({
-        name: `fix ${problem.key}`, model: config.models.steward, prompt: fixPrompt(context, plan, problem, conflict, runCommits()), permissions: PERMISSIONS, deadline,
+        name: `fix ${problem.key}`, model: config.models.steward, prompt: fixPrompt(context, { ...plan, steering }, problem, conflict, runCommits()), permissions: PERMISSIONS, deadline,
       });
     } catch (e) {
       checkout.reset();
@@ -110,12 +112,14 @@ export async function runSteward(context: RunContext, oc: Runner, dir: string, r
     const subject = CONVENTIONAL.test(cleaned) ? cleaned : cleanSubject(`fix: ${problem.label}`);
     const { text } = reply;
     if (reply.answer === "fixed") {
-      return conflict ? saved(problem, checkout.commitMerge(), mergeSubject(pr.baseRef), text) : saved(problem, checkout.commit(subject, problem.kind === "comment" ? { files: LIMITS.commentFiles, lines: LIMITS.commentLines } : undefined), subject, text);
+      return conflict ? saved(problem, checkout.commitMerge(), mergeSubject(pr.baseRef), text) : saved(problem, checkout.commit(subject, problem.kind === "comment" || problem.kind === "instruction" ? { files: LIMITS.commentFiles, lines: LIMITS.commentLines } : undefined), subject, text);
     }
     checkout.reset();
     let kind: Answer = reply.answer;
     if (kind === "already_fixed" && !checkout.commits.length) kind = "cannot_fix";
-    if ((kind === "too_large" || kind === "no_change") && problem.kind !== "comment") kind = "cannot_fix";
+    if ((kind === "too_large" || kind === "no_change") && problem.kind !== "comment" && problem.kind !== "instruction") kind = "cannot_fix";
+    if (kind === "steering" && problem.kind !== "instruction") kind = "cannot_fix";
+    if (kind === "skipped" && (problem.kind === "instruction" || problem.kind === "conflict" || !steering)) kind = "cannot_fix";
     if (kind === "flaky" && !(problem.kind === "check" && problem.jobIds.length)) kind = "cannot_fix";
     return row(problem, kind, { subject, text });
   };
@@ -131,7 +135,9 @@ export async function runSteward(context: RunContext, oc: Runner, dir: string, r
       continue;
     }
     try {
-      problems.push(await fix(problem));
+      const done = await fix(problem);
+      problems.push(done);
+      if (problem.kind === "instruction" && done.answer === "steering") steering = { id: problem.commentId, text: problem.text };
     } catch (e) {
       // Only a Git step of code throws here. The commits before it and their bundle stay.
       console.warn(`::warning::A Git step failed: ${(e as Error).message.replaceAll("\n", " ")}`);

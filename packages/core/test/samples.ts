@@ -63,7 +63,7 @@ export const reviewContext = (input: Partial<ReviewInput> = {}, over: Partial<Ru
 });
 
 export const sampleWatch = (over: Partial<Watch> = {}): Watch => ({
-  status: "watching", by_person: false, person_at: "2026-12-15T10:00:00Z", person_sha: null, fix_at: "2026-12-15T10:00:00Z", comment_id: null, ...over,
+  status: "watching", by_person: false, person_at: "2026-12-15T10:00:00Z", person_sha: null, fix_at: "2026-12-15T10:00:00Z", comment_id: null, instruction: null, instruction_id: null, ...over,
 });
 
 export const sampleAttempt = (over: Partial<AttemptRow> = {}): AttemptRow => ({

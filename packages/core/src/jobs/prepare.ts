@@ -132,8 +132,8 @@ export async function prepare(input: PrepareInput): Promise<Record<string, strin
   if (stewardPath) {
     const watch = await steward.store.watch(input.repo, pr.number);
     const d = decideSteward({
-      event: { trigger, arg: command?.arg ?? null, isFix: command?.name === "fix", isStop: command?.name === "stop", pushSha: push?.after ?? null },
-      pr, watch: watch ?? "none", steward: config?.steward ?? { mode: "auto", comments: true }, actorPermission, authorPermission,
+      event: { trigger, arg: command?.arg ?? null, isFix: command?.name === "fix", isStop: command?.name === "stop", pushSha: push?.after ?? null, commentId: byComment ? payload.comment.id : null },
+      pr, watch: watch ?? "none", steward: config?.steward ?? { mode: "auto", comments: true, checks: true, findings: true }, actorPermission, authorPermission,
     });
     if (d.act === "run" && !handler) {
       if (byComment) await gh.comment(pr.number, `\`@pr-agents ${command!.name}\` is not available yet.`);

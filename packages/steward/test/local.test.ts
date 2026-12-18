@@ -8,7 +8,7 @@ import { ACTIONS_APP_ID, type RawChecks } from "../../core/src/checks.ts";
 import { encodeFindingMarker } from "../../core/src/findings.ts";
 import type { GitHub, PrData } from "../../core/src/github.ts";
 import type { Runner, withOpenCode } from "../../core/src/opencode.ts";
-import { type Problem, type StewardPlan, stewardPlanSchema } from "../../core/src/steward.ts";
+import { LIMITS, type Problem, type StewardPlan, stewardPlanSchema } from "../../core/src/steward.ts";
 import { sampleState } from "../../core/test/samples.ts";
 import { LOCAL_ENV, localProblems, main, ownAppIds, stewardContext, stewardLocal } from "../src/local.ts";
 
@@ -97,7 +97,7 @@ test("stewardContext makes a valid Steward command context", () => {
   const c = stewardContext({ repo: "o/r", baseSha, baseRef: "main", headSha, title: "t", body: "", plan });
   assert.equal(c.agent, "steward");
   assert.equal(c.pr.baseRef, "main");
-  assert.deepEqual(stewardPlanSchema.parse(c.input), plan);
+  assert.deepEqual(stewardPlanSchema.parse(c.input), { ...plan, stewardRules: null, steering: null, skipped: [] });
 });
 
 const NOW = new Date("2026-12-15T10:30:00Z");
@@ -296,4 +296,24 @@ test("main prints the reply that publish would post for a comment, and that noth
   const text = lines.join("\n");
   assert.match(text, new RegExp(`Reply in the thread:\\nDone in \`${sha}\`: Renamed x\\.\\nTo undo: \`git revert ${sha}\`, then push\\.`));
   assert.match(text, /Nothing was posted\./);
+});
+
+test("stewardLocal plans .pr-agents/steward.md of the base commit, null without the file, cut at the limit", async () => {
+  const run = async (setup: (dir: string) => void) => {
+    const { dir } = repo();
+    git(dir, "checkout", "-q", "main");
+    write(dir, "b.ts", "base\n");
+    setup(dir);
+    const baseSha = commit(dir);
+    git(dir, "checkout", "-q", "-b", "feat2");
+    write(dir, "a.ts", "3\n");
+    write(dir, ".pr-agents/steward.md", "from the PR\n");
+    const headSha = commit(dir);
+    git(dir, "checkout", "-q", "main");
+    const r = await stewardLocal({ repoDir: dir, baseSha, baseRef: "main", headSha, problems: [checkProblem], modelApiKey: "k", withOpenCode: fake });
+    return (r.context.input as StewardPlan).stewardRules;
+  };
+  assert.equal(await run((d) => write(d, ".pr-agents/steward.md", "Never touch src/legacy.\n")), "Never touch src/legacy.\n");
+  assert.equal(await run(() => {}), null);
+  assert.equal((await run((d) => write(d, ".pr-agents/steward.md", "a".repeat(LIMITS.stewardRulesBytes + 50))))?.length, LIMITS.stewardRulesBytes);
 });

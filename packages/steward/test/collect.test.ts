@@ -547,3 +547,131 @@ test("people without write access never reach the plan", async () => {
   const s = setup({ humanThreads: [human(5)], permissions: { ann: "read" } });
   assert.equal(await s.plan(), null);
 });
+
+const ikey = (id: number) => `instruction:${id}`;
+const irow = (id: number, result: AttemptRow["result"], over: Partial<AttemptRow> = {}) =>
+  sampleAttempt({ key: ikey(id), kind: "instruction", result, instruction_id: id, commit_sha: result === "pushed" ? "d".repeat(40) : null, text: "t", created_at: "2026-12-15T10:01:00Z", ...over });
+const withInstruction = (id = 31, over: Partial<Watch> = {}): Partial<Watch> => ({ instruction: "use named exports", instruction_id: id, ...over });
+const green = () => [raw(reviewed)];
+
+test("an open instruction is the first problem", async () => {
+  const s = setup({ watch: withInstruction(), checks: [raw(reviewed, run("test", { conclusion: "failure" }))], history: { attempts: [irow(31, "failed", { run_id: "r0" })] } });
+  const out = await s.plan();
+  assert.deepEqual(keys(out), [ikey(31), key("test")]);
+  const p = out!.plan.problems[0]!;
+  assert.equal(p.label, "your instruction");
+  assert.deepEqual(p.kind === "instruction" && [p.commentId, p.text], [31, "use named exports"]);
+  assert.deepEqual(p.earlier.map((e) => e.result), ["failed"]);
+});
+
+test("an answered change instruction is not planned again", async () => {
+  for (const result of ["pushed", "explained"] as const) {
+    assert.equal(await setup({ watch: withInstruction(), checks: green(), history: { attempts: [irow(31, result)] } }).plan(), null);
+  }
+});
+
+test("a failed instruction is planned again until the limit of 3", async () => {
+  const rows = (n: number) => Array.from({ length: n }, (_, i) => irow(31, "failed", { run_id: `r${i}`, created_at: `2026-12-15T10:0${i + 1}:00Z` }));
+  assert.deepEqual(keys(await setup({ watch: withInstruction(), checks: green(), history: { attempts: rows(2) } }).plan()), [ikey(31)]);
+  assert.equal(await setup({ watch: withInstruction(), checks: green(), history: { attempts: rows(3) } }).plan(), null);
+});
+
+test("a conflict stays the only problem, and the instruction waits", async () => {
+  assert.deepEqual(keys(await setup({ watch: withInstruction(), mergeable: false }).plan()), ["conflict"]);
+});
+
+test("a steering instruction is active", async () => {
+  const s = setup({ watch: withInstruction(), checks: [raw(reviewed, run("test", { conclusion: "failure" }))], history: { attempts: [irow(31, "steering")] } });
+  const out = await s.plan();
+  assert.deepEqual(keys(out), [key("test")]);
+  assert.deepEqual(out!.plan.steering, { id: 31, text: "use named exports" });
+  assert.match(s.args("status")[0]![2], /\*\*Instruction:\*\* use named exports/);
+  // A new instruction ends the old steering (Review Focus 1): its row has the old key. `fix` without a text too (Review Focus 2).
+  for (const watch of [withInstruction(32), { instruction: null, instruction_id: null }]) {
+    const out2 = await setup({ watch, checks: green(), history: { attempts: [irow(31, "steering")] } }).plan();
+    assert.equal(out2?.plan.steering ?? null, null);
+    assert.deepEqual(out2 && keys(out2), watch.instruction_id === 32 ? [ikey(32)] : null);
+  }
+});
+
+test("a skipped problem is left out under the same instruction, and comes back after a new one or after fix", async () => {
+  const failing = [raw(reviewed, run("test", { conclusion: "failure" }))];
+  const rows = [irow(31, "steering"), irow(31, "skipped", { key: key("test"), kind: "check" })];
+  const s = setup({ watch: withInstruction(), checks: failing, history: { attempts: rows } });
+  assert.equal(await s.plan(), null);
+  assert.equal(now(s), "waiting: I found no merge conflict, no failing check and no open Important finding; skipped by the instruction: check `test`");
+  assert.deepEqual(keys(await setup({ watch: withInstruction(32), checks: failing, history: { attempts: rows } }).plan()), [ikey(32), key("test")]);
+  assert.deepEqual(keys(await setup({ watch: { instruction: null, instruction_id: null }, checks: failing, history: { attempts: rows } }).plan()), [key("test")]);
+});
+
+test("the toggles checks and findings leave out their problems, and the instruction still works", async () => {
+  const failing = [raw(reviewed, run("test", { conclusion: "failure" }))];
+  const off = (s: ReturnType<typeof setup>, ...k: ("checks" | "findings")[]) => (k.forEach((n) => (s.context.config.steward[n] = false)), s);
+  assert.equal(await off(setup({ mergeable: false, checks: failing }), "checks").plan(), null);
+  assert.deepEqual(keys(await off(setup({ checks: failing, threads: [thread("a")] }), "checks").plan()), ["finding:aaaaaaaaaaaa"]);
+  const f = off(setup({ checks: failing, threads: [thread("a")] }), "findings");
+  assert.deepEqual(keys(await f.plan()), [key("test")]);
+  assert.equal(f.opened.length, 0);
+  // All toggles off: no wait for the review, and the instruction is planned.
+  const all = off(setup({ watch: withInstruction(), mergeable: false, checks: [raw()], threads: [thread("a")] }), "checks", "findings");
+  all.context.config.steward.comments = false;
+  assert.deepEqual(keys(await all.plan()), [ikey(31)]);
+  assert.deepEqual(all.waits, []);
+});
+
+test(".pr-agents/steward.md comes from the default branch, is cut at 20 KB, and is named in the status", async () => {
+  const reads: string[] = [];
+  const file = (text: string | null) => ({ defaultBranchFile: async (p: string) => (reads.push(p), p === ".pr-agents/steward.md" ? text : p.endsWith(".yml") ? "" : `text of ${p}`) });
+  const a = setup({ watch: withInstruction(), checks: green(), gh: file("# rules\n") });
+  assert.equal((await a.plan())!.plan.stewardRules, "# rules\n");
+  assert.ok(reads.includes(".pr-agents/steward.md"));
+  // A PR that adds or changes the file does not change the rules (Review Focus 5): the read is of the default branch only.
+  const b = setup({ watch: withInstruction(), checks: green(), gh: { ...file("main rules"), changedPaths: async () => [".pr-agents/steward.md"] } });
+  assert.equal((await b.plan())!.plan.stewardRules, "main rules");
+  assert.match(b.args("status")[0]![2], /I follow these instruction files: `\.pr-agents\/steward\.md`, `CLAUDE\.md`\./);
+  const none = setup({ watch: withInstruction(), checks: green(), gh: file(null) });
+  const out = await none.plan();
+  assert.equal(out!.plan.stewardRules, null);
+  assert.match(none.args("status")[0]![2], /I follow these instruction files: `CLAUDE\.md`\./);
+  const big = setup({ watch: withInstruction(), checks: green(), gh: file("é".repeat(20 * 1024)) });
+  assert.equal(Buffer.byteLength((await big.plan())!.plan.stewardRules!), 20 * 1024);
+});
+
+test("each wait follows its own toggle", async () => {
+  const failing = run("test", { conclusion: "failure" });
+  const a = setup({ checks: [raw(failing)] });
+  a.context.config.steward.findings = false;
+  assert.deepEqual(keys(await a.plan()), [key("test")]);
+  assert.deepEqual(a.waits, []);
+  const b = setup({ checks: [raw(reviewed, run("build", running))] });
+  b.context.config.steward.checks = false;
+  assert.equal(await b.plan(), null);
+  assert.ok(!/waiting for the checks/.test(now(b)));
+});
+
+test("with all toggles off, the instruction and the comment problems are planned", async () => {
+  const s = setup({ watch: withInstruction(), checks: [raw()], humanThreads: [human(5)], mergeable: false });
+  s.context.config.steward.checks = false;
+  s.context.config.steward.findings = false;
+  assert.deepEqual(keys(await s.plan()), [ikey(31), "comment:5"]);
+});
+
+test("a failing read of the rules still posts the status, and the plan fails as before", async () => {
+  const s = setup({ gh: { defaultBranchFile: async (p: string) => { if (p.endsWith(".yml")) return ""; throw new Error("502"); } } });
+  assert.equal(await s.plan(), null);
+  assert.equal(s.args("status").length, 1);
+  assert.doesNotMatch(s.args("status")[0]![2], /instruction files/);
+});
+
+test("a skipped row for the conflict never leaves the conflict out", async () => {
+  const rows = [irow(31, "steering"), irow(31, "skipped", { key: "conflict", kind: "conflict" })];
+  assert.deepEqual(keys(await setup({ watch: withInstruction(), mergeable: false, history: { attempts: rows } }).plan()), ["conflict"]);
+});
+
+test("a skipped row counts only while its steering is active", async () => {
+  const failing = [raw(reviewed, run("test", { conclusion: "failure" }))];
+  const rows = [irow(31, "dropped"), irow(31, "skipped", { key: key("test"), kind: "check" })];
+  const s = setup({ watch: withInstruction(), checks: failing, history: { attempts: rows } });
+  assert.deepEqual(keys(await s.plan()), [ikey(31), key("test")]);
+  assert.doesNotMatch(now(s), /skipped by the instruction/);
+});

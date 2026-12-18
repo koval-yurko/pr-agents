@@ -227,7 +227,7 @@ export function openStore(url: string, key: string, timeoutMs = 5_000): Store {
     },
     async watch(repo, pr) {
       const rows = await call<Watch[]>("watch read", (db) => db.from("steward_watches")
-        .select("status,by_person,person_at,person_sha,fix_at,comment_id").eq("repo", repo).eq("pr", pr) as PromiseLike<{ data: Watch[]; error: unknown }>);
+        .select("status,by_person,person_at,person_sha,fix_at,comment_id,instruction,instruction_id").eq("repo", repo).eq("pr", pr) as PromiseLike<{ data: Watch[]; error: unknown }>);
       return rows && (rows[0] ?? "none");
     },
     // A merge upsert writes only the given columns, so the other fields of an existing row stay.

@@ -1,15 +1,24 @@
 import { plainText, safeText } from "./review-render.ts";
-import { LIMITS, WATCH_LABEL } from "./steward.ts";
+import { LIMITS, type StewardPlan, STEWARD_RULES, WATCH_LABEL } from "./steward.ts";
 
 const RESTART = "comment `@pr-agents fix`";
 /** 1 line that keeps code spans. The start of the line must be our own text, so that no code block can open. */
 const line = (text: string): string => safeText(text.replace(/\s+/g, " "));
 
-export function renderStatus(s: { now: string; pushesInRow: number; unwatched: string[] }): string {
+const MAX_NAMES = 10;
+export const names = (all: string[]): string => all.slice(0, MAX_NAMES).join(", ") + (all.length > MAX_NAMES ? ` and ${all.length - MAX_NAMES} more` : "");
+/** The text of "Now" with the problems that the instruction left out. */
+export const withSkipped = (text: string, skipped: string[]): string => (skipped.length ? `${text}; skipped by the instruction: ${names(skipped)}` : text);
+/** The instruction files of a plan, in the order of the prompt. */
+export const followsOf = (plan: Pick<StewardPlan, "stewardRules" | "rules">): string[] => [...(plan.stewardRules == null ? [] : [STEWARD_RULES]), ...plan.rules.map((r) => r.path)];
+
+export function renderStatus(s: { now: string; pushesInRow: number; unwatched: string[]; follows?: string[]; steering?: string | null }): string {
   return [
     "## PR Steward", "",
     "I watch this PR. I fix failing checks, merge conflicts and Important review findings, and I push the fixes to this branch.",
     `To stop me, comment \`@pr-agents stop\` or remove the label \`${WATCH_LABEL}\`.`, "",
+    ...(s.follows?.length ? [`I follow these instruction files: ${s.follows.map((f) => `\`${f}\``).join(", ")}.`, ""] : []),
+    ...(s.steering ? [line(`**Instruction:** ${s.steering}`), ""] : []),
     line(`**Now:** ${s.now}`),
     `**Pushes since the last push by a person:** ${s.pushesInRow} of ${LIMITS.inRow}`,
     ...(s.unwatched.length ? ["", `I do not see when these CI workflows end, because \`pr-agents.yml\` does not list them under \`workflow_run\`: ${s.unwatched.map(plainText).join(", ")}`] : []),
@@ -54,6 +63,14 @@ export function renderCommentReply(r: { answer: "fixed"; sha: string; text: stri
     case "too_large": return ["I did not change the code. This is larger than a small fix.", text].filter(Boolean).join("\n\n");
     default: return text || "I made no change.";
   }
+}
+
+/** The 1 new PR comment that answers an instruction. */
+export function renderInstructionReply(instruction: string, r: Parameters<typeof renderCommentReply>[0] | { answer: "steering"; text: string }): string {
+  const body = r.answer === "steering"
+    ? ["I follow this instruction in the next runs on this PR, until a new `@pr-agents fix`.", safeText(r.text).trim()].filter(Boolean).join("\n\n")
+    : renderCommentReply(r);
+  return [`**Your instruction:** ${safeText(instruction)}`, body].filter(Boolean).join("\n\n");
 }
 
 export function renderLimit(p: { kind: "limit"; label: string; tries: string[] } | { kind: "in_row" | "in_hour" }): string {

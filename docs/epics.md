@@ -19,7 +19,7 @@ Sources: the requirement names come from the [PRD](PRD-opencode-pr-agents.md). T
 | Reviewer MVP | Platform | done |
 | Reviewer complete | Reviewer MVP | done on 17 Dec 2026; the live tests are in README "Proven mechanics" |
 | Steward MVP | Reviewer MVP | done on 15 Dec 2026; the live tests are in README "Proven mechanics" |
-| Steward complete | Steward MVP | started: the design is in docs/superpowers/specs/2026-12-18-steward-complete-design.md |
+| Steward complete | Steward MVP | started: the design is in docs/superpowers/specs/2026-12-18-steward-complete-design.md; phase 1 (local mode and the Steward score gate) is done on 18 Dec 2026 |
 | Approvals MVP | Reviewer MVP | done on 16 Dec 2026; the live tests are in README "Proven mechanics", and the sandbox requires the check |
 | Approvals complete | Approvals MVP | not started |
 

@@ -7,7 +7,7 @@ import { safeText } from "./review-render.ts";
 import { optedOut } from "./route.ts";
 import { checkBundle as realCheckBundle, type PushJob, pushHead as realPushHead, type Remote } from "./steward-git.ts";
 import { guard } from "./steward-guard.ts";
-import { renderCommentReply, renderExplained, renderPushed, renderStatus } from "./steward-render.ts";
+import { renderCommentReply, renderExplained, renderInstructionReply, renderPushed, renderStatus, followsOf, withSkipped } from "./steward-render.ts";
 import { type AttemptRow, InvalidResult, type Problem, type StewardPlan, type StewardResult, WATCH_LABEL, WORK_LABEL } from "./steward.ts";
 import type { Store } from "./store.ts";
 
@@ -41,6 +41,7 @@ export async function publishSteward(i: StewardPublishInput): Promise<{ status: 
   const row = (p: Problem, result: AttemptRow["result"], commit: string | null = null, text = ""): AttemptRow => ({
     repo, pr: number, run_id: context.runId, key: p.key, kind: p.kind, result, head_sha: headSha, commit_sha: commit, text, created_at: createdAt,
     ...(p.kind === "comment" && { comment_id: p.newestId }),
+    ...(p.kind === "instruction" && { instruction_id: p.commentId }),
   });
   const read = async () => {
     const [watch, history] = await Promise.all([store.watch(repo, number), store.history(repo, number)]);
@@ -93,16 +94,25 @@ export async function publishSteward(i: StewardPublishInput): Promise<{ status: 
       && watch?.status === "watching" && history !== null && !guard({ watch, ...history }, now()).pause;
 
     const answers = new Map(result!.problems.map((a) => [a.key, a]));
+    // The steering of the PR, or the one that an instruction of this run gave: it limits the later sessions of the run.
+    const given = plan.problems.find((p) => p.kind === "instruction" && answers.get(p.key)?.answer === "steering");
+    const steering = plan.steering ?? (given?.kind === "instruction" ? { id: given.commentId, text: given.text } : null);
     const commitOf = new Map(commits.map((c) => [c.key, c]));
     const rows: AttemptRow[] = [];
     const explained: Parameters<typeof renderExplained>[0] = [];
     const reruns: number[] = [];
     const replies: { p: Extract<Problem, { kind: "comment" }>; body: string | null; row: AttemptRow; fixed: boolean }[] = [];
+    const notes: { body: string; row: AttemptRow; fixed: boolean }[] = [];
     for (const p of plan.problems) {
       const a = answers.get(p.key);
       if (!a) continue;
+      // Not an attempt and no comment: the row only lets the next plan leave this problem out.
+      if (a.answer === "skipped" && steering && p.kind !== "instruction" && p.kind !== "conflict") {
+        rows.push({ ...row(p, "skipped", null, a.text), instruction_id: steering.id });
+        continue;
+      }
       if (a.answer === "failed") rows.push(row(p, "failed", null, a.text));
-      if (!["fixed", "not_ours", "cannot_fix", "flaky", "too_large", "no_change"].includes(a.answer)) continue;
+      if (!["fixed", "not_ours", "cannot_fix", "flaky", "too_large", "no_change", "steering"].includes(a.answer)) continue;
       // Without the live state, nothing that writes to the PR counts.
       if (!live) {
         rows.push(row(p, "dropped", commitOf.get(p.key)?.sha ?? null));
@@ -113,6 +123,12 @@ export async function publishSteward(i: StewardPublishInput): Promise<{ status: 
         rows.push(r);
         const kind = a.answer as "fixed" | "too_large" | "no_change" | "cannot_fix";
         replies.push({ p, row: r, fixed: kind === "fixed", body: renderCommentReply(kind === "fixed" ? { answer: kind, sha, text: a.text } : { answer: kind, text: a.text }) });
+      } else if (p.kind === "instruction") {
+        const sha = commitOf.get(p.key)?.sha ?? "";
+        const r = a.answer === "fixed" ? row(p, "pushed", sha, commitOf.get(p.key)!.subject) : row(p, a.answer === "steering" ? "steering" : "explained", null, a.text);
+        rows.push(r);
+        const kind = a.answer as "fixed" | "too_large" | "no_change" | "cannot_fix" | "steering";
+        notes.push({ row: r, fixed: kind === "fixed", body: renderInstructionReply(p.text, kind === "fixed" ? { answer: kind, sha, text: a.text } : { answer: kind, text: a.text }) });
       } else if (a.answer === "fixed") {
         rows.push(row(p, "pushed", commitOf.get(p.key)!.sha, commitOf.get(p.key)!.subject));
       } else if (a.answer === "flaky" && p.kind === "check" && p.jobIds.length
@@ -168,6 +184,10 @@ export async function publishSteward(i: StewardPublishInput): Promise<{ status: 
         if (body) await gh.replyToComment(number, p.commentId, body).catch((e) => log("The reply in the thread", e));
         if (fixed) await gh.resolveThread(p.threadId).catch((e) => log("The resolve of the thread", e));
       }
+      for (const { body, row: r, fixed } of notes) {
+        if (fixed && r.result !== "pushed") continue;
+        await gh.comment(number, body).catch((e) => log("The reply to the instruction", e));
+      }
       for (const id of reruns) await gh.rerunJob(id);
     }
     if (commentError) throw commentError;
@@ -183,7 +203,14 @@ export async function publishSteward(i: StewardPublishInput): Promise<{ status: 
       // The rows of this run can be missing from a read that came too early.
       const { pushesInRow } = guard({ watch, attempts: [...history.attempts, ...saved], signals: history.signals }, now());
       // shortcut: the list of unwatched CI workflows is left out, the next collect writes it again. Upgrade when publish reads the checks.
-      const body = renderStatus({ now: watch.status === "watching" ? nowText : "stopped", pushesInRow, unwatched: [] });
+      const labelOf = (key: string) => plan.problems.find((p) => p.key === key)!.label;
+      const skipped = [...plan.skipped ?? [], ...saved.filter((r) => r.result === "skipped").map((r) => labelOf(r.key))];
+      const instruction = plan.problems.find((p) => p.kind === "instruction" && saved.some((r) => r.key === p.key && r.result === "steering"));
+      const body = renderStatus({
+        now: watch.status === "watching" ? withSkipped(nowText, skipped) : "stopped", pushesInRow, unwatched: [],
+        follows: followsOf({ stewardRules: plan.stewardRules ?? null, rules: plan.rules }),
+        steering: plan.steering?.text ?? (instruction?.kind === "instruction" ? instruction.text : null),
+      });
       const id = await gh.upsertComment(number, watch.comment_id, body);
       if (id !== watch.comment_id) await store.saveWatch(repo, number, { comment_id: id });
     }

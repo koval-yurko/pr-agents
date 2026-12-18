@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { guard, type History } from "../src/steward-guard.ts";
+import { guard, isAttempt, type History } from "../src/steward-guard.ts";
 import { problemSchema, stewardPlanSchema, stewardResultSchema } from "../src/steward.ts";
 import { sampleAttempt, samplePlan, sampleWatch } from "./samples.ts";
 
@@ -179,4 +179,17 @@ test("blocked with a newest comment still respects person_at", () => {
 test("a pushed row handles a thread", () => {
   const h = hist(rows(1, { key: "comment:5", kind: "comment", result: "pushed", comment_id: 10 }));
   assert.equal(guard(h, NOW).handled("comment:5", 10), true);
+});
+
+test("skipped and steering rows are not attempts and not pushes", () => {
+  assert.equal(isAttempt(sampleAttempt({ result: "skipped" })), false);
+  assert.equal(isAttempt(sampleAttempt({ result: "steering" })), false);
+  assert.equal(guard(hist(rows(3, { result: "skipped" })), NOW).blocked("check:test"), null);
+  assert.equal(guard(hist(rows(5, { result: "steering" })), NOW).pushesInRow, 0);
+});
+
+test("a plan without stewardRules and steering parses with both null", () => {
+  const plan = stewardPlanSchema.parse(samplePlan());
+  assert.equal(plan.stewardRules, null);
+  assert.equal(plan.steering, null);
 });
