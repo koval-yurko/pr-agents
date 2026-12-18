@@ -1,9 +1,16 @@
 import { plainText, safeText } from "./review-render.ts";
-import { LIMITS, WATCH_LABEL } from "./steward.ts";
+import { LIMITS, type StewardPlan, STEWARD_RULES, WATCH_LABEL } from "./steward.ts";
 
 const RESTART = "comment `@pr-agents fix`";
 /** 1 line that keeps code spans. The start of the line must be our own text, so that no code block can open. */
 const line = (text: string): string => safeText(text.replace(/\s+/g, " "));
+
+const MAX_NAMES = 10;
+export const names = (all: string[]): string => all.slice(0, MAX_NAMES).join(", ") + (all.length > MAX_NAMES ? ` and ${all.length - MAX_NAMES} more` : "");
+/** The text of "Now" with the problems that the instruction left out. */
+export const withSkipped = (text: string, skipped: string[]): string => (skipped.length ? `${text}; skipped by the instruction: ${names(skipped)}` : text);
+/** The instruction files of a plan, in the order of the prompt. */
+export const followsOf = (plan: Pick<StewardPlan, "stewardRules" | "rules">): string[] => [...(plan.stewardRules == null ? [] : [STEWARD_RULES]), ...plan.rules.map((r) => r.path)];
 
 export function renderStatus(s: { now: string; pushesInRow: number; unwatched: string[]; follows?: string[]; steering?: string | null }): string {
   return [

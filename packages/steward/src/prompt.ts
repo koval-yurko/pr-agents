@@ -104,7 +104,8 @@ export function fixPrompt(context: RunContext, plan: StewardPlan, problem: Probl
     "Earlier sessions of this run committed these fixes. `git show <commit>` shows each one. When one of them already fixes the cause of your problem, answer \"already_fixed\", not \"not_ours\":",
     data("run_commits", runCommits.map((c) => `${c.sha} ${c.subject} (${c.label})`).join("\n")),
   ] : [];
-  const steering = problem.kind === "instruction" ? null : plan.steering ?? null;
+  // A merge conflict is never skipped, so it gets no steering.
+  const steering = problem.kind === "instruction" || problem.kind === "conflict" ? null : plan.steering ?? null;
   return [
     INTRO,
     "# Rules of the repo",

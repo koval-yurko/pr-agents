@@ -662,3 +662,8 @@ test("a failing read of the rules still posts the status, and the plan fails as 
   assert.equal(s.args("status").length, 1);
   assert.doesNotMatch(s.args("status")[0]![2], /instruction files/);
 });
+
+test("a skipped row for the conflict never leaves the conflict out", async () => {
+  const rows = [irow(31, "steering"), irow(31, "skipped", { key: "conflict", kind: "conflict" })];
+  assert.deepEqual(keys(await setup({ watch: withInstruction(), mergeable: false, history: { attempts: rows } }).plan()), ["conflict"]);
+});

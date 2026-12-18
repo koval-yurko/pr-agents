@@ -97,7 +97,7 @@ test("stewardContext makes a valid Steward command context", () => {
   const c = stewardContext({ repo: "o/r", baseSha, baseRef: "main", headSha, title: "t", body: "", plan });
   assert.equal(c.agent, "steward");
   assert.equal(c.pr.baseRef, "main");
-  assert.deepEqual(stewardPlanSchema.parse(c.input), { ...plan, stewardRules: null, steering: null });
+  assert.deepEqual(stewardPlanSchema.parse(c.input), { ...plan, stewardRules: null, steering: null, skipped: [] });
 });
 
 const NOW = new Date("2026-12-15T10:30:00Z");

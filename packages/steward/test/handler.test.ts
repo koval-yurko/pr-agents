@@ -368,3 +368,24 @@ test("steering and skipped keep only where they are valid, and remove all change
   const r5 = await go([instruction()], [dirty("skipped")], { id: 5, text: "x" });
   assert.deepEqual(r5.problems.map((p) => p.answer), ["cannot_fix"]);
 });
+
+test("steering given in this run limits the later sessions of the same run", async () => {
+  const s = setup();
+  const p: StewardPlan = { problems: [instruction(), check("a")], rules: [], pushesInRow: 0, startedAt: "2026-12-15T11:00:00.000Z" };
+  const context = sampleContext({ agent: "steward", trigger: "pr_pushed", command: null, commentText: "", commentId: null, input: p, pr: { ...sampleContext().pr, headSha: s.head, baseRef: "main" } });
+  const { oc, asked } = fake([() => answer("steering", "", "ok"), () => answer("skipped", "", "outside")], s.dir);
+  const result = await runSteward(context, oc, s.dir, temp());
+  assert.deepEqual(result.problems.map((r) => r.answer), ["steering", "skipped"]);
+  assert.match(asked[1]!.prompt, /<steering>\nonly lint\n<\/steering>/);
+  assert.match(asked[1]!.prompt, /- "skipped":/);
+});
+
+test("a merge conflict is never skipped: no offer, and skipped becomes cannot_fix", async () => {
+  const s = setup((d) => { write(d, "a.ts", "base\n"); commit(d, "base"); }, (d) => write(d, "a.ts", "feat\n"));
+  const p: StewardPlan = { problems: [conflict], rules: [], pushesInRow: 0, startedAt: "2026-12-15T11:00:00.000Z", steering: { id: 5, text: "only lint" } };
+  const context = sampleContext({ agent: "steward", trigger: "pr_pushed", command: null, commentText: "", commentId: null, input: p, pr: { ...sampleContext().pr, headSha: s.head, baseRef: "main" } });
+  const { oc, asked } = fake([() => answer("skipped", "", "x")], s.dir);
+  const result = await runSteward(context, oc, s.dir, temp());
+  assert.doesNotMatch(asked[0]!.prompt, /- "skipped":|<steering>/);
+  assert.deepEqual(result.problems.map((r) => r.answer), ["cannot_fix"]);
+});

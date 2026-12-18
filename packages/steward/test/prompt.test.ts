@@ -57,6 +57,10 @@ test("the steering is data, and the answer skipped is offered", () => {
   assert.doesNotMatch(fixPrompt(sampleContext(), plan, comment), /- "skipped":|<steering>/);
 });
 
+test("a merge conflict never gets the steering or the answer skipped", () => {
+  assert.doesNotMatch(fixPrompt(sampleContext(), steered, { kind: "conflict", key: "conflict", label: "merge conflict", earlier: [] }), /- "skipped":|<steering>/);
+});
+
 test("the answer steering is offered only for the instruction", () => {
   assert.doesNotMatch(fixPrompt(sampleContext(), steered, comment), /- "steering":/);
 });

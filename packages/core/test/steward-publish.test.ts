@@ -397,9 +397,42 @@ test("an instruction run that is not live is dropped, with no reply", async () =
   assert.equal(rowsFull(s)[0]!.result, "dropped");
 });
 
-test("a failing instruction reply does not stop the thread reply", async (t) => {
+test("a failing instruction reply does not stop the steps after it", async (t) => {
   quiet(t);
-  const s = setup({ problems: [instr(), thread()], answers: [iSaid("no_change"), said("no_change")], commits: [], commentFails: true });
+  const s = setup({ problems: [instr(), check("a")], answers: [iSaid("no_change"), answer("a", "flaky")], commits: [], commentFails: true });
   await s.run();
-  assert.ok(s.names().includes("replyToComment"));
+  assert.ok(s.names().includes("rerunJob"));
+});
+
+test("steering and skipped answers of a run that is not live are saved without a comment", async () => {
+  const off = { pr: { headSha: "f".repeat(40) } };
+  const a = setup({ problems: [check("a")], answers: [answer("a", "skipped")], commits: [], ...off });
+  a.input.plan.steering = { id: 9, text: "only tests" };
+  await a.run();
+  assert.ok(!a.names().includes("comment"));
+  assert.deepEqual([rowsFull(a)[0]!.result, rowsFull(a)[0]!.instruction_id], ["skipped", 9]);
+  const b = setup({ problems: [instr()], answers: [iSaid("steering")], commits: [], ...off });
+  await b.run();
+  assert.ok(!b.names().includes("comment"));
+  assert.equal(rowsFull(b)[0]!.result, "dropped");
+});
+
+test("steering given in this run makes a later skipped answer a skipped row of that instruction", async () => {
+  const s = setup({ problems: [instr(), check("a")], answers: [iSaid("steering"), answer("a", "skipped")], commits: [] });
+  await s.run();
+  assert.deepEqual(rowsFull(s).map((r) => [r.result, r.instruction_id]), [["steering", 9], ["skipped", 9]]);
+  assert.equal(s.comments().length, 1);
+  const status = s.log.find((l) => l[0] === "upsertComment")![3] as string;
+  assert.match(status, /\*\*Instruction:\*\* rename/);
+  assert.match(status, /skipped by the instruction: check `a`/);
+});
+
+test("the end-of-run status keeps the instruction files, the instruction and the skipped list", async () => {
+  const s = setup({ problems: [check("a")], answers: [answer("a", "skipped")], commits: [] });
+  Object.assign(s.input.plan, { steering: { id: 9, text: "only tests" }, stewardRules: "rules", rules: [{ path: "CLAUDE.md", text: "x" }], skipped: ["check `old`"] });
+  await s.run();
+  const status = (s.log.find((l) => l[0] === "upsertComment")![3] as string).replaceAll("\u200b", "");
+  assert.match(status, /I follow these instruction files: `\.pr-agents\/steward\.md`, `CLAUDE\.md`\./);
+  assert.match(status, /\*\*Instruction:\*\* only tests/);
+  assert.match(status, /skipped by the instruction: check `old`, check `a`/);
 });

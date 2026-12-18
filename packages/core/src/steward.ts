@@ -75,6 +75,8 @@ export const stewardPlanSchema = z.strictObject({
   stewardRules: z.string().nullable().default(null),
   /** The active steering instruction. */
   steering: z.strictObject({ id: z.int(), text: z.string() }).nullable().default(null),
+  /** The labels of the problems that the instruction left out of this plan, for the status comment. */
+  skipped: z.array(z.string()).default([]),
 });
 /** The input type: the plans of the eval cases and old plans have no stewardRules and steering. */
 export type StewardPlan = z.input<typeof stewardPlanSchema>;
