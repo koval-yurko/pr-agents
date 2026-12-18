@@ -159,27 +159,35 @@ export async function main(argv: string[], o: { cwd: string; gh?: GitHub; withOp
   const config = (name: string) => { try { return git(["config", name]).trim(); } catch { return ""; } };
   const author = config("user.name") && config("user.email") ? { name: config("user.name"), email: config("user.email") } : undefined;
   const repoDir = git(["rev-parse", "--show-toplevel"]).trim();
+  const saved = `steward/pr-${number}`;
   const { status, result, usage, inspected } = await stewardLocal({
     repoDir, baseSha: pr.baseSha, baseRef: pr.baseRef, headSha: pr.headSha, problems, title: pr.title, body: pr.body,
     modelApiKey: key, author, withOpenCode: o.withOpenCode,
     inspect: async ({ bundle }) => {
-      if (!bundle) return [];
-      git(["fetch", "-q", bundle, "refs/heads/steward"]);
-      git(["merge", "-q", "--ff-only", "FETCH_HEAD"]);
-      return git(["log", "--reverse", "--format=%h %s", `${pr.headSha}..HEAD`]).split("\n").filter(Boolean);
+      if (!bundle) return { commits: [], moved: false };
+      // A named ref first, so the commits stay when the branch moved during the run. Forced: an older run's ref is stale.
+      git(["fetch", "-q", bundle, `+refs/heads/steward:refs/heads/${saved}`]);
+      const commits = git(["log", "--reverse", "--format=%h %s", `${pr.headSha}..${saved}`]).split("\n").filter(Boolean);
+      const moved = git(["rev-parse", "HEAD"]).trim() !== pr.headSha || git(["status", "--porcelain"]).trim() !== "";
+      if (!moved) {
+        git(["merge", "-q", "--ff-only", saved]);
+        git(["branch", "-q", "-D", saved]);
+      }
+      return { commits, moved };
     },
   });
+  const movedText = `Your branch moved during the run, so I did not change it. The commits are on the branch \`${saved}\`.`;
   if (argv.includes("--json")) {
-    console.log(JSON.stringify({ status, result, notes, costUsd: usage.costUsd }));
-    return 0;
+    console.log(JSON.stringify({ status, result, notes, costUsd: usage.costUsd, ...(inspected?.moved ? { branch: saved } : {}) }));
+    return inspected?.moved ? 2 : 0;
   }
   const label = new Map(problems.map((p) => [p.key, p.label]));
   for (const p of result?.problems ?? []) console.log(`${label.get(p.key) ?? p.key}: ${p.answer}${p.text ? `\n${p.text}` : ""}\n`);
   for (const n of notes) console.log(n);
   if (status === "cap_reached") console.log("The Steward stopped at its cost cap.");
-  if (inspected?.length) console.log(`Commits:\n${inspected.join("\n")}\nReview the commits, then push them yourself.`);
+  if (inspected?.commits.length) console.log(`Commits:\n${inspected.commits.join("\n")}\n${inspected.moved ? movedText : "Review the commits, then push them yourself."}`);
   console.log(`Cost: $${usage.costUsd.toFixed(4)}`);
-  return 0;
+  return inspected?.moved ? 2 : 0;
 }
 
 if (import.meta.main) {

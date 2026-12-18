@@ -196,20 +196,51 @@ test("main stops when HEAD is not the head commit of the PR", async (t) => {
   assert.match(lines.join("\n"), /pull or push first/);
 });
 
-test("main fast-forwards the branch of the user with the local commits and pushes nothing", async (t) => {
-  const { dir, baseSha, headSha } = userRepo();
-  const lines = output(t);
+const withKey = (t: TestContext) => {
   const key = process.env.MODEL_API_KEY;
   process.env.MODEL_API_KEY = "k";
   t.after(() => (key === undefined ? delete process.env.MODEL_API_KEY : (process.env.MODEL_API_KEY = key)));
+};
+
+test("main fast-forwards the branch of the user with the local commits and pushes nothing", async (t) => {
+  const { dir, baseSha, headSha } = userRepo();
+  const lines = output(t);
+  withKey(t);
+  // A stale ref of an earlier run is replaced.
+  git(dir, "branch", "steward/pr-7", baseSha);
   const { gh } = fakeGh({ headSha, baseSha, checks: raw(run("test", { id: 1 })) });
   assert.equal(await main(["--pr", "7"], { cwd: dir, gh, withOpenCode: fake }), 0);
   assert.equal(git(dir, "rev-parse", "HEAD~1"), headSha);
   assert.equal(git(dir, "log", "-1", "--format=%s %an <%ae>"), "fix: a Ann <ann@example.com>");
   assert.equal(git(dir, "status", "--porcelain"), "");
+  assert.equal(git(dir, "branch", "--list", "steward/pr-7"), "");
   const text = lines.join("\n");
   assert.match(text, /check `test`: fixed/);
   assert.match(text, /Commits:/);
   assert.match(text, /Review the commits, then push them yourself\./);
   assert.match(text, /Cost: \$0/);
+});
+
+test("main keeps the commits on steward/pr-<n> and changes no branch when the branch moved during the run", async (t) => {
+  const { dir, baseSha, headSha } = userRepo();
+  const lines = output(t);
+  withKey(t);
+  // An earlier run left a ref that is not an ancestor of the new commits.
+  git(dir, "checkout", "-q", "-b", "old", baseSha);
+  write(dir, "b.ts", "old\n");
+  git(dir, "branch", "-f", "steward/pr-7", commit(dir));
+  git(dir, "checkout", "-q", "feat");
+  const moving = (async (o, fn) => {
+    // The developer goes to a stale main, an ancestor of the head commit.
+    git(dir, "checkout", "-q", "main");
+    return fake(o, fn);
+  }) as typeof withOpenCode;
+  const { gh } = fakeGh({ headSha, baseSha, checks: raw(run("test", { id: 1 })) });
+  assert.equal(await main(["--pr", "7"], { cwd: dir, gh, withOpenCode: moving }), 2);
+  assert.equal(git(dir, "rev-parse", "--abbrev-ref", "HEAD"), "main");
+  assert.equal(git(dir, "rev-parse", "main"), baseSha);
+  assert.equal(git(dir, "rev-parse", "feat"), headSha);
+  assert.equal(git(dir, "rev-parse", "steward/pr-7~1"), headSha);
+  assert.equal(git(dir, "log", "-1", "--format=%s", "steward/pr-7"), "fix: a");
+  assert.match(lines.join("\n"), /Your branch moved during the run.*`steward\/pr-7`/);
 });
