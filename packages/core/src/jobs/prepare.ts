@@ -55,7 +55,7 @@ export async function prepare(input: PrepareInput): Promise<Record<string, strin
 
   // A push has no PR number: the conflict check finds the PRs itself.
   if (input.eventName === "push") {
-    if (agent === "steward") await checkConflicts({ payload, repo: input.repo, mode: (await readConfig()).steward.mode, ...steward });
+    if (agent === "steward") await checkConflicts({ payload, repo: input.repo, steward: (await readConfig()).steward, ...steward });
     return skip("a push needs no run of its own");
   }
   // The nightly run has no PR: the judge dispatches a close run for each PR it picks.
@@ -133,7 +133,7 @@ export async function prepare(input: PrepareInput): Promise<Record<string, strin
     const watch = await steward.store.watch(input.repo, pr.number);
     const d = decideSteward({
       event: { trigger, arg: command?.arg ?? null, isFix: command?.name === "fix", isStop: command?.name === "stop", pushSha: push?.after ?? null },
-      pr, watch: watch ?? "none", mode: config?.steward.mode ?? "auto", actorPermission, authorPermission,
+      pr, watch: watch ?? "none", steward: config?.steward ?? { mode: "auto", comments: true }, actorPermission, authorPermission,
     });
     if (d.act === "run" && !handler) {
       if (byComment) await gh.comment(pr.number, `\`@pr-agents ${command!.name}\` is not available yet.`);

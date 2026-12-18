@@ -147,6 +147,6 @@ const steward: Handler = {
 };
 
 export const stewardHandlers: Record<string, Handler> = Object.fromEntries(
-  ["steward:pr_opened", "steward:pr_pushed", "steward:ci_completed", "steward:reviewer_result", "steward:conflict", "steward:label_added", "command:fix"]
+  ["steward:pr_opened", "steward:pr_pushed", "steward:ci_completed", "steward:reviewer_result", "steward:conflict", "steward:label_added", "steward:review", "command:fix"]
     .map((key) => [key, steward]),
 );

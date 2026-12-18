@@ -48,6 +48,8 @@ export function classify(eventName: string, payload: any, agent: AgentName, ownA
       // Our own reviews and replies arrive here too.
       if (payload.sender.type === "Bot") return null;
       if (eventName === "pull_request_review_comment" && agent === "approvals") return null;
+      // The Steward reads the threads of a review, so it needs the submitted review, and a reply sends one too.
+      if (agent === "steward" && (eventName === "pull_request_review_comment" || payload.action !== "submitted")) return null;
       return event(eventName === "pull_request_review" ? "review" : "review_comment", payload.pull_request.number);
     case "issue_comment": {
       if (payload.action !== "created" || !payload.issue.pull_request || payload.comment.user.type === "Bot") return null;

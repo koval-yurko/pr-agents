@@ -27,10 +27,11 @@ const REPLIES = {
 };
 
 export function decideSteward(i: {
-  event: StewardEvent; pr: PrFacts; watch: Watch | "none"; mode: Config["steward"]["mode"];
+  event: StewardEvent; pr: PrFacts; watch: Watch | "none"; steward: Config["steward"];
   actorPermission: Permission; authorPermission: Permission;
 }): StewardDecision {
-  const { event, pr, mode } = i;
+  const { event, pr } = i;
+  const mode = i.steward.mode;
   const row = i.watch === "none" ? null : i.watch;
   const skip = (reason: string, reply: string | null = null): StewardDecision => ({ act: "skip", reason, reply });
   const byPerson = event.isFix || event.trigger === "label_added";
@@ -50,6 +51,12 @@ export function decideSteward(i: {
 
   if (row?.status === "stopped") return skip("the Steward is stopped");
   if ((pr.isDraft || pr.author.isBot || !canWrite(i.authorPermission)) && !row?.by_person) return skip("the PR is a draft, from a bot or from an author without write access");
+  if (event.trigger === "review") {
+    // A review wakes a watched PR and never starts a watch.
+    if (row?.status !== "watching") return skip("the PR is not watched");
+    if (!i.steward.comments) return skip("steward.comments is off");
+    return { act: "run", change: "none" };
+  }
   if (mode === "manual" && row?.status !== "watching") return skip("steward.mode is manual");
   if (!row || row.status === "closed") return { act: "run", change: "start" };
   // A late event of an older push has a commit that is no longer the head.

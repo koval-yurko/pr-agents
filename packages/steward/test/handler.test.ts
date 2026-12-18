@@ -262,7 +262,7 @@ test("earlier attempts are in the prompt with their commits", async () => {
 });
 
 test("the Steward handles its events and the fix command, and plans first", () => {
-  const keys = ["steward:pr_opened", "steward:pr_pushed", "steward:ci_completed", "steward:reviewer_result", "steward:conflict", "steward:label_added", "command:fix"];
+  const keys = ["steward:pr_opened", "steward:pr_pushed", "steward:ci_completed", "steward:reviewer_result", "steward:conflict", "steward:label_added", "steward:review", "command:fix"];
   assert.deepEqual(Object.keys(stewardHandlers).sort(), keys.sort());
   for (const key of keys) {
     assert.equal(handlers[key], stewardHandlers[key]);
