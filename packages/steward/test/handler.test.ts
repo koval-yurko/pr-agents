@@ -86,7 +86,7 @@ async function run(problems: Problem[], steps: Step[], o: { base?: (dir: string)
     pr: { ...sampleContext().pr, title: "Add feat", body: "PR BODY", headSha: head, baseRef: "main" },
   });
   const { oc, asked } = fake(steps, dir);
-  const result = await runSteward(context, oc, dir, resultDir, o.now);
+  const result = await runSteward(context, oc, dir, resultDir, { now: o.now });
   const bundle = join(resultDir, "commits.bundle");
   return { dir, head, result, asked, bundle, answers: result.problems.map((p) => p.answer) };
 }

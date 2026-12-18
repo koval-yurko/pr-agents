@@ -1,6 +1,6 @@
 import type { RunContext } from "../../core/src/artifacts.ts";
 import { type FailingCheck, type HeadChecks, readChecks } from "../../core/src/checks.ts";
-import { byWriter } from "../../core/src/findings.ts";
+import { byWriter, type ReviewInput } from "../../core/src/findings.ts";
 import { contextPr, type GitHub, type PrData } from "../../core/src/github.ts";
 import type { Collected, CollectTools } from "../../core/src/handlers.ts";
 import { optedOut } from "../../core/src/route.ts";
@@ -124,10 +124,7 @@ export async function planSteward(
     if (checks.running.length) waiting = `waiting for the checks: ${names(checks.running.map((key) => text(key.replace(/^(check:\d+|status):/, ""), MAX_LABEL)))}`;
     else if (checks.review.state === "pending") waiting = "waiting for the review";
     else problems = [
-      ...checks.failing.map((c): Problem => ({
-        kind: "check", key: c.key, label: checkLabel(c.name), earlier: earlier(c.key), title: text(c.title, MAX_TITLE), summary: text(c.summary),
-        url: c.url, workflow: c.workflow, failsOnBase: false, passedBefore: c.passedBefore, jobIds: c.jobIds, log: "",
-      })),
+      ...checks.failing.map((c) => checkProblem(c, earlier(c.key))),
       ...(await openFindings(context, tools, checks.review, headSha)).map((f): Problem => ({ ...f, earlier: earlier(f.key) })),
     ];
   }
@@ -230,10 +227,21 @@ async function sameCause(gh: GitHub, problems: Problem[], g: ReturnType<typeof g
   return causes;
 }
 
+export function checkProblem(c: FailingCheck, earlier: Problem["earlier"]): Problem {
+  return {
+    kind: "check", key: c.key, label: checkLabel(c.name), earlier, title: text(c.title, MAX_TITLE), summary: text(c.summary),
+    url: c.url, workflow: c.workflow, failsOnBase: false, passedBefore: c.passedBefore, jobIds: c.jobIds, log: "",
+  };
+}
+
 /** The open Important findings of a complete review of the head commit. */
 async function openFindings(context: RunContext, tools: CollectTools, review: HeadChecks["review"], headSha: string) {
   if (review.state !== "done" || review.slug === null) return [];
-  const { state, known } = await collectReview({ ...context, agent: "reviewer" }, tools.as(tools.ownAppIds[0]!, review.slug), review.slug);
+  return findingProblems(await collectReview({ ...context, agent: "reviewer" }, tools.as(tools.ownAppIds[0]!, review.slug), review.slug), headSha);
+}
+
+/** The open Important findings of the input, when the review was of the head commit. */
+export function findingProblems({ state, known }: ReviewInput, headSha: string): Omit<Extract<Problem, { kind: "finding" }>, "earlier">[] {
   if (state?.reviewed?.sha !== headSha) return [];
   const seen = new Set<string>();
   return known.flatMap((f) => {
@@ -246,7 +254,7 @@ async function openFindings(context: RunContext, tools: CollectTools, review: He
 }
 
 /** Only for the chosen problems: adds the logs, and if the same check fails on the base commit. */
-async function addDetails(gh: GitHub, chosen: Problem[], failingOnBase: () => Promise<FailingCheck[]>): Promise<void> {
+export async function addDetails(gh: GitHub, chosen: Problem[], failingOnBase: () => Promise<FailingCheck[]>): Promise<void> {
   const checks = chosen.filter((p) => p.kind === "check");
   if (!checks.length) return;
   const base = await failingOnBase().catch((e) => (log("The read of the checks on the base commit", e), []));

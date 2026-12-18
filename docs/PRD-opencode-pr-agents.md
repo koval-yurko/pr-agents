@@ -154,7 +154,7 @@ Steward keeps an open PR passing by pushing fixes for failing checks, merge conf
 23. **Comment intake:** only comments from the author, write-access users and allow-listed bots reach the model; all others are ignored.
 24. **Loop guard:** 3 attempts for each problem, 5 pushes in a row without a person, 5 pushes in 1 hour, and a problem whose fix a person reverted stays untouched until `@pr-agents fix`.
 25. **Workflow files:** changes under `.github/workflows/` need an explicit opt-in.
-26. **Local mode:** an OpenCode `/steward` command watches one PR from a developer's machine, acting as that developer.
+26. **Local mode:** an OpenCode `/steward` command makes 1 pass over 1 PR from the machine of a developer. It makes local commits as that developer. It pushes and posts nothing.
 
 ## Agent 3: Approvals (Claude Approvals)
 

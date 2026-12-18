@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { SessionUsage } from "../src/artifacts.ts";
-import { CapReached, type Client, redact, runSessions, TimeReached } from "../src/opencode.ts";
+import { CapReached, type Client, redact, runSessions, serverEnv, TimeReached } from "../src/opencode.ts";
 
 interface Plan { costs: number[]; outcome?: "succeeded" | "failed"; text?: string; noAnswer?: boolean; getFailsAt?: number }
 
@@ -172,4 +172,22 @@ test("redact removes the key, also in its JSON form", () => {
   assert.equal(redact("x sk-1 y sk-1", "sk-1"), "x *** y ***");
   assert.equal(redact('{"a":"k\\"1"}', 'k"1'), '{"a":"***"}');
   assert.equal(redact("abc", ""), "abc");
+});
+
+test("serverEnv keeps GitHub tokens out and adds extraEnv", () => {
+  process.env.GH_TOKEN = "secret";
+  const env = serverEnv({ modelApiKey: "k", password: "p", configFile: "/c.json", home: "/tmp/h",
+    extraEnv: { GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1" } });
+  assert.equal(env.GH_TOKEN, undefined);
+  assert.equal(env.HOME, "/tmp/h");
+  assert.equal(env.GIT_TERMINAL_PROMPT, "0");
+  assert.equal(env.GIT_CONFIG_NOSYSTEM, "1");
+  assert.deepEqual(Object.keys(serverEnv({ modelApiKey: "k", password: "p", configFile: "/c.json", home: "/h" })).sort(),
+    ["HOME", "MODEL_API_KEY", "OPENCODE_CONFIG", "OPENCODE_DISABLE_CLAUDE_CODE", "OPENCODE_DISABLE_PROJECT_CONFIG", "OPENCODE_PASSWORD", "PATH"]);
+});
+
+test("extraEnv cannot replace the fixed keys", () => {
+  const env = serverEnv({ modelApiKey: "k", password: "p", configFile: "/c.json", home: "/h", extraEnv: { HOME: "/root", MODEL_API_KEY: "x" } });
+  assert.equal(env.HOME, "/h");
+  assert.equal(env.MODEL_API_KEY, "k");
 });

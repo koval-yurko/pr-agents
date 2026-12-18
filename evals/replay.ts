@@ -1,5 +1,5 @@
-// Offline replay: runs the Reviewer in local mode on each eval case and writes the results as JSON.
-// node evals/replay.ts --out <file> [--cases <file>] [--only <id,id>]. It reads only MODEL_API_KEY.
+// Offline replay: runs the Reviewer (or the Steward) in local mode on each eval case and writes the results as JSON.
+// node evals/replay.ts --out <file> [--agent reviewer|steward] [--cases <file>] [--only <id,id>]. It reads only MODEL_API_KEY.
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -10,6 +10,7 @@ import type { RunContext } from "../packages/core/src/artifacts.ts";
 import type { Usage } from "../packages/core/src/opencode.ts";
 import { reviewLocal } from "../packages/reviewer/src/local.ts";
 import type { Case } from "./compare.ts";
+import { loadStewardCases, replaySteward, stewardPassed } from "./steward.ts";
 
 /** `pr` is null for a planted case. */
 export type EvalCase = Case & { repo: string; pr: number | null; notBugs: { path: string; line: number }[] | null };
@@ -20,8 +21,8 @@ export interface CaseResult {
 }
 
 const run = promisify(execFile);
-const ATTEMPTS = 2;
-const noUsage = (): Usage => ({ costUsd: 0, estimated: false, sessions: [] });
+export const ATTEMPTS = 2;
+export const noUsage =(): Usage => ({ costUsd: 0, estimated: false, sessions: [] });
 
 /** Without `file`, the planted cases of cases.json. With `file`, the list that evals/cases.ts wrote. */
 export function loadCases(file?: string): EvalCase[] {
@@ -31,15 +32,17 @@ export function loadCases(file?: string): EvalCase[] {
 }
 
 /** Runs `job` once more after a failure. The error of the second try is thrown. */
-async function twice<T>(job: () => Promise<T>): Promise<T> {
+export async function twice<T>(job: () => Promise<T>): Promise<T> {
   try { return await job(); } catch { return job(); }
 }
 
 // No prompt, so a wrong URL or a private repo fails instead of waiting for a password.
 const gitEnv = () => ({ ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", SSH_ASKPASS: "" });
 
-export async function cloneBare(url: string, dir: string, timeout = 10 * 60_000): Promise<void> {
-  await run("git", ["clone", "--quiet", "--bare", "--filter=blob:none", url, dir], { env: gitEnv(), maxBuffer: 64 * 1024 * 1024, timeout });
+/** partial: no blobs until a command needs one. A clone of this clone without its remote cannot get them, so the Steward needs false. */
+export async function cloneBare(url: string, dir: string, timeout = 10 * 60_000, partial = true): Promise<void> {
+  const filter = partial ? ["--filter=blob:none"] : [];
+  await run("git", ["clone", "--quiet", "--bare", ...filter, url, dir], { env: gitEnv(), maxBuffer: 64 * 1024 * 1024, timeout });
 }
 
 /**
@@ -147,8 +150,22 @@ async function main(): Promise<number> {
   const key = process.env.MODEL_API_KEY;
   if (!key) { console.error("MODEL_API_KEY is not set"); return 2; }
   const out = arg("--out");
-  if (!out) { console.error("usage: node evals/replay.ts --out <file> [--cases <file>] [--only <id,id>]"); return 2; }
+  const agent = arg("--agent") ?? "reviewer";
+  if (!out || !["reviewer", "steward"].includes(agent)) {
+    console.error("usage: node evals/replay.ts --out <file> [--agent reviewer|steward] [--cases <file>] [--only <id,id>]");
+    return 2;
+  }
   const only = arg("--only")?.split(",");
+  if (agent === "steward") {
+    const cases = loadStewardCases(arg("--cases")).filter((c) => !only || only.includes(c.id));
+    const results = await replaySteward(cases, { cacheDir: mkdtempSync(join(tmpdir(), "pr-agents-replay-")), modelApiKey: key });
+    writeFileSync(out, JSON.stringify(results, null, 2));
+    results.forEach((r, i) => {
+      const verdict = r.status === "error" ? "error" : stewardPassed(cases[i]!, r) ? "pass" : "fail";
+      console.log(`${r.id}: ${verdict}, $${r.costUsd.toFixed(4)}${r.error ? ` (${r.error})` : ""}`);
+    });
+    return 0;
+  }
   const cases = selectCases(loadCases(arg("--cases")), only);
   const results = await replay(cases, { cacheDir: mkdtempSync(join(tmpdir(), "pr-agents-replay-")), modelApiKey: key });
   writeFileSync(out, JSON.stringify(results, null, 2));

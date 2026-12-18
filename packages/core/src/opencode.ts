@@ -56,25 +56,36 @@ export class TimeReached extends Error {
 
 const OPENCODE_BIN = fileURLToPath(new URL("../../../node_modules/.bin/opencode", import.meta.url));
 
+/** Only these variables: the server works on untrusted code. extraEnv comes first, so it cannot replace a fixed key. */
+export function serverEnv(o: { modelApiKey: string; password: string; configFile: string; home: string; extraEnv?: Record<string, string> }): Record<string, string> {
+  return {
+    ...o.extraEnv,
+    PATH: process.env.PATH ?? "",
+    HOME: o.home,
+    MODEL_API_KEY: o.modelApiKey,
+    OPENCODE_PASSWORD: o.password,
+    OPENCODE_CONFIG: o.configFile,
+    // Without these, the PR can add plugins, permissions and instructions.
+    OPENCODE_DISABLE_PROJECT_CONFIG: "1",
+    OPENCODE_DISABLE_CLAUDE_CODE: "1",
+  };
+}
+
 /** Starts 1 OpenCode server for the run and stops it at the end. */
 export async function withOpenCode<T>(
-  options: SessionOptions & { modelApiKey: string; configFile?: string },
+  options: SessionOptions & { modelApiKey: string; configFile?: string; extraEnv?: Record<string, string> },
   fn: (oc: Runner) => Promise<T>,
 ): Promise<RunOutcome<T>> {
   cleanCheckout(options.directory);
   const password = randomUUID();
   const server = spawn(OPENCODE_BIN, ["serve", "--hostname", "127.0.0.1", "--port", String(await freePort())], {
-    // Only these variables: the server works on untrusted code.
-    env: {
-      PATH: process.env.PATH,
-      HOME: mkdtempSync(join(tmpdir(), "opencode-home-")),
-      MODEL_API_KEY: options.modelApiKey,
-      OPENCODE_PASSWORD: password,
-      OPENCODE_CONFIG: options.configFile ?? fileURLToPath(OPENCODE_CONFIG),
-      // Without these, the PR can add plugins, permissions and instructions.
-      OPENCODE_DISABLE_PROJECT_CONFIG: "1",
-      OPENCODE_DISABLE_CLAUDE_CODE: "1",
-    },
+    env: serverEnv({
+      modelApiKey: options.modelApiKey,
+      password,
+      configFile: options.configFile ?? fileURLToPath(OPENCODE_CONFIG),
+      home: mkdtempSync(join(tmpdir(), "opencode-home-")),
+      extraEnv: options.extraEnv,
+    }),
     stdio: ["ignore", "pipe", "pipe"],
   });
   const exited = new Promise<void>((resolve) => server.once("close", () => resolve()).once("error", () => resolve()));

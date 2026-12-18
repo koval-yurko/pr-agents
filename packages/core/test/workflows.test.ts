@@ -276,11 +276,11 @@ test("the eval job has no if and runs on each PR to master", () => {
     "packages/reviewer/**", "packages/core/src/opencode.ts", "packages/core/src/config.ts", "opencode/**", "evals/**",
   ]);
   // The list lives in 1 place.
-  assert.equal(JSON.stringify(evalYml).split("packages/reviewer/**").length, 2);
+  assert.equal(JSON.stringify(evalYml).split("packages/reviewer/**").length, 3);
   // Each step after the path check runs only when a gate path changed.
   const at = evalSteps.findIndex((s) => s.id === "changed");
   assert.ok(at > 0);
-  for (const step of evalSteps.slice(at + 1)) assert.match(step.if ?? "", /steps\.changed\.outputs\.run == 'true'/, step.name ?? step.run);
+  for (const step of evalSteps.slice(at + 1)) assert.match(step.if ?? "", /steps\.changed\.outputs\.(reviewer|steward) == 'true'/, step.name ?? step.run);
   // A first failure asks for a rerun with exit 0; the rerun and the second gate decide.
   const gate = evalSteps.find((s) => s.id === "gate");
   assert.match(gate.run, /--results result\/results-1\.json/);
@@ -294,7 +294,7 @@ test("the eval job has no if and runs on each PR to master", () => {
 
 test("the review steps of eval.yml see only MODEL_API_KEY", () => {
   const reviews = evalSteps.filter((s) => s.run?.includes("-u pr-agent -H"));
-  assert.deepEqual(reviews.map((s) => s.name), ["Review", "Review again"]);
+  assert.deepEqual(reviews.map((s) => s.name), ["Review", "Review again", "Review (Steward)", "Review again (Steward)"]);
   for (const step of reviews) {
     assert.match(step.run, /(^|&& )sudo --preserve-env=MODEL_API_KEY -u pr-agent -H env PATH="\$PATH" node \/opt\/pr-agents\/evals\/replay.ts /);
     assert.deepEqual(names(step), ["MODEL_API_KEY"]);
@@ -302,16 +302,36 @@ test("the review steps of eval.yml see only MODEL_API_KEY", () => {
   }
   // The Supabase and Langfuse keys reach only the steps of the runner that check or write the scores.
   const withKeys = evalSteps.filter((s) => names(s).some((n) => n !== "MODEL_API_KEY")).map((s) => s.name);
-  assert.deepEqual(withKeys, ["Secrets check", "Cases", "Gate", "Gate again"]);
+  assert.deepEqual(withKeys, ["Secrets check", "Cases", "Gate", "Gate again", "Gate (Steward)", "Gate again (Steward)"]);
   const stops = evalSteps.filter((s) => s.name === "Stop the replay");
-  for (const step of stops) {
+  const stewardStops = evalSteps.filter((s) => s.name?.startsWith("Stop the replay (Steward"));
+  assert.equal(stewardStops.length, 2);
+  for (const step of [...stops, ...stewardStops]) {
     assert.match(step.if, /^always\(\)/);
     assert.match(step.run, /pkill -KILL -u pr-agent/);
   }
   // Each stop copies only the file of its own review, so the rerun cannot overwrite results-1.json.
   assert.match(stops[0].run, /-type f -name 'results-\*\.json'/);
   assert.match(stops[1].run, /-type f -name 'results-2\.json'/);
-  for (const name of ["Review", "Review again"]) assert.equal(evalStep(name)["timeout-minutes"], 20);
+  assert.match(stewardStops[0].run, /-type f -name 'steward-\*\.json'/);
+  assert.match(stewardStops[1].run, /-type f -name 'steward-2\.json'/);
+  // A failed Reviewer gate must not skip the Steward steps; they wait only for the isolation.
+  assert.equal(evalStep("Isolate the replay").id, "isolate");
+  const RUN = "!cancelled() && steps.isolate.outcome == 'success' && steps.changed.outputs.steward == 'true'";
+  for (const name of ["Review (Steward)", "Gate (Steward)"]) assert.equal(evalStep(name).if, "${{ " + RUN + " }}");
+  for (const name of ["Review again (Steward)", "Gate again (Steward)"]) assert.equal(evalStep(name).if, "${{ " + RUN + " && steps.steward_gate.outputs.rerun != '' }}");
+  assert.equal(evalStep("Stop the replay (Steward)").if, "always() && steps.isolate.outcome == 'success' && steps.changed.outputs.steward == 'true'");
+  assert.match(evalStep("Stop the replay (Steward again)").if, /^always\(\) && steps\.isolate\.outcome == 'success' && .*rerun != ''$/);
+  // Each agent's stop runs on its own output, so one replay can be skipped without the other.
+  assert.match(stops[0].if, /outputs\.reviewer == 'true'/);
+  assert.match(stewardStops[0].if, /outputs\.steward == 'true'/);
+  for (const name of ["Review", "Review again", "Review (Steward)", "Review again (Steward)"]) assert.equal(evalStep(name)["timeout-minutes"], 20);
+  assert.match(evalStep("Review (Steward)").run, /replay\.ts --agent steward --out \/home\/pr-agent\/result\/steward-1\.json$/);
+  assert.match(evalStep("Review again (Steward)").run, /--agent steward --out \/home\/pr-agent\/result\/steward-2\.json --only "\$ONLY"/);
+  assert.equal(evalStep("Review again (Steward)").env.ONLY, "${{ steps.steward_gate.outputs.rerun }}");
+  assert.match(evalStep("Gate (Steward)").run, /^node evals\/gate\.ts --agent steward --results result\/steward-1\.json --event/);
+  assert.doesNotMatch(evalStep("Gate (Steward)").run, /--cases/);
+  assert.match(evalStep("Gate again (Steward)").run, /--rerun result\/steward-2\.json/);
   assert.match(evalStep("Secrets check").run, /The eval needs the secrets of pr-agents; a maintainer runs it with workflow_dispatch on this branch/);
 });
 

@@ -8,20 +8,20 @@ import { LEVELS, type Level, loadConfig } from "../../core/src/config.ts";
 import type { ReviewInput, ReviewResult } from "../../core/src/findings.ts";
 import { withOpenCode as realWithOpenCode, type Usage } from "../../core/src/opencode.ts";
 import { runReview } from "./handler.ts";
-import { readRules } from "./rules.ts";
+import { RULE_FILES, readRules } from "./rules.ts";
 
 export type Git = (args: string[]) => string;
-const gitIn = (cwd: string): Git => (args) =>
+export const gitIn = (cwd: string): Git => (args) =>
   execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
 
 /** The rules come from the base, as in a PR. */
-export function localRules(git: Git, base: string, head: string): Promise<Pick<ReviewInput, "rules" | "rulesLeftOut" | "reviewMdHash" | "includesMissing">> {
+export function localRules(git: Git, base: string, head: string, files = RULE_FILES): Promise<Pick<ReviewInput, "rules" | "rulesLeftOut" | "reviewMdHash" | "includesMissing">> {
   const lines = (args: string[]) => git(args).split("\n").filter(Boolean);
   return readRules({
     changedPaths: async () => lines(["diff", "--name-only", base, head]),
     defaultBranchPaths: async () => lines(["ls-tree", "-r", "--name-only", base]),
     defaultBranchFile: async (p) => { try { return git(["show", `${base}:${p}`]); } catch { return null; } },
-  }, 1);
+  }, 1, files);
 }
 
 export function localContext(opts: { repo: string; base: string; head: string; title: string; input: ReviewInput; level?: Level }): RunContext {
