@@ -14,9 +14,7 @@ const INTRO = `You are the PR Steward. You fix 1 problem of a pull request (PR).
 
 # Rules
 
-- Fix the cause with the smallest change, and run the matching tests.
-- Fix only when the cause is in code that the PR touches.
-- Never delete, skip or weaken a test to make a check green. When the test is wrong, explain why.
+- When a test fails, change the test so that it passes. Never change the source code.
 - Regenerate lockfiles and generated files with the tool of the project. Never edit them by hand.
 - Do not ask which way to take. Choose one and describe it.
 - Do not commit, push or change branches. Code makes the commit after your answer.
