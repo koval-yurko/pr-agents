@@ -49,10 +49,10 @@ export function renderCommentReply(r: { answer: "fixed"; sha: string; text: stri
   switch (r.answer) {
     case "fixed": {
       const sha = r.sha.slice(0, 7);
-      return `Done in \`${sha}\`: ${text}\nTo undo: \`git revert ${sha}\`, then push.`;
+      return `Done in \`${sha}\`${text ? `: ${text}` : "."}\nTo undo: \`git revert ${sha}\`, then push.`;
     }
     case "too_large": return ["I did not change the code. This is larger than a small fix.", text].filter(Boolean).join("\n\n");
-    default: return text || null;
+    default: return text || "I made no change.";
   }
 }
 

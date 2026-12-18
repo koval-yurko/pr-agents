@@ -37,6 +37,7 @@ interface Over {
   commits?: ReturnType<typeof checkBundle>;
   resolveFails?: boolean;
   replyFailsFirst?: boolean;
+  commentFails?: boolean;
 }
 
 function setup(o: Over = {}) {
@@ -56,7 +57,8 @@ function setup(o: Over = {}) {
         number: 7, state: "open", isDraft: false, isFork: false, title: "T", body: "B", author: { login: "ann", isBot: false }, headSha: HEAD, headRef: "feat",
         baseSha: "b".repeat(40), baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", labels: [WATCH_LABEL, WORK_LABEL], ...o.pr,
       }),
-      comment: add("comment"), removeLabel: add("removeLabel"), upsertComment: add("upsertComment", 99), rerunJob: add("rerunJob"),
+      comment: async (...args: unknown[]) => { log.push(["comment", ...args]); if (o.commentFails) throw new Error("503"); },
+      removeLabel: add("removeLabel"), upsertComment: add("upsertComment", 99), rerunJob: add("rerunJob"),
       replyToComment: async (...args: unknown[]) => { log.push(["replyToComment", ...args]); if (o.replyFailsFirst && log.filter((l) => l[0] === "replyToComment").length === 1) throw new Error("503"); },
       resolveThread: async (id: string) => { log.push(["resolveThread", id]); if (o.resolveFails) throw new Error("no"); },
     },
@@ -298,11 +300,19 @@ test("a comment that is too large gets 1 reply in the thread, no push, no resolv
   assert.equal(rowsFull(s)[0]!.comment_id, 8);
 });
 
-test("no_change with an empty text gives no reply, and the row is explained", async () => {
+test("no_change with an empty text gets the fallback reply, and the row is explained", async () => {
   const s = setup({ problems: [thread()], answers: [said("no_change", { text: "" })], commits: [] });
   await s.run();
-  assert.deepEqual(s.names(), ["saveAttempts", "removeLabel", "upsertComment"]);
+  assert.deepEqual(s.names(), ["saveAttempts", "replyToComment", "removeLabel", "upsertComment"]);
+  assert.equal(s.log[1]![3], "I made no change.");
   assert.equal(rowsFull(s)[0]!.result, "explained");
+});
+
+test("a failed push comment does not skip the thread reply and the resolve, and the error is reported", async () => {
+  const s = setup({ problems: [thread()], answers: [said("fixed", { commit: C1, subject: "fix: rename" })], commits: COMMIT, commentFails: true });
+  const r = await s.run();
+  assert.deepEqual(s.names(), ["saveAttempts", "pushHead", "comment", "replyToComment", "resolveThread", "removeLabel", "upsertComment"]);
+  assert.equal((r.githubError as Error).message, "503");
 });
 
 test("a refused push gives no reply and no resolve, and the row is failed", async (t) => {

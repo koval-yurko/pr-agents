@@ -69,6 +69,8 @@ test("the reply in a thread", () => {
     "Done in `a1b2c3d`: renamed `total` to `sum`.\nTo undo: `git revert a1b2c3d`, then push.");
   assert.match(renderCommentReply({ answer: "too_large", text: "It needs 30 files." })!, /^I did not change the code\. This is larger than a small fix\.\n\nIt needs 30 files\./);
   assert.ok(!/(^|\s)@alice/.test(renderCommentReply({ answer: "cannot_fix", text: "ask @alice" })!.replace(/@\u200b/g, "")));
-  assert.equal(renderCommentReply({ answer: "no_change", text: "  " }), null);
+  assert.equal(renderCommentReply({ answer: "no_change", text: "  " }), "I made no change.");
+  assert.equal(renderCommentReply({ answer: "cannot_fix", text: "" }), "I made no change.");
+  assert.equal(renderCommentReply({ answer: "fixed", sha: A, text: "" }), `Done in \`${A.slice(0, 7)}\`.\nTo undo: \`git revert ${A.slice(0, 7)}\`, then push.`);
   assert.equal(renderCommentReply({ answer: "no_change", text: "It is already so." }), "It is already so.");
 });
