@@ -112,7 +112,9 @@ export async function checkConflicts(i: {
   }
 
   const conflicting = checks ? candidates.filter((p) => state.get(p.number) === false) : [];
-  const behind = update === "when_behind" ? candidates.filter((p) => state.get(p.number) === true && p.baseRef === branch && p.headRef !== branch) : [];
+  // Oldest-updated first (openPrs is newest first), and never a PR whose head is the default branch.
+  const main = payload.repository?.default_branch;
+  const behind = update === "when_behind" ? candidates.filter((p) => state.get(p.number) === true && p.baseRef === branch && p.headRef !== branch && p.headRef !== main).reverse() : [];
   const all = [...conflicting, ...behind];
   const chosen = all.slice(0, LIMITS.conflictRuns);
   const later = all.slice(LIMITS.conflictRuns).map((p) => p.number);

@@ -192,10 +192,33 @@ test("with update when_behind a push to the base also starts the PRs without a c
   const log = console.log;
   console.log = () => {};
   try {
-    assert.deepEqual(await run(five, steward("when_behind")), [6, 9, 8]);
+    assert.deepEqual(await run(five, steward("when_behind")), [6, 5, 7]);
   } finally {
     console.log = log;
   }
+});
+
+test("when_behind starts the oldest PRs first", async () => {
+  const f = fakes({ prs: prs(9, 8, 7, 6, 5), merge: { 9: [true], 8: [true], 7: [true], 6: [true], 5: [true] } });
+  const steward = { mode: "auto", comments: true, checks: true, findings: true, drafts: false, update: "when_behind", workflows: false } as const;
+  const log = console.log;
+  console.log = () => {};
+  try {
+    assert.deepEqual(await checkConflicts({ payload: push(), repo: "o/r", steward, gh: f.gh as any, store: f.store as any, wait: async () => {} }), [5, 6, 7]);
+  } finally {
+    console.log = log;
+  }
+});
+
+test("when_behind never updates a PR whose head is the default branch", async () => {
+  const steward = { mode: "auto", comments: true, checks: true, findings: true, drafts: false, update: "when_behind", workflows: false } as const;
+  const payload = push({ ref: "refs/heads/develop", repository: { default_branch: "main" } });
+  const run = (merge: boolean) => {
+    const f = fakes({ prs: [prData({ number: 4, headRef: "main", baseRef: "develop" })], merge: { 4: [merge] } });
+    return checkConflicts({ payload, repo: "o/r", steward, gh: f.gh as any, store: f.store as any, wait: async () => {} });
+  };
+  assert.deepEqual(await run(true), []);
+  assert.deepEqual(await run(false), [4]);
 });
 
 test("only a push by a person to the head branch goes with the event", async () => {
