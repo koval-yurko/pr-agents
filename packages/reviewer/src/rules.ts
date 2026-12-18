@@ -5,7 +5,7 @@ import type { GitHub } from "../../core/src/github.ts";
 const MAX_BYTES = 100 * 1024;
 const MAX_TOTAL_BYTES = 150 * 1024;
 const MAX_INCLUDES = 8;
-const RULE_FILES = ["CLAUDE.md", "AGENTS.md", "REVIEW.md"];
+export const RULE_FILES = ["CLAUDE.md", "AGENTS.md", "REVIEW.md"];
 const SKIPPED_FOLDERS = new Set(["test", "tests", "__tests__", "example", "examples", "generated", "vendor", "node_modules"]);
 
 /** Root files first, then by depth. Only the root and the parent folders of changed files count. */
