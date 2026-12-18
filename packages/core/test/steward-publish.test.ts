@@ -349,3 +349,57 @@ test("a failing reply does not stop the other replies, the resolves and the reru
   assert.deepEqual(s.names().filter((n) => ["replyToComment", "resolveThread", "rerunJob"].includes(n)),
     ["replyToComment", "resolveThread", "replyToComment", "resolveThread", "rerunJob"]);
 });
+
+const instr = (): Problem => ({ kind: "instruction", key: "instruction:9", label: "your instruction", earlier: [], commentId: 9, text: "rename @alice's lastItems" });
+const iSaid = (a: Answer["answer"], o: Partial<Answer> = {}): Answer => ({ key: "instruction:9", answer: a, commit: null, subject: "", text: "Done.", ...o });
+const ICOMMIT = [{ sha: C1, subject: "fix: rename", key: "instruction:9", merge: false }];
+
+test("a fixed instruction is pushed, then answered in 1 new PR comment", async () => {
+  const s = setup({ problems: [instr()], answers: [iSaid("fixed", { commit: C1 })], commits: ICOMMIT });
+  await s.run();
+  assert.deepEqual(s.names(), ["saveAttempts", "pushHead", "comment", "comment", "removeLabel", "upsertComment"]);
+  assert.match(s.comments()[0]!, /your instruction/);
+  assert.match(s.comments()[1]!, /^\*\*Your instruction:\*\* rename @\u200balice's lastItems\n\nDone in `1111111`/);
+  assert.equal(rowsFull(s)[0]!.result, "pushed");
+  assert.equal(rowsFull(s)[0]!.instruction_id, 9);
+});
+
+test("steering gives a steering row and 1 reply, no push", async () => {
+  const s = setup({ problems: [instr()], answers: [iSaid("steering")], commits: [] });
+  await s.run();
+  assert.deepEqual(s.names(), ["saveAttempts", "comment", "removeLabel", "upsertComment"]);
+  assert.match(s.comments()[0]!, /I follow this instruction in the next runs/);
+  assert.equal(rowsFull(s)[0]!.result, "steering");
+  assert.equal(rowsFull(s)[0]!.instruction_id, 9);
+});
+
+test("a skipped problem gets a row with the instruction id, no comment and no explanation", async () => {
+  const s = setup({ problems: [check("a")], answers: [answer("a", "skipped")], commits: [] });
+  s.input.plan.steering = { id: 9, text: "only tests" };
+  await s.run();
+  assert.deepEqual(s.names(), ["saveAttempts", "removeLabel", "upsertComment"]);
+  assert.equal(rowsFull(s)[0]!.result, "skipped");
+  assert.equal(rowsFull(s)[0]!.instruction_id, 9);
+});
+
+test("a refused push gives no instruction reply and a failed row", async (t) => {
+  quiet(t);
+  const s = setup({ problems: [instr()], answers: [iSaid("fixed", { commit: C1 })], commits: ICOMMIT, push: { state: "refused", reason: "no" } });
+  await s.run();
+  assert.equal(s.comments().length, 1);
+  assert.equal(rowsFull(s, 1)[0]!.result, "failed");
+});
+
+test("an instruction run that is not live is dropped, with no reply", async () => {
+  const s = setup({ problems: [instr()], answers: [iSaid("no_change")], commits: [], pr: { headSha: "f".repeat(40) } });
+  await s.run();
+  assert.ok(!s.names().includes("comment"));
+  assert.equal(rowsFull(s)[0]!.result, "dropped");
+});
+
+test("a failing instruction reply does not stop the thread reply", async (t) => {
+  quiet(t);
+  const s = setup({ problems: [instr(), thread()], answers: [iSaid("no_change"), said("no_change")], commits: [], commentFails: true });
+  await s.run();
+  assert.ok(s.names().includes("replyToComment"));
+});

@@ -374,3 +374,11 @@ test("a hook of the remote that refuses gives refused, and the reason has no tok
     assert.ok(!text.includes(secret));
   }
 });
+
+test("an instruction fix of 11 files is refused", () => {
+  const s = scenario();
+  const many = Object.fromEntries(Array.from({ length: LIMITS.commentFiles + 1 }, (_, i) => [`f${i}.txt`, "x"]));
+  const c = make(s.work, { ...s.files, ...many }, [s.head]);
+  const instruction: Problem = { kind: "instruction", key: "instruction:9", label: "your instruction", earlier: [], commentId: 9, text: "do it" };
+  assert.throws(() => checkBundle(s.job(c, [instruction], [fixed("instruction:9", c)])), (e: Error) => e instanceof InvalidResult && /11 files/.test(e.message));
+});

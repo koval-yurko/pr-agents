@@ -179,12 +179,12 @@ export function checkBundle(job: PushJob, run: typeof git = git): { sha: string;
     if (owners.length !== 1) throw new InvalidResult(`the commit ${c.sha} is named by ${owners.length} problems; it must be 1`);
     const merge = c.parents.length === 2;
     if (merge && owners[0].key !== "conflict") throw new InvalidResult(`the merge commit ${c.sha} is named by another problem than the conflict`);
-    if (keys.has(owners[0].key) && plan.problems.find((p) => p.key === owners[0].key)?.kind === "comment") {
+    if (keys.has(owners[0].key) && ["comment", "instruction"].includes(plan.problems.find((p) => p.key === owners[0].key)?.kind ?? "")) {
       // The same count as the checkout of the session: a binary file is 1 file and 0 lines.
       const rows = run(dir, ["diff-tree", "--numstat", "-r", "--no-renames", c.parents[0], c.sha]).split("\n").filter(Boolean);
       const lines = rows.reduce((n, r) => n + (Number(r.split("\t")[0]) || 0) + (Number(r.split("\t")[1]) || 0), 0);
       if (rows.length > LIMITS.commentFiles || lines > LIMITS.commentLines) {
-        throw new InvalidResult(`the commit ${c.sha} has ${rows.length} files and ${lines} lines; the limit for a review comment is ${LIMITS.commentFiles} files and ${LIMITS.commentLines} lines`);
+        throw new InvalidResult(`the commit ${c.sha} has ${rows.length} files and ${lines} lines; the limit for a review comment or an instruction is ${LIMITS.commentFiles} files and ${LIMITS.commentLines} lines`);
       }
     }
     return { sha: c.sha, subject: c.subject, key: owners[0].key, merge };

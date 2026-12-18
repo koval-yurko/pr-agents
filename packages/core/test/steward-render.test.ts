@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { renderCommentReply, renderExplained, renderLimit, renderPushed, renderStatus } from "../src/steward-render.ts";
+import { renderCommentReply, renderInstructionReply, renderExplained, renderLimit, renderPushed, renderStatus } from "../src/steward-render.ts";
 
 const A = "a1b2c3d" + "0".repeat(33);
 const B = "d4e5f6a" + "0".repeat(33);
@@ -81,4 +81,12 @@ test("the reply in a thread", () => {
   assert.equal(renderCommentReply({ answer: "cannot_fix", text: "" }), "I made no change.");
   assert.equal(renderCommentReply({ answer: "fixed", sha: A, text: "" }), `Done in \`${A.slice(0, 7)}\`.\nTo undo: \`git revert ${A.slice(0, 7)}\`, then push.`);
   assert.equal(renderCommentReply({ answer: "no_change", text: "It is already so." }), "It is already so.");
+});
+
+test("the reply to an instruction", () => {
+  assert.match(renderInstructionReply("rename lastItems to tail", { answer: "fixed", sha: A, text: "done." }),
+    /^\*\*Your instruction:\*\* rename lastItems to tail\n\nDone in `a1b2c3d`: done\.\nTo undo: `git revert a1b2c3d`, then push\./);
+  const s = renderInstructionReply("always use tabs", { answer: "steering", text: "Understood." });
+  assert.match(s, /I follow this instruction in the next runs on this PR, until a new `@pr-agents fix`\.\n\nUnderstood\./);
+  assert.ok(!/(^|\s)@alice/.test(renderInstructionReply("ask @alice", { answer: "no_change", text: "ping @bob" }).replace(/@\u200b/g, "")));
 });

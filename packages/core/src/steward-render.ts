@@ -58,6 +58,14 @@ export function renderCommentReply(r: { answer: "fixed"; sha: string; text: stri
   }
 }
 
+/** The 1 new PR comment that answers an instruction. */
+export function renderInstructionReply(instruction: string, r: Parameters<typeof renderCommentReply>[0] | { answer: "steering"; text: string }): string {
+  const body = r.answer === "steering"
+    ? ["I follow this instruction in the next runs on this PR, until a new `@pr-agents fix`.", safeText(r.text).trim()].filter(Boolean).join("\n\n")
+    : renderCommentReply(r);
+  return [`**Your instruction:** ${safeText(instruction)}`, body].filter(Boolean).join("\n\n");
+}
+
 export function renderLimit(p: { kind: "limit"; label: string; tries: string[] } | { kind: "in_row" | "in_hour" }): string {
   switch (p.kind) {
     case "limit":
