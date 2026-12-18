@@ -12,7 +12,10 @@ import { LIMITS, type Problem, type StewardPlan, type StewardResult } from "../.
 import { AGENTS } from "../../core/src/types.ts";
 import { collectReview } from "../../reviewer/src/collect.ts";
 import { gitIn, localRules } from "../../reviewer/src/local.ts";
+import { canWrite } from "../../core/src/route.ts";
+import { renderCommentReply } from "../../core/src/steward-render.ts";
 import { addDetails, checkProblem, findingProblems } from "./collect.ts";
+import { commentProblems } from "./comments.ts";
 import type { Person } from "./git.ts";
 import { runSteward } from "./handler.ts";
 
@@ -76,8 +79,8 @@ export async function stewardLocal<T = undefined>(opts: {
   }
 }
 
-export type Only = "conflict" | "checks" | "findings";
-const ONLY: Only[] = ["conflict", "checks", "findings"];
+export type Only = "conflict" | "checks" | "findings" | "comments";
+const ONLY: Only[] = ["conflict", "checks", "findings", "comments"];
 
 /** The app IDs of the check runs that our agents write. reviewer: 0 when there is no review check. */
 export function ownAppIds(raw: RawChecks): { own: number[]; reviewer: number } {
@@ -112,6 +115,8 @@ export async function localProblems(
     const input = await collectReview({ ...context, agent: "reviewer", pr: contextPr(pr) }, as(ids.reviewer, review.slug), review.slug);
     problems.push(...findingProblems(input, pr.headSha).map((f): Problem => ({ ...f, earlier: [] })));
   }
+  // No guard in local mode: each open thread of a writer is planned.
+  if (want("comments")) problems.push(...(await commentProblems(await gh.humanThreads(number), async (l) => canWrite(await gh.permission(l)))).map((p): Problem => ({ ...p, earlier: [] })));
   const chosen = problems.slice(0, LIMITS.problems);
   await addDetails(gh, chosen, async () => read(await gh.rawChecks(pr.baseSha)).failing);
   return { pr, problems: chosen, notes };
@@ -186,11 +191,19 @@ export async function main(argv: string[], o: { cwd: string; gh?: GitHub; withOp
     return inspected?.moved ? 2 : 0;
   }
   const label = new Map(problems.map((p) => [p.key, p.label]));
-  for (const p of result?.problems ?? []) console.log(`${label.get(p.key) ?? p.key}: ${p.answer}${p.text ? `\n${p.text}` : ""}\n`);
+  for (const p of result?.problems ?? []) {
+    console.log(`${label.get(p.key) ?? p.key}: ${p.answer}${p.text ? `\n${p.text}` : ""}`);
+    // The reply that publish would post in the thread.
+    const reply = !p.key.startsWith("comment:") ? null
+      : p.answer === "fixed" ? (p.commit ? renderCommentReply({ answer: "fixed", sha: p.commit, text: p.text }) : null)
+      : p.answer === "too_large" || p.answer === "no_change" || p.answer === "cannot_fix" ? renderCommentReply({ answer: p.answer, text: p.text }) : null;
+    console.log(reply ? `Reply in the thread:\n${reply}\n` : "");
+  }
   for (const n of notes) console.log(n);
   if (status === "cap_reached") console.log("The Steward stopped at its cost cap.");
   if (inspected?.commits.length) console.log(`Commits:\n${inspected.commits.join("\n")}\n${inspected.moved ? movedText : "Review the commits, then push them yourself."}`);
   console.log(`Cost: $${usage.costUsd.toFixed(4)}`);
+  console.log("Nothing was posted.");
   return inspected?.moved ? 2 : 0;
 }
 
