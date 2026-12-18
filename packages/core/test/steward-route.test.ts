@@ -10,9 +10,9 @@ const row = (over: Partial<Watch> = {}): Watch => ({ status: "watching", by_pers
 const ev = (trigger: Trigger, over: Partial<StewardEvent> = {}): StewardEvent => ({ trigger, arg: null, isFix: false, isStop: false, pushSha: null, ...over });
 const fix = ev("command", { isFix: true, arg: "" });
 const stop = ev("command", { isStop: true });
-function decide(event: StewardEvent, over: { pr?: Partial<PrFacts>; watch?: Watch | "none"; mode?: "auto" | "manual" | "off"; actor?: Permission; author?: Permission } = {}) {
+function decide(event: StewardEvent, over: { pr?: Partial<PrFacts>; watch?: Watch | "none"; mode?: "auto" | "manual" | "off"; comments?: boolean; actor?: Permission; author?: Permission } = {}) {
   return decideSteward({
-    event, pr: { ...pr, ...over.pr }, watch: over.watch ?? "none", mode: over.mode ?? "auto",
+    event, pr: { ...pr, ...over.pr }, watch: over.watch ?? "none", steward: { mode: over.mode ?? "auto", comments: over.comments ?? true },
     actorPermission: over.actor ?? "write", authorPermission: over.author ?? "write",
   });
 }
@@ -21,7 +21,7 @@ const skip = (reply: string | null = null) => ({ act: "skip", reply });
 const gist = ({ reason: _, ...d }: any) => d;
 
 test("what an event does to the watch", () => {
-  const automatic: Trigger[] = ["pr_opened", "pr_pushed", "ci_completed", "reviewer_result", "review", "review_comment", "conflict"];
+  const automatic: Trigger[] = ["pr_opened", "pr_pushed", "ci_completed", "reviewer_result", "review_comment", "conflict"];
   for (const t of automatic) {
     assert.deepEqual(decide(ev(t)), run("start"), `${t} without a row`);
     assert.deepEqual(decide(ev(t), { watch: row({ status: "closed" }) }), run("start"), `${t} on a closed row`);
@@ -108,4 +108,14 @@ test("a closed PR, a fork and a mode off skip automatic events", () => {
   assert.equal(decide(ev("ci_completed"), { pr: { state: "closed" }, watch: row() }).act, "skip");
   assert.equal(decide(ev("ci_completed"), { pr: { isFork: true }, watch: row() }).act, "skip");
   assert.equal(decide(ev("ci_completed"), { mode: "off", watch: row() }).act, "skip");
+});
+
+test("a review wakes a watched PR and never starts a watch", () => {
+  assert.deepEqual(decide(ev("review"), { watch: row() }), run("none"));
+  assert.deepEqual(decide(ev("review"), { watch: row(), mode: "manual" }), run("none"));
+  for (const watch of ["none", row({ status: "closed" })] as const) {
+    assert.deepEqual(decide(ev("review"), { watch }), { act: "skip", reason: "the PR is not watched", reply: null });
+  }
+  assert.equal(decide(ev("review"), { watch: row({ status: "stopped" }) }).act, "skip");
+  assert.deepEqual(decide(ev("review"), { watch: row(), comments: false }), { act: "skip", reason: "steward.comments is off", reply: null });
 });

@@ -125,7 +125,11 @@ function fakeGh(o: { headSha?: string; baseSha?: string; mergeable?: boolean; ch
     jobLog: async (job: number) => `the log of job ${job}`,
     readState: async () => sampleState({ reviewed: { sha: headSha, baseRef: "main", fingerprint: "f" } }),
     reviewThreads: async () => [{ threadId: "t", commentId: 1, path: "src/a.js", line: 5, isResolved: false, reactions: [], replies: [], body: finding }],
-    permission: async () => "write", reviewComments: async () => [], defaultBranchProtected: async () => true,
+    permission: async (login: string) => (login === "bob" ? "read" : "write"),
+    humanThreads: async () => [
+      { threadId: "T1", isResolved: false, outdated: false, path: "src/a.js", line: 5, hunk: "@@", comments: [{ id: 50, login: "ann", isBot: false, body: "rename x" }] },
+      { threadId: "T2", isResolved: false, outdated: false, path: "src/b.js", line: 1, hunk: "@@", comments: [{ id: 60, login: "bob", isBot: false, body: "drive-by" }] },
+    ], reviewComments: async () => [], defaultBranchProtected: async () => true,
     changedPaths: async () => [], defaultBranchPaths: async () => [], defaultBranchFile: async () => null,
   } as unknown as GitHub;
   return { gh, opened, as: (appId: number, slug: string) => { opened.push([appId, slug]); return gh; } };
@@ -139,10 +143,35 @@ test("localProblems gives only the conflict when there is one", async () => {
 test("localProblems lists failing checks with logs, then open Important findings", async () => {
   const { gh, as, opened } = fakeGh();
   const { problems } = await localProblems(gh, 7, null, NOW, as);
-  assert.deepEqual(problems.map((p) => p.kind), ["check", "finding"]);
+  assert.deepEqual(problems.map((p) => p.kind), ["check", "finding", "comment"]);
   assert.equal(problems[0]!.kind === "check" && problems[0]!.log, "the log of job 1");
   // The state and the threads of the Reviewer App.
   assert.deepEqual(opened, [[11, "rev"]]);
+});
+
+test("localProblems plans conflicts, checks, findings and the open threads of writers by default", async () => {
+  const { gh, as } = fakeGh();
+  const { problems } = await localProblems(gh, 7, null, NOW, as);
+  assert.deepEqual(problems.map((p) => p.kind), ["check", "finding", "comment"]);
+});
+
+test("localProblems --only comments plans only the threads of writers", async () => {
+  const { gh, as } = fakeGh();
+  assert.deepEqual((await localProblems(gh, 7, ["comments"], NOW, as)).problems.map((p) => p.key), ["comment:50"]);
+});
+
+test("localProblems default plan reads no threads when steward.comments is off", async () => {
+  const { gh, as } = fakeGh();
+  let read = 0;
+  (gh as unknown as { humanThreads: () => Promise<unknown[]> }).humanThreads = async () => { read++; return []; };
+  const { problems } = await localProblems(gh, 7, null, NOW, as, false);
+  assert.deepEqual(problems.map((p) => p.kind), ["check", "finding"]);
+  assert.equal(read, 0);
+});
+
+test("localProblems --only comments plans the threads even when steward.comments is off", async () => {
+  const { gh, as } = fakeGh();
+  assert.deepEqual((await localProblems(gh, 7, ["comments"], NOW, as, false)).problems.map((p) => p.key), ["comment:50"]);
 });
 
 test("localProblems keeps only the kinds of --only", async () => {
@@ -154,7 +183,7 @@ test("localProblems names the running checks in notes and does not wait", async 
   const { gh, as } = fakeGh({ checks: raw(run("test", { status: "in_progress", conclusion: null })) });
   const out = await localProblems(gh, 7, null, NOW, as);
   assert.deepEqual(out.notes, ["These checks still run: test"]);
-  assert.deepEqual(out.problems, []);
+  assert.deepEqual(out.problems.map((p) => p.kind), ["comment"]);
 });
 
 test("ownAppIds finds our apps by their check names", () => {
@@ -251,4 +280,20 @@ test("main keeps the commits on steward/pr-<n> and changes no branch when the br
   assert.equal(git(dir, "rev-parse", "steward/pr-7~1"), headSha);
   assert.equal(git(dir, "log", "-1", "--format=%s", "steward/pr-7"), "fix: a");
   assert.match(lines.join("\n"), /Your branch moved during the run.*`steward\/pr-7`/);
+});
+
+test("main prints the reply that publish would post for a comment, and that nothing was posted", async (t) => {
+  const { dir, baseSha, headSha } = userRepo();
+  const lines = output(t);
+  withKey(t);
+  const commenting = (async (o: { directory: string }, fn: (oc: Runner) => Promise<unknown>) => {
+    const oc: Runner = { async ask() { write(o.directory, "a.ts", "fixed\n"); return JSON.stringify({ answer: "fixed", subject: "fix: rename x", text: "Renamed x." }); }, costUsd: () => 0 };
+    return { value: await fn(oc), status: "done", usage: { costUsd: 0, estimated: false, sessions: [] } };
+  }) as unknown as typeof withOpenCode;
+  const { gh } = fakeGh({ headSha, baseSha });
+  assert.equal(await main(["--pr", "7", "--only", "comments"], { cwd: dir, gh, withOpenCode: commenting }), 0);
+  const sha = git(dir, "rev-parse", "--short=7", "HEAD");
+  const text = lines.join("\n");
+  assert.match(text, new RegExp(`Reply in the thread:\\nDone in \`${sha}\`: Renamed x\\.\\nTo undo: \`git revert ${sha}\`, then push\\.`));
+  assert.match(text, /Nothing was posted\./);
 });

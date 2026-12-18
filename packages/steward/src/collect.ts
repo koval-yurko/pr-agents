@@ -3,7 +3,7 @@ import { type FailingCheck, type HeadChecks, readChecks } from "../../core/src/c
 import { byWriter, type ReviewInput } from "../../core/src/findings.ts";
 import { contextPr, type GitHub, type PrData } from "../../core/src/github.ts";
 import type { Collected, CollectTools } from "../../core/src/handlers.ts";
-import { optedOut } from "../../core/src/route.ts";
+import { canWrite, optedOut } from "../../core/src/route.ts";
 import { unwatchedWorkflows } from "../../core/src/stale-list.ts";
 import { guard, isAttempt } from "../../core/src/steward-guard.ts";
 import { renderLimit, renderStatus, renderStopped } from "../../core/src/steward-render.ts";
@@ -13,6 +13,7 @@ import { collectReview } from "../../reviewer/src/collect.ts";
 import { baseId } from "../../reviewer/src/group.ts";
 import { cut } from "../../reviewer/src/prompt.ts";
 import { readRules } from "../../reviewer/src/rules.ts";
+import { commentProblems } from "./comments.ts";
 import { findReverts, findRewritten, findStillFailing, onLines, ourCommits } from "./signals.ts";
 
 const REVIEW_ASKS = 12;
@@ -126,6 +127,8 @@ export async function planSteward(
     else problems = [
       ...checks.failing.map((c) => checkProblem(c, earlier(c.key))),
       ...(await openFindings(context, tools, checks.review, headSha)).map((f): Problem => ({ ...f, earlier: earlier(f.key) })),
+      ...(context.config.steward.comments ? await commentProblems(await gh.humanThreads(number), async (l) => canWrite(await gh.permission(l))) : [])
+        .map((p): Problem => ({ ...p, earlier: earlier(p.key) })),
     ];
   }
   if (!(await stillOn(headSha))) return null;
@@ -142,7 +145,10 @@ export async function planSteward(
   const open: Problem[] = [];
   const left: string[] = [];
   for (const p of problems) {
-    const blocked = g.blocked(p.key);
+    const newest = p.kind === "comment" ? p.newestId : undefined;
+    // A thread whose newest person comment is handled does not come again, and it does not wait for a person.
+    if (newest !== undefined && g.handled(p.key, newest)) continue;
+    const blocked = g.blocked(p.key, newest);
     const cause = blocked ? undefined : causes.get(p.key);
     if (cause) {
       left.push(`${p.label} (the same cause as the ${cause})`);

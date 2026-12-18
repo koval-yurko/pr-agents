@@ -60,14 +60,14 @@ export async function applySteward(d: StewardDecision, i: {
 
 /** After a push to a branch. Returns the numbers of the PRs that get a run. */
 export async function checkConflicts(i: {
-  payload: any; repo: string; mode: Config["steward"]["mode"]; gh: StewardPrepareGitHub; store: WatchStore;
+  payload: any; repo: string; steward: Config["steward"]; gh: StewardPrepareGitHub; store: WatchStore;
   wait?: (ms: number) => Promise<void>;
   /** For tests. */
   deadlineMs?: number;
 }): Promise<number[]> {
   const { payload, gh } = i;
   const wait = i.wait ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms)));
-  if (i.mode === "off" || payload.deleted || !payload.ref?.startsWith("refs/heads/")) return [];
+  if (i.steward.mode === "off" || payload.deleted || !payload.ref?.startsWith("refs/heads/")) return [];
   const branch = (payload.ref as string).slice("refs/heads/".length);
   const byPerson = payload.sender?.type !== "Bot";
   const failed = (pr: number, e: unknown) => console.warn(`::warning::The conflict check of PR ${pr} failed: ${(e as Error).message}`);
@@ -82,7 +82,7 @@ export async function checkConflicts(i: {
       const pushed = byPerson && pr.headRef === branch;
       const d = decideSteward({
         event: { trigger: "conflict", arg: null, isFix: false, isStop: false, pushSha: pushed ? payload.after : null },
-        pr, watch, mode: i.mode, actorPermission: "none", authorPermission: await gh.permission(pr.author.login),
+        pr, watch, steward: i.steward, actorPermission: "none", authorPermission: await gh.permission(pr.author.login),
       });
       if (d.act === "run") candidates.push(pr);
     } catch (e) {

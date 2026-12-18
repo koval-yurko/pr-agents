@@ -220,6 +220,11 @@ test("only the watching label from a person starts the steward job", () => {
   assert.ok(!starts("steward", labeled("unlabeled", "pr-agents-steward-watching", { type: "Bot" })));
 });
 
+test("the steward job excludes review comments, because a submitted review wakes it", () => {
+  assert.ok(!starts("steward", event("pull_request_review_comment", { action: "created", sender: person, pull_request: pr })));
+  assert.ok(starts("steward", event("pull_request_review", { action: "submitted", sender: person, pull_request: pr })));
+});
+
 test("the approvals job runs on bot PRs of the same repo, and not on review comments", () => {
   const ifOf = (job: string) => thin.jobs[job].if as string;
   assert.ok(!ifOf("approvals").includes("pull_request.user.type != 'Bot'"));

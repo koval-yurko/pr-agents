@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { guard, type History } from "../src/steward-guard.ts";
-import { stewardPlanSchema, stewardResultSchema } from "../src/steward.ts";
+import { problemSchema, stewardPlanSchema, stewardResultSchema } from "../src/steward.ts";
 import { sampleAttempt, samplePlan, sampleWatch } from "./samples.ts";
 
 const T0 = Date.parse("2026-12-15T10:00:00Z");
@@ -121,4 +121,62 @@ test("the Steward result refuses a commit that is no SHA, and long texts", () =>
 test("the plan has 1 to 10 problems", () => {
   assert.ok(stewardPlanSchema.parse(samplePlan()));
   assert.throws(() => stewardPlanSchema.parse(samplePlan({ problems: [] })));
+});
+
+const commentProblem = {
+  key: "comment:7", label: "review comment in a.ts:3", earlier: [], kind: "comment", threadId: "T1", commentId: 7, newestId: 9,
+  path: "a.ts", line: 3, outdated: false, hunk: "@@ -1 +1 @@", comments: [{ id: 7, author: "ann", body: "rename this" }],
+};
+
+test("problemSchema parses a comment problem", () => {
+  assert.equal(problemSchema.parse(commentProblem).kind, "comment");
+});
+
+test("a comment problem without comments is refused", () => {
+  assert.throws(() => problemSchema.parse({ ...commentProblem, comments: [] }));
+});
+
+test("stewardResultSchema accepts too_large and no_change", () => {
+  for (const answer of ["too_large", "no_change"]) {
+    stewardResultSchema.parse({ problems: [{ key: "k", answer, commit: null, subject: "", text: "t" }] });
+  }
+});
+
+test("a new person comment starts the counts of the thread again", () => {
+  const h = hist(rows(3, { key: "comment:5", kind: "comment", result: "failed", comment_id: 10 }));
+  assert.equal(guard(h, NOW).blocked("comment:5", 10), "limit");
+  assert.equal(guard(h, NOW).blocked("comment:5", 11), null);
+});
+
+test("a new person comment removes the explained block", () => {
+  const h = hist(rows(1, { key: "comment:5", kind: "comment", result: "explained", comment_id: 10 }));
+  assert.equal(guard(h, NOW).blocked("comment:5", 10), "explained");
+  assert.equal(guard(h, NOW).blocked("comment:5", 12), null);
+});
+
+test("handled stays after a push by a person", () => {
+  const h = hist(rows(1, { key: "comment:5", kind: "comment", result: "explained", comment_id: 10 }), { person_at: at(5) });
+  assert.equal(guard(h, NOW).handled("comment:5", 10), true);
+  assert.equal(guard(h, NOW).handled("comment:5", 11), false);
+});
+
+test("a failed row does not handle a thread", () => {
+  const h = hist(rows(2, { key: "comment:5", kind: "comment", result: "failed", comment_id: 10 }));
+  assert.equal(guard(h, NOW).handled("comment:5", 10), false);
+});
+
+test("a reverted fix stays blocked after a newer person comment", () => {
+  const sha = "7".repeat(40);
+  const h = hist(rows(1, { key: "comment:5", kind: "comment", comment_id: 10, commit_sha: sha }), {}, [{ kind: "reverted", commit_sha: sha, at: at(3) } as History["signals"][number]]);
+  assert.equal(guard(h, NOW).blocked("comment:5", 12), "reverted");
+});
+
+test("blocked with a newest comment still respects person_at", () => {
+  const h = hist(rows(3, { key: "comment:5", kind: "comment", result: "failed", comment_id: 10 }), { person_at: at(5) });
+  assert.equal(guard(h, NOW).blocked("comment:5", 10), null);
+});
+
+test("a pushed row handles a thread", () => {
+  const h = hist(rows(1, { key: "comment:5", kind: "comment", result: "pushed", comment_id: 10 }));
+  assert.equal(guard(h, NOW).handled("comment:5", 10), true);
 });

@@ -4,8 +4,10 @@ export interface History { watch: Watch; attempts: AttemptRow[]; signals: Signal
 export interface Guard {
   pause: "in_row" | "in_hour" | null;
   pushesInRow: number;
-  blocked(key: string): "limit" | "explained" | "reverted" | null;
+  blocked(key: string, newestComment?: number): "limit" | "explained" | "reverted" | null;
   limitPosted(key: string): boolean;
+  /** The newest person comment of the thread is answered by a push or an explanation, at any time. */
+  handled(key: string, newestComment: number): boolean;
 }
 
 // Compare as times: PostgREST writes "+00:00", GitHub and JS write "Z".
@@ -31,14 +33,17 @@ export function guard(h: History, now: Date): Guard {
   return {
     pause,
     pushesInRow,
-    blocked(key) {
+    blocked(key, newestComment) {
       const mine = h.attempts.filter((a) => a.key === key);
       const commits = new Set(mine.map((a) => a.commit_sha).filter(Boolean));
       if (h.signals.some((s) => s.kind === "reverted" && after(s.at, fixAt) && commits.has(s.commit_sha))) return "reverted";
-      const rows = since(mine, start);
+      // Comment IDs only grow, so a row from before the newest person comment drops out of the counts, not out of the reverted check.
+      const rows = since(mine, start).filter((a) => newestComment === undefined || (a.comment_id ?? 0) >= newestComment);
       if (rows.filter(isAttempt).length >= LIMITS.attempts) return "limit";
       return rows.some((a) => a.result === "explained") ? "explained" : null;
     },
+    handled: (key, newestComment) =>
+      h.attempts.some((a) => a.key === key && (a.result === "pushed" || a.result === "explained") && (a.comment_id ?? 0) >= newestComment),
     // A push by a person does not end the pause of the hour, so it must not bring its comment again.
     limitPosted: (key) => (key === "pause:in_hour" ? lastHour : counted).some((a) => a.key === key && a.result === "limit"),
   };

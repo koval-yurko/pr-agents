@@ -413,3 +413,26 @@ test("the merge subject closes no issue and has at most 100 characters", () => {
   assert.equal(mergeSubject("fix#12"), "chore: merge fix 12 into the PR branch");
   assert.equal(mergeSubject("x".repeat(200)).length, 100);
 });
+
+const LIMIT = { files: 10, lines: 300 };
+const many = (dir: string, n: number) => { for (let i = 0; i < n; i++) write(dir, `m${i}.txt`, "x\n"); };
+test("a commit over the comment limit is refused and leaves no commit", () => {
+  const { dir, head } = setup();
+  const checkout = open(dir, head);
+  many(dir, 11);
+  const files = checkout.commit("fix: a", LIMIT);
+  assert.deepEqual(files, { refused: "too_large", detail: "The change has 11 files and 11 lines. The limit for a review comment is 10 files and 300 lines." });
+  checkout.reset();
+  write(dir, "big.txt", "x\n".repeat(301));
+  const lines = checkout.commit("fix: a", LIMIT);
+  assert.deepEqual(lines, { refused: "too_large", detail: "The change has 1 files and 301 lines. The limit for a review comment is 10 files and 300 lines." });
+  assert.deepEqual(checkout.commits, []);
+});
+test("a commit at the limit is made", () => {
+  const { dir, head } = setup();
+  const checkout = open(dir, head);
+  many(dir, 9);
+  write(dir, "big.txt", "x\n".repeat(291));
+  sha(checkout.commit("fix: a", LIMIT));
+  assert.equal(checkout.commits.length, 1);
+});

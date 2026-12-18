@@ -55,6 +55,7 @@ jobs:
         && github.event.comment.user.type != 'Bot' && startsWith(github.event.comment.body, '@pr-agents')))
       && (!github.event.pull_request || (github.event.pull_request.head.repo.full_name == github.repository
         && github.event.pull_request.user.type != 'Bot'))
+      && github.event_name != 'pull_request_review_comment'
       && (github.event_name != 'push' || github.actor != 'dependabot[bot]')
       && (github.event_name != 'repository_dispatch' || github.event.action == 'pr-agents-steward')
       && ((github.event.action != 'labeled' && github.event.action != 'unlabeled')

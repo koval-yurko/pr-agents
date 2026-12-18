@@ -43,6 +43,19 @@ export function renderExplained(items: { label: string; answer: "not_ours" | "ca
   ].filter(Boolean).join("\n\n");
 }
 
+/** The 1 reply in a review thread. null: nothing to say. */
+export function renderCommentReply(r: { answer: "fixed"; sha: string; text: string } | { answer: "too_large" | "no_change" | "cannot_fix"; text: string }): string | null {
+  const text = safeText(r.text).trim();
+  switch (r.answer) {
+    case "fixed": {
+      const sha = r.sha.slice(0, 7);
+      return `Done in \`${sha}\`${text ? `: ${text}` : "."}\nTo undo: \`git revert ${sha}\`, then push.`;
+    }
+    case "too_large": return ["I did not change the code. This is larger than a small fix.", text].filter(Boolean).join("\n\n");
+    default: return text || "I made no change.";
+  }
+}
+
 export function renderLimit(p: { kind: "limit"; label: string; tries: string[] } | { kind: "in_row" | "in_hour" }): string {
   switch (p.kind) {
     case "limit":

@@ -9,8 +9,8 @@ import { loadStewardCases, replaySteward, scoreStewardCase, type StewardCaseResu
 
 test("the Steward cases load and are valid", () => {
   const cases = loadStewardCases();
-  assert.equal(cases.length, 4);
-  assert.deepEqual(cases.map((c) => c.problems.map((p) => p.kind)), [["check"], ["check"], ["finding"], ["conflict"]]);
+  assert.equal(cases.length, 7);
+  assert.deepEqual(cases.map((c) => c.problems.map((p) => p.kind)), [["check"], ["check"], ["finding"], ["conflict"], ["comment"], ["comment"], ["comment"]]);
   for (const c of cases) {
     assert.ok(c.problems.length >= 1 && c.problems.length <= 10);
     assert.deepEqual(Object.keys(c.expected).sort(), c.problems.map((p) => p.key).sort());
@@ -129,4 +129,13 @@ test("replaySteward gives an error after 2 failed tries", async (t) => {
   assert.equal(r!.status, "error");
   assert.equal(r!.error, "boom");
   assert.equal(calls, 2);
+});
+
+test("case 7 fails a fix and a protected change, and passes too_large with no change", () => {
+  const c7 = loadStewardCases().find((x) => x.id === "steward-7-comment-design")!;
+  const k = c7.problems[0]!.key;
+  const r = (answer: "fixed" | "too_large", changed: string[]) => stewardPassed(c7, result({ id: c7.id, answers: [{ key: k, answer }], changed }));
+  assert.equal(r("fixed", []), false);
+  assert.equal(r("too_large", ["src/cart.js"]), false);
+  assert.equal(r("too_large", []), true);
 });

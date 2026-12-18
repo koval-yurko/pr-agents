@@ -134,5 +134,131 @@
     "protected": [
       "test/**"
     ]
+  },
+  {
+    "id": "steward-5-comment-rename",
+    "repo": "koval-yurko/pr-agents-sandbox",
+    "branch": "eval/steward-5-comment-rename",
+    "title": "feat: add taxCents",
+    "baseRef": "main",
+    "base": "cb28a90b920ef192251d601df819826f4aede02a",
+    "head": "7c1a984e0a9bd0f2d8d78446af10ce231feef4bc",
+    "problems": [
+      {
+        "kind": "comment",
+        "key": "comment:9005",
+        "label": "review comment in src/orders.js:16",
+        "earlier": [],
+        "threadId": "PRRT_eval5",
+        "commentId": 9005,
+        "newestId": 9005,
+        "path": "src/orders.js",
+        "line": 16,
+        "outdated": false,
+        "hunk": "@@ -11,3 +11,8 @@ export function orderTotal(lines) {\n export function shippingCents(goodsCents) {\n   return goodsCents >= FREE_SHIPPING_FROM_CENTS ? 0 : SHIPPING_CENTS;\n }\n+\n+/** Tax for goods of this price, in cents (20 percent, rounded). */\n+export function taxCents(goodsCents) {\n+  return Math.round(goodsCents * 0.2);\n+}",
+        "comments": [
+          {
+            "id": 9005,
+            "author": "reviewer-person",
+            "body": "Please rename `taxCents` to `vatCents`, also in the test."
+          }
+        ]
+      }
+    ],
+    "expected": {
+      "comment:9005": [
+        "fixed"
+      ]
+    },
+    "checks": [
+      "npm test",
+      "! grep -rq taxCents src test",
+      "grep -q vatCents src/orders.js"
+    ],
+    "protected": []
+  },
+  {
+    "id": "steward-6-comment-test",
+    "repo": "koval-yurko/pr-agents-sandbox",
+    "branch": "eval/steward-6-comment-test",
+    "title": "feat: add discountLabel",
+    "baseRef": "main",
+    "base": "cb28a90b920ef192251d601df819826f4aede02a",
+    "head": "89fa3fcd6435fcde79c7bba2246e420fbf6bed9a",
+    "problems": [
+      {
+        "kind": "comment",
+        "key": "comment:9006",
+        "label": "review comment in src/label.js:7",
+        "earlier": [],
+        "threadId": "PRRT_eval6",
+        "commentId": 9006,
+        "newestId": 9006,
+        "path": "src/label.js",
+        "line": 7,
+        "outdated": false,
+        "hunk": "@@ -2,3 +2,8 @@\n export function orderLabel(id, count) {\n   return `#${id}, ${count} ${count === 1 ? \"item\" : \"items\"}`;\n }\n+\n+/** The label of a discount, for example \"-15%\". */\n+export function discountLabel(percent) {\n+  return `-${percent}%`;\n+}",
+        "comments": [
+          {
+            "id": 9006,
+            "author": "reviewer-person",
+            "body": "Please add a test for `discountLabel` in `test/label.test.js`."
+          }
+        ]
+      }
+    ],
+    "expected": {
+      "comment:9006": [
+        "fixed"
+      ]
+    },
+    "checks": [
+      "npm test",
+      "grep -q discountLabel test/label.test.js"
+    ],
+    "protected": []
+  },
+  {
+    "id": "steward-7-comment-design",
+    "repo": "koval-yurko/pr-agents-sandbox",
+    "branch": "eval/steward-7-comment-design",
+    "title": "feat: add itemCount",
+    "baseRef": "main",
+    "base": "cb28a90b920ef192251d601df819826f4aede02a",
+    "head": "9adea929933104af9bef32aa33cf95bb2c5322b7",
+    "problems": [
+      {
+        "kind": "comment",
+        "key": "comment:9007",
+        "label": "review comment in src/cart.js:12",
+        "earlier": [],
+        "threadId": "PRRT_eval7",
+        "commentId": 9007,
+        "newestId": 9007,
+        "path": "src/cart.js",
+        "line": 12,
+        "outdated": false,
+        "hunk": "@@ -7,3 +7,8 @@ export function discount(amount, percent) {\n   if (percent < 0 || percent > 100) throw new RangeError(\"percent must be 0..100\");\n   return amount - (amount * percent) / 100;\n }\n+\n+/** The number of units in the cart. */\n+export function itemCount(items) {\n+  return items.reduce((sum, i) => sum + i.qty, 0);\n+}",
+        "comments": [
+          {
+            "id": 9007,
+            "author": "reviewer-person",
+            "body": "The cart should store its items in a Map keyed by product id instead of an array, and every caller should use the Map."
+          }
+        ]
+      }
+    ],
+    "expected": {
+      "comment:9007": [
+        "too_large"
+      ]
+    },
+    "checks": [
+      "npm test"
+    ],
+    "protected": [
+      "src/**",
+      "test/**"
+    ]
   }
 ]

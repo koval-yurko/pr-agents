@@ -6,7 +6,7 @@ import { test, type TestContext } from "node:test";
 import { readArtifact, type RunContext, writeArtifact } from "../../core/src/artifacts.ts";
 import { ACTIONS_APP_ID, type RawChecks } from "../../core/src/checks.ts";
 import { encodeFindingMarker, type ReviewState, type Severity } from "../../core/src/findings.ts";
-import type { GitHub, PrData, Thread } from "../../core/src/github.ts";
+import type { GitHub, HumanThread, PrData, Thread } from "../../core/src/github.ts";
 import type { CollectTools } from "../../core/src/handlers.ts";
 import { type AttemptRow, type SignalRow, stewardPlanSchema, type StewardPlan, type Watch, WATCH_LABEL, WORK_LABEL } from "../../core/src/steward.ts";
 import { sampleAttempt, sampleContext, sampleState, sampleWatch } from "../../core/test/samples.ts";
@@ -44,6 +44,7 @@ interface Over {
   pr?: Partial<PrData>; watch?: Partial<Watch> | "none" | null; history?: { attempts?: AttemptRow[]; signals?: SignalRow[] } | null;
   mergeable?: boolean | null; checks?: RawChecks[]; base?: RawChecks; threads?: Thread[]; state?: ReviewState | null; cost?: number | null;
   started?: boolean; push?: RunContext["push"]; commits?: object[]; commentId?: number; permission?: string; saved?: boolean; gh?: object;
+  humanThreads?: HumanThread[]; permissions?: Record<string, string>;
 }
 /** Records each write in the order of the calls. */
 function setup(over: Over = {}) {
@@ -51,6 +52,7 @@ function setup(over: Over = {}) {
   const add = (name: string, answer?: unknown) => async (...args: unknown[]) => { log.push([name, ...args]); return answer as any; };
   const waits: number[] = [];
   const reads: string[] = [];
+  const threadReads: number[] = [];
   const checks = [...(over.checks ?? [raw()])];
   const gh = {
     pr: async () => prData(over.pr), waitMergeable: async () => (over.mergeable === undefined ? true : over.mergeable),
@@ -59,6 +61,8 @@ function setup(over: Over = {}) {
     prCommits: async () => over.commits ?? [], patches: async () => [], commitPatches: async () => [],
     changedPaths: async () => ["src/a.js"], defaultBranchPaths: async () => ["CLAUDE.md", "REVIEW.md"],
     defaultBranchFile: async (path: string) => (path.endsWith(".yml") ? 'on: { workflow_run: { workflows: ["CI"] } }' : `text of ${path}`),
+    humanThreads: async () => { threadReads.push(1); return over.humanThreads ?? []; },
+    permission: async (l: string) => over.permissions?.[l] ?? "write",
     comment: add("comment"), addLabel: add("addLabel"), upsertComment: add("status", over.commentId ?? 99), ...over.gh,
   } as unknown as GitHub;
   const state = over.state === undefined ? sampleState({ reviewed: { sha: HEAD, baseRef: "main", fingerprint: "f" } }) : over.state;
@@ -81,7 +85,7 @@ function setup(over: Over = {}) {
     return out && { pr: out.pr!, plan: stewardPlanSchema.parse(out.input) };
   };
   return { plan, log, /** Without the write that proves that the store saves, see the status comment. */
-    names: () => log.filter((l) => !(l[0] === "saveWatch" && l[3].comment_id === 99)).map((l) => l[0]), args: (name: string) => log.filter((l) => l[0] === name).map((l) => l.slice(1)), waits, reads, opened, context, gh, store: tools.store };
+    names: () => log.filter((l) => !(l[0] === "saveWatch" && l[3].comment_id === 99)).map((l) => l[0]), args: (name: string) => log.filter((l) => l[0] === name).map((l) => l.slice(1)), waits, reads, threadReads, opened, context, gh, store: tools.store };
 }
 /** The "Now" line of the status comment, without invisible characters. */
 const now = (s: ReturnType<typeof setup>) => {
@@ -481,4 +485,65 @@ test("a run has 10 problems at most, and the largest plan fits into context.json
   const dir = mkdtempSync(join(tmpdir(), "plan-"));
   writeArtifact(dir, "context", { ...s.context, pr: out!.pr, input: out!.plan });
   assert.equal(readArtifact(dir, "context").pr.headSha, HEAD);
+});
+
+const human = (first: number, over: Partial<HumanThread> = {}, ...more: number[]): HumanThread => ({
+  threadId: `T${first}`, isResolved: false, outdated: false, path: "src/a.js", line: 3, hunk: "@@", ...over,
+  comments: [first, ...more].map((id) => ({ id, login: "ann", isBot: false, body: `c${id}` })),
+});
+const done = (cid: number, result: AttemptRow["result"] = "pushed", over: Partial<AttemptRow> = {}) =>
+  sampleAttempt({ key: `comment:${cid}`, kind: "comment", result, comment_id: cid, commit_sha: "d".repeat(40), text: "t", created_at: "2026-12-15T10:01:00Z", ...over });
+
+test("the plan lists comment problems after checks and findings", async () => {
+  const s = setup({ checks: [raw(run("test"), reviewed)], threads: [thread("a")], humanThreads: [human(5)],
+    history: { attempts: [done(5, "failed")] } });
+  const out = await s.plan();
+  assert.deepEqual(keys(out), [key("test"), "finding:aaaaaaaaaaaa", "comment:5"]);
+  assert.deepEqual(out!.plan.problems[2]!.earlier.map((e) => e.result), ["failed"]);
+  assert.equal(now(s), "working on the check `test`, review finding in src/a.js:5, review comment in src/a.js:3");
+});
+
+test("a handled thread is not planned again and is not waited for", async () => {
+  const s = setup({ humanThreads: [human(5, {}, 6)], history: { attempts: [done(5, "pushed", { comment_id: 6 })] } });
+  assert.equal(await s.plan(), null);
+  assert.match(now(s), /^waiting: I found no/);
+  // A newer person comment brings it back.
+  assert.deepEqual(keys(await setup({ humanThreads: [human(5, {}, 7)], history: { attempts: [done(5, "pushed", { comment_id: 6 })] } }).plan()), ["comment:5"]);
+});
+
+test("a blocked thread waits as the other problems do, counted from its newest comment", async () => {
+  const rows = [1, 2, 3].map((i) => done(5, "failed", { run_id: `r${i}`, comment_id: 5 }));
+  const s = setup({ humanThreads: [human(5)], history: { attempts: rows } });
+  assert.equal(await s.plan(), null);
+  assert.match(now(s), /^waiting for a person: review comment in src\/a\.js:3 \(my attempts did not solve it\)/);
+  assert.deepEqual(keys(await setup({ humanThreads: [human(5, {}, 8)], history: { attempts: rows } }).plan()), ["comment:5"]);
+});
+
+test("steward.comments off: no thread is read", async () => {
+  const s = setup({ humanThreads: [human(5)] });
+  s.context.config.steward.comments = false;
+  assert.equal(await s.plan(), null);
+  assert.equal(s.threadReads.length, 0);
+});
+
+test("a conflict stays the only problem with an open thread", async () => {
+  assert.deepEqual(keys(await setup({ mergeable: false, humanThreads: [human(5)] }).plan()), ["conflict"]);
+});
+
+test("a run during running checks ends with waiting, and the next run plans the thread", async () => {
+  const s = setup({ checks: [raw(run("build", running))], humanThreads: [human(5)] });
+  assert.equal(await s.plan(), null);
+  assert.equal(now(s), "waiting for the checks: build");
+  assert.deepEqual(keys(await setup({ checks: [raw(reviewed)], humanThreads: [human(5)] }).plan()), ["comment:5"]);
+});
+
+test("with more than 10 problems, the oldest threads come first", async () => {
+  const humanThreads = [30, 12, 20, 11, 25, 13, 14, 15, 16, 17, 18, 19].map((n) => human(n));
+  const out = await setup({ humanThreads }).plan();
+  assert.deepEqual(keys(out), [11, 12, 13, 14, 15, 16, 17, 18, 19, 20].map((n) => `comment:${n}`));
+});
+
+test("people without write access never reach the plan", async () => {
+  const s = setup({ humanThreads: [human(5)], permissions: { ann: "read" } });
+  assert.equal(await s.plan(), null);
 });
