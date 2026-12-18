@@ -6,13 +6,13 @@ import { decideSteward, type StewardEvent } from "../src/steward-route.ts";
 import type { Watch } from "../src/steward.ts";
 
 const pr: PrFacts = { number: 7, state: "open", isDraft: false, isFork: false, body: "", author: { login: "ann", isBot: false }, headSha: "h" };
-const row = (over: Partial<Watch> = {}): Watch => ({ status: "watching", by_person: false, person_at: "t", person_sha: "a", fix_at: "t", comment_id: null, ...over });
+const row = (over: Partial<Watch> = {}): Watch => ({ status: "watching", by_person: false, person_at: "t", person_sha: "a", fix_at: "t", comment_id: null, instruction: null, instruction_id: null, ...over });
 const ev = (trigger: Trigger, over: Partial<StewardEvent> = {}): StewardEvent => ({ trigger, arg: null, isFix: false, isStop: false, pushSha: null, ...over });
 const fix = ev("command", { isFix: true, arg: "" });
 const stop = ev("command", { isStop: true });
 function decide(event: StewardEvent, over: { pr?: Partial<PrFacts>; watch?: Watch | "none"; mode?: "auto" | "manual" | "off"; comments?: boolean; actor?: Permission; author?: Permission } = {}) {
   return decideSteward({
-    event, pr: { ...pr, ...over.pr }, watch: over.watch ?? "none", steward: { mode: over.mode ?? "auto", comments: over.comments ?? true },
+    event, pr: { ...pr, ...over.pr }, watch: over.watch ?? "none", steward: { mode: over.mode ?? "auto", comments: over.comments ?? true, checks: true, findings: true },
     actorPermission: over.actor ?? "write", authorPermission: over.author ?? "write",
   });
 }

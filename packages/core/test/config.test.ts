@@ -18,7 +18,7 @@ test("the defaults are the model table and the caps of the PRD", () => {
     capsUsd: { reviewer: 3, steward: 6, approvals: 1 },
     monthlyCapUsd: 40,
     reviewer: { mode: "every_push", tips: true, level: "standard" },
-    steward: { mode: "auto", comments: true },
+    steward: { mode: "auto", comments: true, checks: true, findings: true },
   });
 });
 
@@ -124,5 +124,14 @@ test("the config has steward.comments true by default", () => {
 
 test("PR_AGENTS_CONFIG can turn steward.comments off", () => {
   const { config } = loadConfig(null, "steward: { comments: false }");
-  assert.deepEqual(config.steward, { mode: "auto", comments: false });
+  assert.deepEqual(config.steward, { mode: "auto", comments: false, checks: true, findings: true });
+});
+
+test("steward.checks and steward.findings are true by default and set one by one", () => {
+  const { steward } = loadConfig(null, null).config;
+  assert.equal(steward.checks, true);
+  assert.equal(steward.findings, true);
+  const off = loadConfig(null, "steward: { checks: false }").config.steward;
+  assert.deepEqual([off.checks, off.findings], [false, true]);
+  assert.throws(() => loadConfig(null, 'steward: { checks: "no" }'), ConfigError);
 });

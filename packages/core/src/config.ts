@@ -30,7 +30,7 @@ export const configSchema = z.strictObject({
   capsUsd: z.strictObject({ reviewer: usd, steward: usd, approvals: usd }),
   monthlyCapUsd: usd,
   reviewer: z.strictObject({ mode: z.enum(["every_push", "once", "manual"]), tips: z.boolean(), level: z.enum(LEVELS) }),
-  steward: z.strictObject({ mode: z.enum(["auto", "manual", "off"]), comments: z.boolean() }),
+  steward: z.strictObject({ mode: z.enum(["auto", "manual", "off"]), comments: z.boolean(), checks: z.boolean(), findings: z.boolean() }),
 });
 export type Config = z.infer<typeof configSchema>;
 export type ModelChoice = z.infer<typeof modelChoice>;
@@ -56,7 +56,7 @@ const DEFAULTS: Config = {
   capsUsd: { reviewer: AGENTS.reviewer.capUsd, steward: AGENTS.steward.capUsd, approvals: AGENTS.approvals.capUsd },
   monthlyCapUsd: 40,
   reviewer: { mode: "every_push", tips: true, level: "standard" },
-  steward: { mode: "auto", comments: true },
+  steward: { mode: "auto", comments: true, checks: true, findings: true },
 };
 
 export class ConfigError extends Error {}

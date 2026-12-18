@@ -14,7 +14,7 @@ const prData = (over: Partial<PrData> = {}): PrData => ({
   number: 7, state: "open", isDraft: false, isFork: false, title: "T", body: "", author: { login: "ann", isBot: false },
   headSha: "h", headRef: "feat", baseSha: "b", baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", labels: [], ...over,
 });
-const row = (over: Partial<Watch> = {}): Watch => ({ status: "watching", by_person: false, person_at: "t", person_sha: "a", fix_at: "t", comment_id: null, ...over });
+const row = (over: Partial<Watch> = {}): Watch => ({ status: "watching", by_person: false, person_at: "t", person_sha: "a", fix_at: "t", comment_id: null, instruction: null, instruction_id: null, ...over });
 const now = new Date("2026-12-14T10:00:00Z");
 
 /** Records each write in the order of the calls. */
@@ -119,7 +119,7 @@ test("a skip posts its reply only when it has one", async () => {
 const push = (over: object = {}) => ({ ref: "refs/heads/main", before: "b0", after: "a1", sender: { login: "ann", type: "User" }, ...over });
 const prs = (...nums: number[]) => nums.map((n) => prData({ number: n, headRef: `f${n}`, baseRef: "main" }));
 const conflicts = (f: ReturnType<typeof fakes>, payload: object, wait: (ms: number) => Promise<void> = async () => {}) =>
-  checkConflicts({ payload, repo: "o/r", steward: { mode: "auto", comments: true }, gh: f.gh as any, store: f.store as any, wait });
+  checkConflicts({ payload, repo: "o/r", steward: { mode: "auto", comments: true, checks: true, findings: true }, gh: f.gh as any, store: f.store as any, wait });
 
 test("a push to the base finds the PRs with a conflict and starts 3 runs at most", async () => {
   const f = fakes({ prs: prs(9, 8, 7, 6, 5), merge: { 9: [false], 8: [false], 7: [false], 6: [false], 5: [false] } });
@@ -264,7 +264,7 @@ test("when the save fails after the label, the label is removed again", async ()
 
 test("a mode off checks no PR", async () => {
   const f = fakes({ prs: prs(9) });
-  assert.deepEqual(await checkConflicts({ payload: push(), repo: "o/r", steward: { mode: "off", comments: true }, gh: f.gh as any, store: f.store as any }), []);
+  assert.deepEqual(await checkConflicts({ payload: push(), repo: "o/r", steward: { mode: "off", comments: true, checks: true, findings: true }, gh: f.gh as any, store: f.store as any }), []);
   assert.deepEqual([f.asked, f.log], [[], []]);
 });
 
@@ -282,14 +282,14 @@ test("the merge state has 1 deadline, and a round asks all PRs at the same time"
   let max = 0;
   (f.gh as any).mergeable = async (n: number) => { open.push(n); max = Math.max(max, open.length); await new Promise((r) => setTimeout(r, 5)); open.pop(); return n === 9 ? null : false; };
   const started = Date.now();
-  const out = await checkConflicts({ payload: push(), repo: "o/r", steward: { mode: "auto", comments: true }, gh: f.gh as any, store: f.store as any, wait: async () => {}, deadlineMs: 50 });
+  const out = await checkConflicts({ payload: push(), repo: "o/r", steward: { mode: "auto", comments: true, checks: true, findings: true }, gh: f.gh as any, store: f.store as any, wait: async () => {}, deadlineMs: 50 });
   assert.deepEqual(out, [8]);
   assert.equal(max, 2);
   assert.ok(Date.now() - started < 1000);
   // A call that never answers is cut at the deadline.
   const g = fakes({ prs: prs(9) });
   (g.gh as any).mergeable = () => new Promise(() => {});
-  assert.deepEqual(await checkConflicts({ payload: push(), repo: "o/r", steward: { mode: "auto", comments: true }, gh: g.gh as any, store: g.store as any, wait: async () => {}, deadlineMs: 30 }), []);
+  assert.deepEqual(await checkConflicts({ payload: push(), repo: "o/r", steward: { mode: "auto", comments: true, checks: true, findings: true }, gh: g.gh as any, store: g.store as any, wait: async () => {}, deadlineMs: 30 }), []);
 });
 
 test("an API error for 1 PR does not stop the others", async () => {
