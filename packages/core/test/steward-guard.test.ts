@@ -141,3 +141,26 @@ test("stewardResultSchema accepts too_large and no_change", () => {
     stewardResultSchema.parse({ problems: [{ key: "k", answer, commit: null, subject: "", text: "t" }] });
   }
 });
+
+test("a new person comment starts the counts of the thread again", () => {
+  const h = hist(rows(3, { key: "comment:5", kind: "comment", result: "failed", comment_id: 10 }));
+  assert.equal(guard(h, NOW).blocked("comment:5", 10), "limit");
+  assert.equal(guard(h, NOW).blocked("comment:5", 11), null);
+});
+
+test("a new person comment removes the explained block", () => {
+  const h = hist(rows(1, { key: "comment:5", kind: "comment", result: "explained", comment_id: 10 }));
+  assert.equal(guard(h, NOW).blocked("comment:5", 10), "explained");
+  assert.equal(guard(h, NOW).blocked("comment:5", 12), null);
+});
+
+test("handled stays after a push by a person", () => {
+  const h = hist(rows(1, { key: "comment:5", kind: "comment", result: "explained", comment_id: 10 }), { person_at: at(5) });
+  assert.equal(guard(h, NOW).handled("comment:5", 10), true);
+  assert.equal(guard(h, NOW).handled("comment:5", 11), false);
+});
+
+test("a failed row does not handle a thread", () => {
+  const h = hist(rows(2, { key: "comment:5", kind: "comment", result: "failed", comment_id: 10 }));
+  assert.equal(guard(h, NOW).handled("comment:5", 10), false);
+});
