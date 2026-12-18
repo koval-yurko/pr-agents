@@ -80,6 +80,21 @@ const THREADS_QUERY = `query($owner: String!, $repo: String!, $pr: Int!, $cursor
   } } }
 }`;
 
+// The same 40 threads, with the hunk instead of the reactions: all authors, so the reactions are not needed.
+const HUMAN_THREADS_QUERY = `query($owner: String!, $repo: String!, $pr: Int!, $cursor: String) {
+  repository(owner: $owner, name: $repo) { pullRequest(number: $pr) { reviewThreads(first: 40, after: $cursor) {
+    pageInfo { hasNextPage endCursor }
+    nodes { id isResolved isOutdated path line originalLine comments(first: 100) { nodes {
+      databaseId body diffHunk author { __typename login }
+    } } }
+  } } }
+}`;
+
+export interface HumanThread {
+  threadId: string; isResolved: boolean; outdated: boolean; path: string; line: number; hunk: string;
+  comments: { id: number; login: string; isBot: boolean; body: string }[];
+}
+
 const FORCE_PUSH_QUERY = `query($owner: String!, $repo: String!, $pr: Int!) {
   repository(owner: $owner, name: $repo) { pullRequest(number: $pr) {
     timelineItems(last: 30, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT]) { nodes { ... on HeadRefForcePushedEvent { beforeCommit { oid } } } }
@@ -311,6 +326,28 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
               return value && r.user ? [{ githubId: r.id, login: r.user.login, isBot: r.user.__typename === "Bot", value }] : [];
             }),
             replies: rest.map((c) => ({ githubId: c.id, login: c.author?.login ?? "", isBot: c.author?.__typename === "Bot", body: c.body })),
+          });
+        }
+        cursor = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
+      } while (cursor);
+      return threads;
+    },
+
+    /** Every inline thread with every author. Who counts as work is decided by the caller. */
+    async humanThreads(pr: number): Promise<HumanThread[]> {
+      const threads: HumanThread[] = [];
+      let cursor: string | null = null;
+      do {
+        const data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: boolean; endCursor: string | null };
+          nodes: (Omit<GqlThread, "comments"> & { isOutdated: boolean; comments: { nodes: { databaseId: number; body: string; diffHunk: string; author: GqlActor | null }[] } })[] } } } } =
+          await api.graphql(HUMAN_THREADS_QUERY, { owner, repo, pr, cursor });
+        const page = data.repository.pullRequest.reviewThreads;
+        for (const t of page.nodes) {
+          // shortcut: reads the first 100 comments of a thread, upgrade when a thread gets more.
+          threads.push({
+            threadId: t.id, isResolved: t.isResolved, outdated: t.isOutdated, path: t.path, line: t.line ?? t.originalLine ?? 0,
+            hunk: t.comments.nodes[0]?.diffHunk ?? "",
+            comments: t.comments.nodes.map((c) => ({ id: c.databaseId, login: c.author?.login ?? "", isBot: c.author?.__typename === "Bot", body: c.body })),
           });
         }
         cursor = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;

@@ -199,6 +199,17 @@ test("a thread without a line uses its original line", async () => {
   assert.equal((await gh.reviewThreads(7, "pr-agents-reviewer"))[0]!.line, 12);
 });
 
+test("humanThreads reads all authors, the line of an outdated thread and the hunk of the first comment", async () => {
+  const withHunk = (n: object) => ({ ...n, isOutdated: true, comments: { nodes: (n as any).comments.nodes.map((c: object, i: number) => ({ ...c, diffHunk: `hunk${i}` })) } });
+  const { gh } = fake({ "POST /graphql": (b) => b.variables.cursor
+    ? threadPage([withHunk(node({ id: "T2" }, { __typename: "User", login: "ann" }))])
+    : threadPage([withHunk(node({ id: "T1", line: null, originalLine: 12 }, null))], "next") });
+  const threads = await gh.humanThreads(7);
+  assert.deepEqual(threads.map((t) => [t.threadId, t.line, t.outdated, t.hunk, t.isResolved, t.path]), [["T1", 12, true, "hunk0", false, "a.ts"], ["T2", 3, true, "hunk0", false, "a.ts"]]);
+  assert.deepEqual(threads[1]!.comments, [{ id: 11, login: "ann", isBot: false, body: "first" }, { id: 12, login: "pr-agents-reviewer", isBot: true, body: "reply" }]);
+  assert.deepEqual(threads[0]!.comments[0], { id: 11, login: "", isBot: false, body: "first" });
+});
+
 test("reviewComments reads all pages, uses node_id and the line in the commit of the comment", async () => {
   const c = (over: object) => ({ id: 1, node_id: "N1", user: { login: "ann", type: "User" }, path: "a.ts", line: 3, original_line: 9, original_commit_id: "c0", body: "b", ...over });
   const { gh } = fake({
