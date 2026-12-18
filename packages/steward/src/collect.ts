@@ -116,9 +116,9 @@ export async function planSteward(
   const { checks: checksOn, findings: findingsOn } = context.config.steward;
   // A skipped row of the instruction of now: the problem stays out of the plan. A new instruction or `fix` without a text ends it.
   // A merge conflict is never skippable.
-  const skippedKeys = new Set(watch.instruction_id === null ? [] : history.attempts
-    .filter((a) => a.result === "skipped" && a.instruction_id === watch.instruction_id && a.key !== "conflict").map((a) => a.key));
   const steering = activeSteering(watch, history.attempts);
+  const skippedKeys = new Set(steering === null ? [] : history.attempts
+    .filter((a) => a.result === "skipped" && a.instruction_id === steering.id && a.key !== "conflict").map((a) => a.key));
   const conflict = checksOn && await gh.waitMergeable(number, o.wait) === false;
   let checks = await readAt(headSha);
   workflows = checks.workflows;

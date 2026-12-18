@@ -667,3 +667,11 @@ test("a skipped row for the conflict never leaves the conflict out", async () =>
   const rows = [irow(31, "steering"), irow(31, "skipped", { key: "conflict", kind: "conflict" })];
   assert.deepEqual(keys(await setup({ watch: withInstruction(), mergeable: false, history: { attempts: rows } }).plan()), ["conflict"]);
 });
+
+test("a skipped row counts only while its steering is active", async () => {
+  const failing = [raw(reviewed, run("test", { conclusion: "failure" }))];
+  const rows = [irow(31, "dropped"), irow(31, "skipped", { key: key("test"), kind: "check" })];
+  const s = setup({ watch: withInstruction(), checks: failing, history: { attempts: rows } });
+  assert.deepEqual(keys(await s.plan()), [ikey(31), key("test")]);
+  assert.doesNotMatch(now(s), /skipped by the instruction/);
+});
