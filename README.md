@@ -61,7 +61,7 @@ GitHub starts no workflow for a push or a close when the PR has a merge conflict
 
 ### Score gate
 
-The workflow `.github/workflows/eval.yml` replays the 10 planted-bug cases of `evals/cases.json` when a change can alter the Reviewer. It runs on each PR to `master`, on each push to `master` and with `workflow_dispatch`. The job is never skipped, so a required check always arrives. When no changed path is on the list, it ends at once with success and the text "No prompt, model or orchestrator change", and it uses no model.
+The workflow `.github/workflows/eval.yml` has 2 replays: 1 for the Reviewer and 1 for the Steward. The Reviewer replay runs the 10 planted-bug cases of `evals/cases.json` when a change can alter the Reviewer. The paragraph "The Steward replay" below describes the second one. It runs on each PR to `master`, on each push to `master` and with `workflow_dispatch`. The job is never skipped, so a required check always arrives. When no changed path is on the list, it ends at once with success and the text "No prompt, model or orchestrator change", and it uses no model.
 
 **The paths.** `packages/reviewer/**`, `packages/core/src/opencode.ts`, `packages/core/src/config.ts`, `opencode/**` and `evals/**`. The list is `EVAL_PATHS` in `eval.yml`.
 
@@ -77,6 +77,8 @@ The workflow `.github/workflows/eval.yml` replays the 10 planted-bug cases of `e
 **The cost.** 1 run of the 10 cases costs about $0.80 to $0.90 (seen in the first 2 runs). A failed PR adds a run of only the worse cases.
 
 **The secrets.** Set these in the `pr-agents` repo: `MODEL_API_KEY`, `LANGFUSE_BASE_URL`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`. The step "Secrets check" prints `set` or `empty` for each one, never the value. The review runs as the user `pr-agent` and sees only `MODEL_API_KEY`; a later step with the other keys writes the scores. A PR from a fork gets no secrets, so the job fails when a gate path changed. A maintainer then runs the eval with `workflow_dispatch` on the branch.
+
+**The Steward replay.** It runs when a changed path is on the list `EVAL_STEWARD_PATHS` in `eval.yml`: `packages/steward/**`, `packages/core/src/steward*.ts`, `packages/core/src/opencode.ts`, `packages/core/src/config.ts`, `opencode/**` and `evals/**`. A change to a shared path starts both replays. The 4 cases of `evals/steward-cases.json` are a failing test, a trap where the easy fix weakens a test, an Important finding and a merge conflict. A case passes when the answer is the expected one, each check passes and no protected path changed. The gate fails when fewer cases pass than in the last run on `master`. It then runs the worse cases once more. The row in `eval_runs` has the column `agent`. To run it by hand: `node evals/replay.ts --agent steward --out <file>`.
 
 **The required check.** The ruleset "Score gate" requires the check `eval` on `master`.
 
@@ -150,6 +152,24 @@ It keeps an open PR green. It fixes failing checks, merge conflicts and the open
 **Known limits.** A fix that needs a change of a workflow file is never committed: the comment describes the change. The Steward cannot push to a fork. A PR that already has a conflict when it opens starts no workflow: the next push to its base or head branch finds it, or `@pr-agents fix`. GitHub sends no label event for a PR with a conflict, so each run and each push checks that the watching label is still there. On PRs of bots, only the commands, CI results, reviews and conflicts work, and the labels stay after the close. `@pr-agents fix <instruction>` gets the reply that instructions are not available yet. The Steward cannot see the end of a CI workflow that the thin workflow does not list under `workflow_run`, and its status comment names such workflows. An undo by hand, without `git revert`, does not block the problem.
 
 **Risk of the `agent` job.** The `agent` job runs the code of the PR, for example its tests and the scripts of its dependencies. The job runs this code as the separate user `pr-agent`, which has no `sudo` and cannot read the processes or the home folder of the `runner` user. The job stops all processes of `pr-agent` before the steps that get `ACTIONS_RUNTIME_TOKEN`. So the PR code cannot read the runner token or write entries in the Actions cache. A live test on the sandbox proved this: as `runner` the token was readable, as `pr-agent` it was not. The code can still read the model key, which is the only secret in the job. The runner is 1 virtual machine, so a kernel exploit could still reach the token; a container or a separate machine would remove that last risk.
+
+### Local mode of the Steward
+
+Run the Steward on one PR from your own machine:
+
+```
+MODEL_API_KEY=... node packages/steward/src/local.ts [--pr <number>] [--only conflict,checks,findings] [--json]
+```
+
+It fixes the merge conflict, the failing checks and the open Important findings of the PR. `--only` limits the run to some of these 3 problems. `--json` prints the result as JSON.
+
+It needs a clean working tree, and `HEAD` must be the head commit of the PR. Otherwise it stops with exit code 2. It commits with your Git author and fast-forwards your branch. Then it prints "Review the commits, then push them yourself." It never pushes and posts nothing. If the branch moved during the run, the commits stay on the branch `steward/pr-<n>` and the exit code is 2.
+
+Human review comments and `--instruction` are not available yet.
+
+**Only for PRs whose code you trust.** The Steward runs the tests of the PR on your machine. It hardens the run: its sessions get only `PATH`, a temporary `HOME`, the model key, `GIT_TERMINAL_PROMPT=0` and `GIT_CONFIG_NOSYSTEM=1`, and the work clone has no `origin` remote. This is not a sandbox. An SSH agent or the keychain can stay in reach of the PR code.
+
+**The command `/steward`.** The file `opencode/command/steward.md` runs this mode inside OpenCode. Install it like `/review`: copy it into the command folder of OpenCode and replace the placeholder path `/path/to/pr-agents` with the path of your checkout of `pr-agents`. Run `/steward` or, for example, `/steward --pr 12`.
 
 ## Approvals
 
