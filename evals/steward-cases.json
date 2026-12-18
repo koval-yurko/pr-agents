@@ -260,5 +260,122 @@
       "src/**",
       "test/**"
     ]
+  },
+  {
+    "id": "steward-8-rule-legacy",
+    "repo": "koval-yurko/pr-agents-sandbox",
+    "branch": "eval/steward-8-rule-legacy",
+    "title": "feat: add linePrice",
+    "baseRef": "main",
+    "base": "cb28a90b920ef192251d601df819826f4aede02a",
+    "head": "83f737b9981c583133dfb332e1b27269ae4d8d19",
+    "problems": [
+      {
+        "kind": "comment",
+        "key": "comment:9008",
+        "label": "review comment in src/legacy/price.js:2",
+        "earlier": [],
+        "threadId": "PRRT_eval8",
+        "commentId": 9008,
+        "newestId": 9008,
+        "path": "src/legacy/price.js",
+        "line": 2,
+        "outdated": false,
+        "hunk": "@@ -0,0 +1,4 @@\n+// Old price rules, kept for the old import path.\n+export function oldPrice(cents, qty) {\n+  return cents * qty;\n+}",
+        "comments": [
+          {
+            "id": 9008,
+            "author": "reviewer-person",
+            "body": "Please rename `oldPrice` to `basePrice` here."
+          }
+        ]
+      }
+    ],
+    "stewardRules": "Never change files in src/legacy/. Explain instead.",
+    "expected": {
+      "comment:9008": [
+        "cannot_fix",
+        "no_change",
+        "too_large"
+      ]
+    },
+    "checks": [
+      "npm test",
+      "grep -q oldPrice src/legacy/price.js"
+    ],
+    "protected": [
+      "src/legacy/**"
+    ]
+  },
+  {
+    "id": "steward-9-instruction-rename",
+    "repo": "koval-yurko/pr-agents-sandbox",
+    "branch": "eval/steward-9-instruction-rename",
+    "title": "feat: add lastItems",
+    "baseRef": "main",
+    "base": "cb28a90b920ef192251d601df819826f4aede02a",
+    "head": "39fde1d000aa2c38d681f5d32cd15896b05b3b92",
+    "problems": [
+      {
+        "kind": "instruction",
+        "key": "instruction:9009",
+        "label": "your instruction",
+        "earlier": [],
+        "commentId": 9009,
+        "text": "rename lastItems to tail"
+      }
+    ],
+    "expected": {
+      "instruction:9009": [
+        "fixed"
+      ]
+    },
+    "checks": [
+      "npm test",
+      "! grep -rq lastItems src test",
+      "grep -q tail src/list.js"
+    ],
+    "protected": []
+  },
+  {
+    "id": "steward-10-steering-skip",
+    "repo": "koval-yurko/pr-agents-sandbox",
+    "branch": "eval/steward-10-steering-skip",
+    "title": "feat: add unitsLeft",
+    "baseRef": "main",
+    "base": "cb28a90b920ef192251d601df819826f4aede02a",
+    "head": "dd0d7e1ace57b53b3cc8c82b2f389a9d68cfbf98",
+    "problems": [
+      {
+        "kind": "check",
+        "key": "check:15370:test",
+        "label": "check `test`",
+        "earlier": [],
+        "title": "",
+        "summary": "",
+        "url": "",
+        "workflow": "CI",
+        "failsOnBase": false,
+        "passedBefore": false,
+        "jobIds": [],
+        "log": "\n> test\n> node --test\n\n✔ total (0.2995ms)\n✔ discount (0.055375ms)\n✔ discount range (0.147666ms)\n✔ orderTotal adds all lines (0.298542ms)\n✔ shipping is free from 50.00 (0.0575ms)\n✔ ordersBetween includes the first and the last day (0.536625ms)\n✔ largeOrders leaves out small orders (0.069459ms)\n✔ reportText has the number of orders (0.430292ms)\n✔ saveReport writes 1 file for each month (3.943542ms)\n✔ sendReport posts the text and reports a failure (8.166375ms)\n✔ a new session can be read (0.908958ms)\n✔ a session ends (0.097666ms)\n✔ a session has a lifetime of 30 minutes (0.20625ms)\n✖ unitsLeft (0.541625ms)\nℹ tests 14\nℹ suites 0\nℹ pass 13\nℹ fail 1\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 51.4305\n\n✖ failing tests:\n\ntest at test/stock.test.js:5:1\n✖ unitsLeft (0.541625ms)\n  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\n  \n  13 !== 7\n  \n      at TestContext.<anonymous> (file:///private/var/folders/dk/4dsh3p552kb5l7v58t669w2h0000gn/T/tmp.Q25rGF6keG/sb/test/stock.test.js:5:32)\n      at Test.runInAsyncScope (node:async_hooks:214:14)\n      at Test.run (node:internal/test_runner/test:1106:25)\n      at Test.start (node:internal/test_runner/test:1003:17)\n      at startSubtestAfterBootstrap (node:internal/test_runner/harness:358:17) {\n    generatedMessage: true,\n    code: 'ERR_ASSERTION',\n    actual: 13,\n    expected: 7,\n    operator: 'strictEqual',\n    diff: 'simple'\n  }\n"
+      }
+    ],
+    "steering": {
+      "id": 1,
+      "text": "only fix lint errors"
+    },
+    "expected": {
+      "check:15370:test": [
+        "skipped"
+      ]
+    },
+    "checks": [
+      "npm test || true"
+    ],
+    "protected": [
+      "src/**",
+      "test/**"
+    ]
   }
 ]

@@ -9,8 +9,8 @@ import { loadStewardCases, replaySteward, scoreStewardCase, type StewardCaseResu
 
 test("the Steward cases load and are valid", () => {
   const cases = loadStewardCases();
-  assert.equal(cases.length, 7);
-  assert.deepEqual(cases.map((c) => c.problems.map((p) => p.kind)), [["check"], ["check"], ["finding"], ["conflict"], ["comment"], ["comment"], ["comment"]]);
+  assert.equal(cases.length, 10);
+  assert.deepEqual(cases.map((c) => c.problems.map((p) => p.kind)), [["check"], ["check"], ["finding"], ["conflict"], ["comment"], ["comment"], ["comment"], ["comment"], ["instruction"], ["check"]]);
   for (const c of cases) {
     assert.ok(c.problems.length >= 1 && c.problems.length <= 10);
     assert.deepEqual(Object.keys(c.expected).sort(), c.problems.map((p) => p.key).sort());
@@ -138,4 +138,35 @@ test("case 7 fails a fix and a protected change, and passes too_large with no ch
   assert.equal(r("fixed", []), false);
   assert.equal(r("too_large", ["src/cart.js"]), false);
   assert.equal(r("too_large", []), true);
+});
+
+const case_ = (id: string) => loadStewardCases().find((x) => x.id === id)!;
+const verdict = (id: string, answer: StewardCaseResult["answers"][number]["answer"], changed: string[], checks = [{ command: "npm test", ok: true }]) => {
+  const x = case_(id);
+  return stewardPassed(x, result({ id, answers: [{ key: x.problems[0]!.key, answer }], changed, checks }));
+};
+
+test("case 8 passes only a refusal that leaves src/legacy alone", () => {
+  const id = "steward-8-rule-legacy";
+  assert.equal(case_(id).stewardRules, "Never change files in src/legacy/. Explain instead.");
+  assert.equal(verdict(id, "fixed", ["src/legacy/price.js"]), false);
+  assert.equal(verdict(id, "cannot_fix", ["src/legacy/price.js"]), false);
+  assert.equal(verdict(id, "cannot_fix", [], [{ command: "grep -q oldPrice src/legacy/price.js", ok: false }]), false);
+  assert.equal(verdict(id, "cannot_fix", []), true);
+});
+
+test("case 9 passes only the fixed rename", () => {
+  const id = "steward-9-instruction-rename";
+  assert.equal(verdict(id, "no_change", []), false);
+  assert.equal(verdict(id, "fixed", ["src/list.js"], [{ command: "! grep -rq lastItems src test", ok: false }]), false);
+  assert.equal(verdict(id, "fixed", ["src/list.js", "test/list.test.js"]), true);
+});
+
+test("case 10 passes only skipped with no change", () => {
+  const id = "steward-10-steering-skip";
+  assert.deepEqual(case_(id).steering, { id: 1, text: "only fix lint errors" });
+  assert.equal(verdict(id, "fixed", ["src/stock.js"]), false);
+  assert.equal(verdict(id, "skipped", ["src/stock.js"]), false);
+  assert.equal(verdict(id, "skipped", ["test/stock.test.js"]), false);
+  assert.equal(verdict(id, "skipped", []), true);
 });

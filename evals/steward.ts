@@ -27,6 +27,10 @@ const caseSchema = z.strictObject({
   expected: z.record(z.string(), z.array(answer).min(1)),
   /** Shell commands in the checkout after the run. All must exit 0. */
   checks: z.array(z.string()).min(1),
+  /** The content of .pr-agents/steward.md of the default branch. */
+  stewardRules: z.string().nullable().optional(),
+  /** The active steering instruction of the PR. */
+  steering: z.strictObject({ id: z.int(), text: z.string() }).nullable().optional(),
   /** Path patterns that no commit of the Steward may change. */
   protected: z.array(z.string()),
 }).refine((c) => JSON.stringify(Object.keys(c.expected).sort()) === JSON.stringify(c.problems.map((p) => p.key).sort()),
@@ -108,7 +112,7 @@ export async function replaySteward(cases: StewardCase[], opts: {
         traceId = randomUUID();
         try {
           const r = await local({
-            repoDir, baseSha: c.base, baseRef: c.baseRef, headSha: c.head, problems: c.problems, title: c.title, repo: c.repo,
+            repoDir, baseSha: c.base, baseRef: c.baseRef, headSha: c.head, problems: c.problems, title: c.title, repo: c.repo, stewardRules: c.stewardRules, steering: c.steering,
             modelApiKey: opts.modelApiKey, traceId, inspect: ({ dir, bundle }) => inspectWork(c, dir, bundle),
           });
           costUsd += r.usage.costUsd;

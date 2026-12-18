@@ -8,7 +8,7 @@ import { type RawChecks, readChecks } from "../../core/src/checks.ts";
 import { loadConfig } from "../../core/src/config.ts";
 import { contextPr, type GitHub, openGitHub, type PrData } from "../../core/src/github.ts";
 import { withOpenCode as realWithOpenCode, type Usage } from "../../core/src/opencode.ts";
-import { LIMITS, type Problem, type StewardPlan, type StewardResult } from "../../core/src/steward.ts";
+import { LIMITS, type Problem, STEWARD_RULES, type StewardPlan, type StewardResult } from "../../core/src/steward.ts";
 import { AGENTS } from "../../core/src/types.ts";
 import { collectReview } from "../../reviewer/src/collect.ts";
 import { gitIn, localRules } from "../../reviewer/src/local.ts";
@@ -46,12 +46,19 @@ export function stewardContext(o: { repo: string; baseSha: string; baseRef: stri
 export async function stewardLocal<T = undefined>(opts: {
   repoDir: string; baseSha: string; baseRef: string; headSha: string; problems: Problem[];
   title?: string; body?: string; repo?: string; modelApiKey: string; traceId?: string; author?: Person;
+  /** For the eval cases: the rules and the steering that local mode has no way to read. */
+  stewardRules?: string | null; steering?: StewardPlan["steering"];
   withOpenCode?: typeof realWithOpenCode;
   inspect?: (work: { dir: string; bundle: string | null; result: StewardResult }) => Promise<T>;
 }): Promise<{ status: "done" | "cap_reached"; result: StewardResult | null; usage: Usage; context: RunContext; inspected: T | null }> {
   const { repoDir, baseSha, baseRef, headSha } = opts;
   const rules = await localRules(gitIn(repoDir), baseSha, headSha, ["CLAUDE.md", "AGENTS.md"]);
-  const plan: StewardPlan = { problems: opts.problems, rules: rules.rules, pushesInRow: 0, startedAt: new Date().toISOString() };
+  // .pr-agents/steward.md comes from the base commit, as publish reads it from the default branch. Cut at the limit like collect.ts.
+  let file: string | null = null;
+  try { file = gitIn(repoDir)(["show", `${baseSha}:${STEWARD_RULES}`]); } catch { /* no such file */ }
+  const stewardRules = opts.stewardRules !== undefined ? opts.stewardRules
+    : file === null ? null : Buffer.from(file).subarray(0, LIMITS.stewardRulesBytes).toString().replace(/\uFFFD$/, "");
+  const plan: StewardPlan = { problems: opts.problems, rules: rules.rules, stewardRules, steering: opts.steering ?? null, pushesInRow: 0, startedAt: new Date().toISOString() };
   const context = stewardContext({ repo: opts.repo ?? "local", baseSha, baseRef, headSha, title: opts.title ?? "Local run", body: opts.body ?? "", plan });
   if (opts.traceId) context.traceId = opts.traceId;
   // A clone, not a worktree: openCheckout reads <dir>/.git/config. withOpenCode deletes AGENTS.md files in the folder.
