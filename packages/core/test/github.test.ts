@@ -587,9 +587,13 @@ test("behind is true when the head misses commits of the base", async () => {
   const { gh } = fake({
     "GET /repos/o/r/compare/main...c1": { body: { behind_by: 2 } },
     "GET /repos/o/r/compare/main...c2": { body: { behind_by: 0 } },
+    "GET /repos/o/r/compare/main...gone": { status: 404, body: {} },
+    "GET /repos/o/r/compare/main...pushed": { status: 422, body: {} },
   });
   assert.equal(await gh.behind("main", "c1"), true);
   assert.equal(await gh.behind("main", "c2"), false);
+  assert.equal(await gh.behind("main", "gone"), false);
+  assert.equal(await gh.behind("main", "pushed"), false);
 });
 
 const protection = (rules: Reply, branch: Reply) => fake({

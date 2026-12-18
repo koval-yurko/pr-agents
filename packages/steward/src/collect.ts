@@ -141,10 +141,9 @@ export async function planSteward(
   // Each wait follows its own toggle: running checks hold the run for `checks`, a pending review for `findings`.
   const running = () => checksOn && checks.running.length > 0;
   const reviewPending = () => findingsOn && checks.review.state === "pending";
-  if (conflict && update === "never") {
-    // No problem: the comment follows below, where the counts are known.
-  } else if (conflict) {
-    problems = [{ kind: "conflict", key: "conflict", label: "merge conflict", earlier: earlier("conflict") }];
+  if (conflict) {
+    // With `never` no problem: the comment follows below, where the counts are known.
+    if (update !== "never") problems = [{ kind: "conflict", key: "conflict", label: "merge conflict", earlier: earlier("conflict") }];
   } else if (behind) {
     problems = [{ kind: "conflict", key: "conflict", label: "update with the base branch", earlier: earlier("conflict") }];
   } else {
