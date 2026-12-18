@@ -636,3 +636,29 @@ test(".pr-agents/steward.md comes from the default branch, is cut at 20 KB, and 
   const big = setup({ watch: withInstruction(), checks: green(), gh: file("é".repeat(20 * 1024)) });
   assert.equal(Buffer.byteLength((await big.plan())!.plan.stewardRules!), 20 * 1024);
 });
+
+test("each wait follows its own toggle", async () => {
+  const failing = run("test", { conclusion: "failure" });
+  const a = setup({ checks: [raw(failing)] });
+  a.context.config.steward.findings = false;
+  assert.deepEqual(keys(await a.plan()), [key("test")]);
+  assert.deepEqual(a.waits, []);
+  const b = setup({ checks: [raw(reviewed, run("build", running))] });
+  b.context.config.steward.checks = false;
+  assert.equal(await b.plan(), null);
+  assert.ok(!/waiting for the checks/.test(now(b)));
+});
+
+test("with all toggles off, the instruction and the comment problems are planned", async () => {
+  const s = setup({ watch: withInstruction(), checks: [raw()], humanThreads: [human(5)], mergeable: false });
+  s.context.config.steward.checks = false;
+  s.context.config.steward.findings = false;
+  assert.deepEqual(keys(await s.plan()), [ikey(31), "comment:5"]);
+});
+
+test("a failing read of the rules still posts the status, and the plan fails as before", async () => {
+  const s = setup({ gh: { defaultBranchFile: async (p: string) => { if (p.endsWith(".yml")) return ""; throw new Error("502"); } } });
+  assert.equal(await s.plan(), null);
+  assert.equal(s.args("status").length, 1);
+  assert.doesNotMatch(s.args("status")[0]![2], /instruction files/);
+});

@@ -80,9 +80,10 @@ export async function planSteward(
       if (!(await store.saveWatch(repo, number, { comment_id: watch.comment_id }))) return;
       const thin = workflows.length ? await gh.defaultBranchFile(THIN_WORKFLOW) : null;
       const unwatched = thin === null ? [] : unwatchedWorkflows({ onHead: workflows, thinWorkflowYaml: thin });
-      const { follows } = await rulesOf();
-      const now = skipped.length ? `${text}; skipped by the instruction: ${names(skipped)}` : text;
-      const id = await gh.upsertComment(number, watch.comment_id, renderStatus({ now, pushesInRow: counts().pushesInRow, unwatched, follows, steering: activeSteering(watch, history.attempts)?.text }));
+      // A failed read must not stop the status: it goes without the line. The plan fails on it as before.
+      const follows = await rulesOf().then((r) => r.follows, () => undefined);
+      const nowText = skipped.length ? `${text}; skipped by the instruction: ${names(skipped)}` : text;
+      const id = await gh.upsertComment(number, watch.comment_id, renderStatus({ now: nowText, pushesInRow: counts().pushesInRow, unwatched, follows, steering: activeSteering(watch, history.attempts)?.text }));
       if (id !== watch.comment_id) await store.saveWatch(repo, number, { comment_id: id });
     } catch (e) {
       log("The status comment", e);
@@ -133,21 +134,20 @@ export async function planSteward(
     .map((a) => ({ result: a.result, commit: a.commit_sha, text: text(a.text, 2000) }));
   let problems: Problem[] = [];
   let waiting: string | null = null;
-  const key = `instruction:${watch.instruction_id}`;
   const instruction: Problem[] = watch.instruction !== null && watch.instruction_id !== null && !steering
-    ? [{ kind: "instruction", key, label: "your instruction", earlier: earlier(key), commentId: watch.instruction_id, text: text(watch.instruction, LIMITS.instructionChars) }] : [];
-  // An instruction does not wait for the checks or the review, when no toggle needs them.
-  const watching = checksOn || findingsOn;
+    ? [{ kind: "instruction", key: `instruction:${watch.instruction_id}`, label: "your instruction", earlier: earlier(`instruction:${watch.instruction_id}`), commentId: watch.instruction_id, text: text(watch.instruction, LIMITS.instructionChars) }] : [];
+  // Each wait follows its own toggle: running checks hold the run for `checks`, a pending review for `findings`.
+  const running = () => checksOn && checks.running.length > 0;
+  const reviewPending = () => findingsOn && checks.review.state === "pending";
   if (conflict) {
     problems = [{ kind: "conflict", key: "conflict", label: "merge conflict", earlier: earlier("conflict") }];
   } else {
-    for (let ask = 0; watching && !checks.running.length && checks.review.state === "pending" && ask < REVIEW_ASKS; ask++) {
+    for (let ask = 0; !running() && reviewPending() && ask < REVIEW_ASKS; ask++) {
       await wait(REVIEW_WAIT_MS);
       checks = await readAt(headSha);
     }
-    if (!watching) problems = instruction;
-    else if (checks.running.length) waiting = `waiting for the checks: ${names(checks.running.map((key) => text(key.replace(/^(check:\d+|status):/, ""), MAX_LABEL)))}`;
-    else if (checks.review.state === "pending") waiting = "waiting for the review";
+    if (running()) waiting = `waiting for the checks: ${names(checks.running.map((key) => text(key.replace(/^(check:\d+|status):/, ""), MAX_LABEL)))}`;
+    else if (reviewPending()) waiting = "waiting for the review";
     else problems = [
       ...instruction,
       ...(checksOn ? checks.failing : []).map((c) => checkProblem(c, earlier(c.key))),
