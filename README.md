@@ -2,7 +2,7 @@
 
 Shared code and reusable workflows for 3 GitHub pull request agents that run on OpenCode: Reviewer, Steward and Approvals.
 
-**Status:** the Reviewer works. The Steward fixes failing checks, merge conflicts and Important review findings; its 12 live tests on the sandbox pass. The code of Approvals is built: the check `PR Agents Approvals` decides if a PR can merge, based on `.pr-agents/approvals.yml`. Its live tests on the sandbox pass, also the Dependabot test, and a ruleset on the sandbox requires the check. `@pr-agents ping` tests the set-up, and an unknown command gets a suggestion.
+**Status:** the Reviewer works. The Steward fixes failing checks, merge conflicts, Important review findings and review comments of people with write access; its 12 live tests on the sandbox pass. The code of Approvals is built: the check `PR Agents Approvals` decides if a PR can merge, based on `.pr-agents/approvals.yml`. Its live tests on the sandbox pass, also the Dependabot test, and a ruleset on the sandbox requires the check. `@pr-agents ping` tests the set-up, and an unknown command gets a suggestion.
 
 ## How a run works
 
@@ -78,7 +78,7 @@ The workflow `.github/workflows/eval.yml` has 2 replays: 1 for the Reviewer and 
 
 **The secrets.** Set these in the `pr-agents` repo: `MODEL_API_KEY`, `LANGFUSE_BASE_URL`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`. The step "Secrets check" prints `set` or `empty` for each one, never the value. The review runs as the user `pr-agent` and sees only `MODEL_API_KEY`; a later step with the other keys writes the scores. A PR from a fork gets no secrets, so the job fails when a gate path changed. A maintainer then runs the eval with `workflow_dispatch` on the branch.
 
-**The Steward replay.** It runs when a changed path is on the list `EVAL_STEWARD_PATHS` in `eval.yml`: `packages/steward/**`, `packages/reviewer/**`, `packages/core/src/steward*.ts`, `packages/core/src/opencode.ts`, `packages/core/src/config.ts`, `opencode/**` and `evals/**`. A change to a shared path starts both replays. The 4 cases of `evals/steward-cases.json` are a failing test, a trap where the easy fix weakens a test, an Important finding and a merge conflict. A case passes when the answer is the expected one, each check passes and no protected path changed. The gate fails when fewer cases pass than in the last run on `master`. It then runs the worse cases once more. The row in `eval_runs` has the column `agent`. To run it by hand: `node evals/replay.ts --agent steward --out <file>`.
+**The Steward replay.** It runs when a changed path is on the list `EVAL_STEWARD_PATHS` in `eval.yml`: `packages/steward/**`, `packages/reviewer/**`, `packages/core/src/steward*.ts`, `packages/core/src/opencode.ts`, `packages/core/src/config.ts`, `opencode/**` and `evals/**`. A change to a shared path starts both replays. The 7 cases of `evals/steward-cases.json` are a failing test, a trap where the easy fix weakens a test, an Important finding, a merge conflict and 3 review comments (a rename, a request for a test, and a design request that is too large). A case passes when the answer is the expected one, each check passes and no protected path changed. The gate fails when fewer cases pass than in the last run on `master`. It then runs the worse cases once more. The row in `eval_runs` has the column `agent`. To run it by hand: `node evals/replay.ts --agent steward --out <file>`.
 
 **The required check.** The ruleset "Score gate" requires the check `eval` on `master`.
 
@@ -135,9 +135,10 @@ MODEL_API_KEY=... node packages/reviewer/src/local.ts [--base <ref>] [--head <re
 
 ## The Steward
 
-It keeps an open PR green. It fixes failing checks, merge conflicts and the open Important findings of the Reviewer. It pushes ordinary commits to the PR branch and tells you how to undo each one. It never approves, merges, force-pushes, pushes to another branch, pushes tags, deletes branches or writes a check run. It ignores nits.
+It keeps an open PR green. It fixes failing checks, merge conflicts, the open Important findings of the Reviewer and the open review comments of people with write access. It pushes ordinary commits to the PR branch and tells you how to undo each one. It never approves, merges, force-pushes, pushes to another branch, pushes tags, deletes branches or writes a check run. It ignores nits.
 
-- **What wakes it:** a PR that opens, reopens or becomes ready for review, a push, a completed CI run or check, the completed check `PR Agents Review`, and a push to any branch. An event only wakes it: code reads the current PR and plans the work. A conflict comes first and is the only problem of its run. Failing checks come next, but only when no check runs. Open Important findings come last.
+- **What wakes it:** a PR that opens, reopens or becomes ready for review, a push, a completed CI run or check, the completed check `PR Agents Review`, and a push to any branch. An event only wakes it: code reads the current PR and plans the work. A conflict comes first and is the only problem of its run. Failing checks come next, but only when no check runs. Open Important findings come next. Open review comments come last.
+- **Review comments:** only a submitted review (`pull_request_review`, action `submitted`) wakes the Steward for this work. The event `pull_request_review_comment` never starts a run, because a reply in a thread also sends a submitted review. A review does not start a stopped Steward and does not start the watch of an unwatched PR. A thread is work when it is an inline thread that is not resolved, its first comment comes from a person with write access (the PR author included, not a bot), and its newest comment from such a person is newer than the last one that the Steward handled. Comments of people without write access and of bots never reach the model. The key of the problem is `comment:<id of the first comment>`. The model answers `fixed`, `too_large`, `no_change` or `cannot_fix`, and code adds `failed`. A fix changes at most 10 files and 300 lines (added plus deleted). The untrusted job turns a bigger change into `too_large`, and `publish` refuses it again. After a successful push, `publish` replies once in the thread: ``Done in `<sha>`: <text>`` and ``To undo: `git revert <sha>`, then push.`` on the next line, then it resolves the thread. For `too_large` it replies "I did not change the code. This is larger than a small fix." and the text. For `no_change` and `cannot_fix` it replies the text. It resolves no thread for these 3 answers. A failed push gives no reply and no resolve, and the next run plans the thread again. One failing reply does not stop the other replies. A new comment of a person starts the counts of the thread again. The config key `steward.comments` (default `true`) turns this off.
 - **Conflicts:** after each push to a branch, it looks for open PRs with this branch as base or head that have a merge conflict. For each one it sends a `repository_dispatch` event, at most 3 for each push. It merges the base branch and never rebases.
 - **Start:** `@pr-agents fix` (also `steward` or `watch`), or a person with write access adds the label `pr-agents-steward-watching`. Both start the counts again. In the mode `auto` it also starts on its own, except on drafts, forks, PRs of bots, PRs of authors without write access and PRs with the opt-out marker. A person with write access can start it on a draft or on a PR of a bot.
 - **Stop:** `@pr-agents stop`, or remove the label `pr-agents-steward-watching`. It stays stopped: only `fix` or the label starts it again. A stop is saved before the queue of the PR, and `publish` reads it again directly before each push. The model work that runs is not cancelled, so it can still cost up to the cap.
@@ -158,14 +159,14 @@ It keeps an open PR green. It fixes failing checks, merge conflicts and the open
 Run the Steward on one PR from your own machine:
 
 ```
-MODEL_API_KEY=... node packages/steward/src/local.ts [--pr <number>] [--only conflict,checks,findings] [--json]
+MODEL_API_KEY=... node packages/steward/src/local.ts [--pr <number>] [--only conflict,checks,findings,comments] [--json]
 ```
 
-It fixes the merge conflict, the failing checks and the open Important findings of the PR. `--only` limits the run to some of these 3 problems. `--json` prints the result as JSON.
+It fixes the merge conflict, the failing checks, the open Important findings and the open review comments of the PR. `--only` limits the run to some of these 4 kinds. Local mode reads no repo config: it uses the default `steward.comments: true`, and `--only comments` plans only the threads. For a review comment it makes a local commit and prints the reply that `publish` would post. It posts nothing and resolves no thread. `--json` prints the result as JSON.
 
 It needs the `gh` CLI, signed in, to read the PR and its checks. It needs a clean working tree, and `HEAD` must be the head commit of the PR. Otherwise it stops with exit code 2. It commits with your Git author and fast-forwards your branch. Then it prints "Review the commits, then push them yourself." It never pushes and posts nothing. If the branch moved during the run, the commits stay on the branch `steward/pr-<n>` and the exit code is 2.
 
-Human review comments and `--instruction` are not available yet.
+`--instruction` is not available yet.
 
 **Only for PRs whose code you trust.** The Steward runs the tests of the PR on your machine. It hardens the run: its sessions get only `PATH`, a temporary `HOME`, the model key, `GIT_TERMINAL_PROMPT=0` and `GIT_CONFIG_NOSYSTEM=1`, and the work clone has no `origin` remote. This is not a sandbox. An SSH agent or the keychain can stay in reach of the PR code.
 
@@ -339,7 +340,7 @@ models:
 capsUsd: { reviewer: 3, steward: 6, approvals: 1 } # for each run; you can only lower them
 monthlyCapUsd: 40 # for each repo and UTC month; you can only lower it
 reviewer: { mode: every_push, tips: true, level: standard } # level: quick, standard or deep. mode once: no review after a push. manual: only `@pr-agents review`. tips: false posts no tip comment
-steward: { mode: auto } # manual: only after `@pr-agents fix` or the label. off: never
+steward: { mode: auto, comments: true } # manual: only after `@pr-agents fix` or the label. off: never. comments: false: no review comments
 ```
 
 The model stages are `reviewer.find`, `reviewer.verify`, `reviewer.rank`, `steward`, `approvals.classify`, `judge` and `suggest`. The models and their prices are in `opencode/opencode.json`.
