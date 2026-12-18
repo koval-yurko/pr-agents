@@ -302,3 +302,38 @@ test("a Git error keeps the complete fixes and ends the run", async () => {
   assert.equal(asked.length, 2);
   assert.equal(git(dir, "bundle", "list-heads", bundle).split(" ")[0], result.problems[0]!.commit);
 });
+
+const comment = (over: Partial<Extract<Problem, { kind: "comment" }>> = {}): Problem => ({
+  kind: "comment", key: "comment:7", label: "review comment in a.ts:2", earlier: [], threadId: "T1", commentId: 7, newestId: 9,
+  path: "a.ts", line: 2, outdated: false, hunk: "@@ -1 +1 @@\n-1\n+2", comments: [{ id: 7, author: "ann", body: "Please rename it." }], ...over,
+});
+
+test("a comment session that answers fixed gives 1 commit", async () => {
+  const { result, dir } = await run([comment()], [(d) => { write(d, "a.ts", "1\nrenamed\n3\n"); return answer("fixed", "fix: rename it"); }]);
+  assert.deepEqual(result.problems.map((p) => p.answer), ["fixed"]);
+  assert.equal(git(dir, "rev-list", "--count", `${result.problems[0]!.commit}`), "3");
+});
+
+test("a fixed answer over the comment limit gives too_large and no commit", async () => {
+  const { result, bundle } = await run([comment()], [(d) => { for (let i = 0; i < 11; i++) write(d, `n${i}.ts`, "x\n"); return answer("fixed"); }]);
+  assert.deepEqual(result.problems.map((p) => [p.answer, p.commit, p.text]), [["too_large", null, "The change has 11 files and 11 lines. The limit for a review comment is 10 files and 300 lines."]]);
+  assert.ok(!existsSync(bundle));
+});
+
+test("the same size is no limit for a problem that is not a comment", async () => {
+  const { result } = await run([check("a")], [(d) => { for (let i = 0; i < 11; i++) write(d, `n${i}.ts`, "x\n"); return answer("fixed"); }]);
+  assert.deepEqual(result.problems.map((p) => p.answer), ["fixed"]);
+});
+
+test("too_large and no_change remove all changes", async () => {
+  const { result, asked } = await run([comment({ key: "comment:1" }), comment({ key: "comment:2" }), finding(), check("c")], [
+    (d) => { write(d, "a.ts", "x\n"); return answer("too_large", "", "Design change."); },
+    (d) => { assert.equal(read(d, "a.ts"), "1\n2\n3\n"); write(d, "a.ts", "y\n"); return answer("no_change", "", "It is a question."); },
+    (d) => { assert.equal(read(d, "a.ts"), "1\n2\n3\n"); return answer("too_large", "", "Big."); },
+    (d) => { return answer("no_change", "", "Nothing."); },
+  ]);
+  assert.deepEqual(result.problems.map((p) => [p.answer, p.commit, p.text]), [
+    ["too_large", null, "Design change."], ["no_change", null, "It is a question."], ["cannot_fix", null, "Big."], ["cannot_fix", null, "Nothing."],
+  ]);
+  assert.equal(asked.length, 4);
+});

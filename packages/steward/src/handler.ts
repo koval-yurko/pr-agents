@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { RunContext } from "../../core/src/artifacts.ts";
 import type { Handler } from "../../core/src/handlers.ts";
 import { CapReached, type PermissionRule, type Runner, TimeReached } from "../../core/src/opencode.ts";
-import { type Answer, CLOSES, MAX_SUBJECT, type Problem, SKIP_CI, stewardPlanSchema, type StewardResult } from "../../core/src/steward.ts";
+import { type Answer, CLOSES, LIMITS, MAX_SUBJECT, type Problem, SKIP_CI, stewardPlanSchema, type StewardResult } from "../../core/src/steward.ts";
 import { readJson } from "../../reviewer/src/ask.ts";
 import { cut } from "../../reviewer/src/prompt.ts";
 import { planSteward } from "./collect.ts";
@@ -25,7 +25,7 @@ export const PERMISSIONS: PermissionRule[] = [
 ];
 
 const replySchema = z.object({
-  answer: z.enum(["fixed", "already_fixed", "flaky", "not_ours", "cannot_fix"]),
+  answer: z.enum(["fixed", "already_fixed", "flaky", "not_ours", "cannot_fix", "too_large", "no_change"]),
   subject: z.string(),
   text: z.string(),
 });
@@ -74,6 +74,7 @@ export async function runSteward(context: RunContext, oc: Runner, dir: string, r
     if (committed.refused === "workflow") {
       return row(problem, "cannot_fix", { subject, text: `The fix needs a change in a workflow file, and I do not change these files: ${committed.detail}. ${text}` });
     }
+    if (committed.refused === "too_large") return row(problem, "too_large", { subject, text: committed.detail });
     const reason = committed.refused === "markers" ? `The conflict is not solved in these files: ${committed.detail}` : committed.detail;
     return row(problem, "failed", { subject, text: reason });
   };
@@ -109,11 +110,12 @@ export async function runSteward(context: RunContext, oc: Runner, dir: string, r
     const subject = CONVENTIONAL.test(cleaned) ? cleaned : cleanSubject(`fix: ${problem.label}`);
     const { text } = reply;
     if (reply.answer === "fixed") {
-      return conflict ? saved(problem, checkout.commitMerge(), mergeSubject(pr.baseRef), text) : saved(problem, checkout.commit(subject), subject, text);
+      return conflict ? saved(problem, checkout.commitMerge(), mergeSubject(pr.baseRef), text) : saved(problem, checkout.commit(subject, problem.kind === "comment" ? { files: LIMITS.commentFiles, lines: LIMITS.commentLines } : undefined), subject, text);
     }
     checkout.reset();
     let kind: Answer = reply.answer;
     if (kind === "already_fixed" && !checkout.commits.length) kind = "cannot_fix";
+    if ((kind === "too_large" || kind === "no_change") && problem.kind !== "comment") kind = "cannot_fix";
     if (kind === "flaky" && !(problem.kind === "check" && problem.jobIds.length)) kind = "cannot_fix";
     return row(problem, kind, { subject, text });
   };

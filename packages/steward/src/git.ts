@@ -9,11 +9,11 @@ import { foreignWorkflows, git as run, isWorkflow, listFiles, pathText } from ".
  * collision: a new file or folder of the session takes the place of a file that the Platform removed.
  * lost_base: the merge result undid changes of the base that Git merged by itself, for example after `git merge --abort`.
  */
-export type Refusal = "no_change" | "workflow" | "markers" | "collision" | "lost_base";
+export type Refusal = "no_change" | "workflow" | "markers" | "collision" | "lost_base" | "too_large";
 export type Committed = { sha: string } | { refused: Refusal; detail: string };
 export interface Checkout {
   /** All changes since the last commit, without the files that the Platform removed. */
-  commit(message: string): Committed;
+  commit(message: string, limit?: { files: number; lines: number }): Committed;
   /** Back to the last commit. Ignored files such as node_modules stay. */
   reset(): void;
   startMerge(): { state: "up_to_date" | "clean" | "conflict"; files: string[] };
@@ -146,7 +146,7 @@ export function openCheckout(dir: string, pr: { headSha: string; baseRef: string
     const back = removed.map((r) => r.slice(r.indexOf("\t") + 1));
     return back.filter((b) => [...added, ...paths].some((p) => p.startsWith(`${b}/`) || b.startsWith(`${p}/`)));
   };
-  const save = (message: string, parents: string[], allowed: string[]): Committed => {
+  const save = (message: string, parents: string[], allowed: string[], limit?: { files: number; lines: number }): Committed => {
     const collide = stage();
     if (collide.length) {
       const paths = collide.map(pathText).join(", ");
@@ -155,6 +155,14 @@ export function openCheckout(dir: string, pr: { headSha: string; baseRef: string
     }
     const tree = git(["write-tree"]).trim();
     if (!merge && tree === git(["rev-parse", `${last}^{tree}`]).trim()) return { refused: "no_change", detail: "The session changed no file." };
+    if (limit) {
+      const rows = git(["diff-tree", "--numstat", "-r", "--no-renames", last, tree]).split("\n").filter(Boolean);
+      // A binary file shows "-" and counts as 1 file and 0 lines.
+      const lines = rows.reduce((n, r) => n + (Number(r.split("\t")[0]) || 0) + (Number(r.split("\t")[1]) || 0), 0);
+      if (rows.length > limit.files || lines > limit.lines) {
+        return { refused: "too_large", detail: `The change has ${rows.length} files and ${lines} lines. The limit for a review comment is ${limit.files} files and ${limit.lines} lines.` };
+      }
+    }
     const sha = git(["commit-tree", tree, ...parents.flatMap((p) => ["-p", p]), "-F", "-"], Buffer.from(message)).trim();
     const foreign = foreignWorkflows(own, sha, allowed);
     if (foreign.length) return refused("workflow", foreign);
@@ -175,9 +183,9 @@ export function openCheckout(dir: string, pr: { headSha: string; baseRef: string
   settle(last, true);
   return {
     commits,
-    commit(message) {
+    commit(message, limit) {
       if (merge) throw new Error("a merge is open: call commitMerge or reset");
-      return done(save(message, [last], allowed()));
+      return done(save(message, [last], allowed(), limit));
     },
     reset() {
       merge = null;
