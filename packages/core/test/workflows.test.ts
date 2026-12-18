@@ -50,7 +50,7 @@ test("the Reviewer collect token only reads, and the Steward one writes only lab
   ]);
 });
 
-test("contents: write is asked for 4 times: nightly, resolve, push and dispatch, each with only the permissions it needs", () => {
+test("contents: write is asked for 5 times: nightly, resolve, push, workflows and dispatch, each with only the permissions it needs", () => {
   const writers = jobs.flatMap((job) => tokens(job).filter((s: any) => s.with["permission-contents"] === "write").map((step: any) => ({ job, step })));
   assert.deepEqual(writers.map(({ job, step }) => [job === run.jobs.prepare ? "prepare" : job === execute.jobs.publish ? "publish" : "other", step.id, step.if, asked(step)]), [
     ["prepare", "dispatch", DISPATCH_IF, { "permission-contents": "write" }],

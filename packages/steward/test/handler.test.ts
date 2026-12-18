@@ -194,7 +194,7 @@ test("with workflows, ci.yml is fixed and the thin workflow is never changed", a
   const [ci, thin] = result.problems;
   assert.equal(ci!.answer, "fixed");
   assert.deepEqual([thin!.answer, thin!.commit], ["cannot_fix", null]);
-  assert.ok(thin!.text.startsWith("The fix needs a change in `.github/workflows/pr-agents.yml`, the workflow that starts the Steward, and I never change it"), thin!.text);
+  assert.ok(thin!.text.startsWith("The fix needs a change in a protected workflow path (the workflow `.github/workflows/pr-agents.yml` that starts the Steward, or its folders), and I never change it: "), thin!.text);
 });
 
 test("a clean merge uses no session", async () => {

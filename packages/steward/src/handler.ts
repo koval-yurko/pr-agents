@@ -73,7 +73,7 @@ export async function runSteward(context: RunContext, oc: Runner, dir: string, r
     checkout.reset();
     if (committed.refused === "workflow") {
       const why = config.steward.workflows
-        ? "The fix needs a change in `.github/workflows/pr-agents.yml`, the workflow that starts the Steward, and I never change it"
+        ? "The fix needs a change in a protected workflow path (the workflow `.github/workflows/pr-agents.yml` that starts the Steward, or its folders), and I never change it"
         : "The fix needs a change in a workflow file, and I do not change these files";
       return row(problem, "cannot_fix", { subject, text: `${why}: ${committed.detail}. ${text}` });
     }

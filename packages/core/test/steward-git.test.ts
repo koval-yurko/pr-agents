@@ -64,6 +64,12 @@ test("checkBundle with workflows allows other workflow files, never the protecte
   assert.throws(() => run((s) => ({ ...s.files, [CI]: "evil" }), false), /workflow/);
   assert.throws(() => run((s) => ({ ...s.files, [THIN]: "evil" }), true), /changes a workflow file/);
   assert.throws(() => run((s) => ({ ...s.files, ".github/workflows": { mode: "120000", text: "src" } }), true), /workflow/);
+  assert.throws(() => run((s) => ({ ...s.files, ".github": { mode: "120000", text: "src" } }), true), InvalidResult);
+  // The middle commit is refused, although the last one restores the file.
+  const s = scenario();
+  const c1 = make(s.work, { ...s.files, ".github/workflows/PR-Agents.YAML": "evil" }, [s.head], "fix: x", BOT);
+  const c2 = make(s.work, s.files, [c1], "fix: y", BOT);
+  assert.throws(() => checkBundle({ ...s.job(c2, [check("a"), check("b")], [fixed("a", c1), fixed("b", c2)]), workflows: true }), InvalidResult);
 });
 
 test("a link in the place of the workflow folder is foreign", () => {
