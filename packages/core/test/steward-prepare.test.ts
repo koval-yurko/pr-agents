@@ -73,7 +73,13 @@ test("restart starts the counts again and marks the person", async () => {
   const f = fakes();
   assert.equal(await apply({ act: "run", change: "restart" }, f, { watch: row({ status: "stopped" }) }), true);
   assert.deepEqual(f.names(), ["addLabel", "saveWatch"]);
-  assert.deepEqual(f.log[1]!.slice(3), [{ status: "watching", by_person: true, person_at: now.toISOString(), fix_at: now.toISOString() }]);
+  assert.deepEqual(f.log[1]!.slice(3), [{ status: "watching", by_person: true, person_at: now.toISOString(), fix_at: now.toISOString(), instruction: null, instruction_id: null }]);
+});
+
+test("restart with an instruction saves it", async () => {
+  const f = fakes();
+  await apply({ act: "run", change: "restart", instruction: { id: 55, text: "rename it" } }, f, { watch: "none" });
+  assert.deepEqual(f.log[1]!.slice(3), [{ status: "watching", by_person: true, person_at: now.toISOString(), fix_at: now.toISOString(), instruction: "rename it", instruction_id: 55 }]);
 });
 
 test("a person push saves only its time and commit; none saves nothing", async () => {
@@ -260,6 +266,12 @@ test("when the save fails after the label, the label is removed again", async ()
     assert.deepEqual(f.names().slice(0, 3), ["addLabel", "saveWatch", "removeLabel"], change);
     assert.deepEqual(f.log[2], ["removeLabel", 7, "pr-agents-steward-watching"]);
   }
+});
+
+test("checks off checks no PR", async () => {
+  const f = fakes({ prs: prs(9) });
+  assert.deepEqual(await checkConflicts({ payload: push(), repo: "o/r", steward: { mode: "auto", comments: true, checks: false, findings: true }, gh: f.gh as any, store: f.store as any }), []);
+  assert.deepEqual([f.asked, f.log], [[], []]);
 });
 
 test("a mode off checks no PR", async () => {

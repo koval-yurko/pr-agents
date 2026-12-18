@@ -1,7 +1,7 @@
 import type { Permission, Trigger } from "./artifacts.ts";
 import type { Config } from "./config.ts";
 import { canWrite, optedOut, type PrFacts } from "./route.ts";
-import type { Watch } from "./steward.ts";
+import { LIMITS, type Watch } from "./steward.ts";
 
 export interface StewardEvent {
   trigger: Trigger;
@@ -11,10 +11,12 @@ export interface StewardEvent {
   isStop: boolean;
   /** The commit of a push by a person. */
   pushSha: string | null;
+  /** The database ID of the comment of `fix`. */
+  commentId: number | null;
 }
 export type StewardDecision =
   | { act: "skip"; reason: string; reply: string | null }
-  | { act: "run"; change: "none" | "start" | "restart" | "person_push" }
+  | { act: "run"; change: "none" | "start" | "restart" | "person_push"; instruction?: { id: number; text: string } | null }
   | { act: "stop" }
   | { act: "close" };
 
@@ -23,7 +25,6 @@ const REPLIES = {
   closed: "The PR is closed, so the Steward did not start.",
   fork: "The Steward cannot push to a fork.",
   optOut: "The PR description turns the Steward off.",
-  text: "Instructions after `fix` are not available yet, so nothing started. Use `@pr-agents fix` without a text.",
 };
 
 export function decideSteward(i: {
@@ -47,7 +48,11 @@ export function decideSteward(i: {
   if (pr.state === "closed") return skip("the PR is closed", reply(REPLIES.closed));
   if (pr.isFork) return skip("the PR is from a fork", reply(REPLIES.fork));
   if (optedOut("steward", pr.body)) return skip("the PR description turns the Steward off", reply(REPLIES.optOut));
-  if (byPerson) return event.arg ? skip("fix has a text", REPLIES.text) : { act: "run", change: "restart" };
+  if (byPerson) {
+    // A label has no text and no comment; `fix` without a text clears the instruction.
+    const text = event.arg?.slice(0, LIMITS.instructionChars);
+    return { act: "run", change: "restart", instruction: text && event.commentId !== null ? { id: event.commentId, text } : null };
+  }
 
   if (row?.status === "stopped") return skip("the Steward is stopped");
   if ((pr.isDraft || pr.author.isBot || !canWrite(i.authorPermission)) && !row?.by_person) return skip("the PR is a draft, from a bot or from an author without write access");

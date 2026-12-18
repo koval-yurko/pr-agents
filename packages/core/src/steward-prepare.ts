@@ -46,7 +46,7 @@ export async function applySteward(d: StewardDecision, i: {
       await gh.addLabel(pr.number, WATCH_LABEL);
       // shortcut: `fix` and a `stop` seconds later can be saved in the other order, upgrade with a sequence number in the row.
       const change: Partial<Watch> = d.change === "restart"
-        ? { status: "watching", by_person: true, person_at: at, fix_at: at }
+        ? { status: "watching", by_person: true, person_at: at, fix_at: at, instruction: d.instruction?.text ?? null, instruction_id: d.instruction?.id ?? null }
         // An old row keeps by_person and fix_at.
         : { status: "watching", person_at: at, person_sha: i.pushSha, ...(i.watch === "none" ? { by_person: false, fix_at: at } : {}) };
       // A restart wins over an old stop. The other starts must not overwrite a stop that was saved after our read.
@@ -67,7 +67,7 @@ export async function checkConflicts(i: {
 }): Promise<number[]> {
   const { payload, gh } = i;
   const wait = i.wait ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms)));
-  if (i.steward.mode === "off" || payload.deleted || !payload.ref?.startsWith("refs/heads/")) return [];
+  if (i.steward.mode === "off" || !i.steward.checks || payload.deleted || !payload.ref?.startsWith("refs/heads/")) return [];
   const branch = (payload.ref as string).slice("refs/heads/".length);
   const byPerson = payload.sender?.type !== "Bot";
   const failed = (pr: number, e: unknown) => console.warn(`::warning::The conflict check of PR ${pr} failed: ${(e as Error).message}`);
@@ -81,7 +81,7 @@ export async function checkConflicts(i: {
       if (watch === null) break;
       const pushed = byPerson && pr.headRef === branch;
       const d = decideSteward({
-        event: { trigger: "conflict", arg: null, isFix: false, isStop: false, pushSha: pushed ? payload.after : null },
+        event: { trigger: "conflict", arg: null, isFix: false, isStop: false, pushSha: pushed ? payload.after : null, commentId: null },
         pr, watch, steward: i.steward, actorPermission: "none", authorPermission: await gh.permission(pr.author.login),
       });
       if (d.act === "run") candidates.push(pr);

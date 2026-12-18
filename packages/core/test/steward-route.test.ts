@@ -7,7 +7,7 @@ import type { Watch } from "../src/steward.ts";
 
 const pr: PrFacts = { number: 7, state: "open", isDraft: false, isFork: false, body: "", author: { login: "ann", isBot: false }, headSha: "h" };
 const row = (over: Partial<Watch> = {}): Watch => ({ status: "watching", by_person: false, person_at: "t", person_sha: "a", fix_at: "t", comment_id: null, instruction: null, instruction_id: null, ...over });
-const ev = (trigger: Trigger, over: Partial<StewardEvent> = {}): StewardEvent => ({ trigger, arg: null, isFix: false, isStop: false, pushSha: null, ...over });
+const ev = (trigger: Trigger, over: Partial<StewardEvent> = {}): StewardEvent => ({ trigger, arg: null, isFix: false, isStop: false, pushSha: null, commentId: null, ...over });
 const fix = ev("command", { isFix: true, arg: "" });
 const stop = ev("command", { isStop: true });
 function decide(event: StewardEvent, over: { pr?: Partial<PrFacts>; watch?: Watch | "none"; mode?: "auto" | "manual" | "off"; comments?: boolean; actor?: Permission; author?: Permission } = {}) {
@@ -16,7 +16,7 @@ function decide(event: StewardEvent, over: { pr?: Partial<PrFacts>; watch?: Watc
     actorPermission: over.actor ?? "write", authorPermission: over.author ?? "write",
   });
 }
-const run = (change: string) => ({ act: "run", change });
+const run = (change: string) => ({ act: "run", change, ...(change === "restart" ? { instruction: null } : {}) });
 const skip = (reply: string | null = null) => ({ act: "skip", reply });
 const gist = ({ reason: _, ...d }: any) => d;
 
@@ -76,10 +76,21 @@ test("a late event of an older push does not count as a new push", () => {
   assert.deepEqual(decide(ev("pr_pushed", { pushSha: "old" }), { watch: row(), pr: { headSha: "newer" } }), run("none"));
 });
 
-test("fix with a text starts nothing and gets a reply", () => {
-  const d: any = decide({ ...fix, arg: "only lint" });
+test("fix with a text restarts with the instruction", () => {
+  const withText = (arg: string) => ({ ...fix, arg, commentId: 55 });
+  assert.deepEqual(decide(withText("rename lastItems to tail")), { act: "run", change: "restart", instruction: { id: 55, text: "rename lastItems to tail" } });
+  assert.equal((decide(withText("x".repeat(1500))) as any).instruction.text.length, 1000);
+  assert.equal((decide(fix) as any).instruction, null);
+});
+
+test("fix with a text from a person without write access starts nothing and gets no reply", () => {
+  const d: any = decide({ ...fix, arg: "only lint", commentId: 5 }, { actor: "read" });
   assert.equal(d.act, "skip");
-  assert.equal(d.reply, "Instructions after `fix` are not available yet, so nothing started. Use `@pr-agents fix` without a text.");
+  assert.equal(d.reply, null);
+});
+
+test("fix with a text while the Steward is off gets the off reply", () => {
+  assert.equal((decide({ ...fix, arg: "only lint", commentId: 5 }, { mode: "off" }) as any).reply, "The Steward is off in this repo.");
 });
 
 test("fix gets the reply that names the reason", () => {
