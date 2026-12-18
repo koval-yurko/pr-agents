@@ -164,3 +164,19 @@ test("a failed row does not handle a thread", () => {
   const h = hist(rows(2, { key: "comment:5", kind: "comment", result: "failed", comment_id: 10 }));
   assert.equal(guard(h, NOW).handled("comment:5", 10), false);
 });
+
+test("a reverted fix stays blocked after a newer person comment", () => {
+  const sha = "7".repeat(40);
+  const h = hist(rows(1, { key: "comment:5", kind: "comment", comment_id: 10, commit_sha: sha }), {}, [{ kind: "reverted", commit_sha: sha, at: at(3) } as History["signals"][number]]);
+  assert.equal(guard(h, NOW).blocked("comment:5", 12), "reverted");
+});
+
+test("blocked with a newest comment still respects person_at", () => {
+  const h = hist(rows(3, { key: "comment:5", kind: "comment", result: "failed", comment_id: 10 }), { person_at: at(5) });
+  assert.equal(guard(h, NOW).blocked("comment:5", 10), null);
+});
+
+test("a pushed row handles a thread", () => {
+  const h = hist(rows(1, { key: "comment:5", kind: "comment", result: "pushed", comment_id: 10 }));
+  assert.equal(guard(h, NOW).handled("comment:5", 10), true);
+});

@@ -34,11 +34,11 @@ export function guard(h: History, now: Date): Guard {
     pause,
     pushesInRow,
     blocked(key, newestComment) {
-      // Comment IDs only grow, so a row from before the newest person comment drops out of the counts.
-      const mine = h.attempts.filter((a) => a.key === key && (newestComment === undefined || (a.comment_id ?? 0) >= newestComment));
+      const mine = h.attempts.filter((a) => a.key === key);
       const commits = new Set(mine.map((a) => a.commit_sha).filter(Boolean));
       if (h.signals.some((s) => s.kind === "reverted" && after(s.at, fixAt) && commits.has(s.commit_sha))) return "reverted";
-      const rows = since(mine, start);
+      // Comment IDs only grow, so a row from before the newest person comment drops out of the counts, not out of the reverted check.
+      const rows = since(mine, start).filter((a) => newestComment === undefined || (a.comment_id ?? 0) >= newestComment);
       if (rows.filter(isAttempt).length >= LIMITS.attempts) return "limit";
       return rows.some((a) => a.result === "explained") ? "explained" : null;
     },
