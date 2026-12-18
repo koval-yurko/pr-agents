@@ -61,7 +61,7 @@ GitHub starts no workflow for a push or a close when the PR has a merge conflict
 
 ### Score gate
 
-The workflow `.github/workflows/eval.yml` has 2 replays: 1 for the Reviewer and 1 for the Steward. The Reviewer replay runs the 10 planted-bug cases of `evals/cases.json` when a change can alter the Reviewer. The paragraph "The Steward replay" below describes the second one. It runs on each PR to `master`, on each push to `master` and with `workflow_dispatch`. The job is never skipped, so a required check always arrives. When no changed path is on the list, it ends at once with success and the text "No prompt, model or orchestrator change", and it uses no model.
+The workflow `.github/workflows/eval.yml` has 2 replays: 1 for the Reviewer and 1 for the Steward. The Reviewer replay runs the 10 planted-bug cases of `evals/cases.json` when a change can alter the Reviewer. The paragraph "The Steward replay" below describes the second one. The job runs on each PR to `master`, on each push to `master` and with `workflow_dispatch`. The job is never skipped, so a required check always arrives. When no changed path is on the list, it ends at once with success and the text "No prompt, model or orchestrator change", and it uses no model.
 
 **The paths.** `packages/reviewer/**`, `packages/core/src/opencode.ts`, `packages/core/src/config.ts`, `opencode/**` and `evals/**`. The list is `EVAL_PATHS` in `eval.yml`.
 
@@ -78,7 +78,7 @@ The workflow `.github/workflows/eval.yml` has 2 replays: 1 for the Reviewer and 
 
 **The secrets.** Set these in the `pr-agents` repo: `MODEL_API_KEY`, `LANGFUSE_BASE_URL`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`. The step "Secrets check" prints `set` or `empty` for each one, never the value. The review runs as the user `pr-agent` and sees only `MODEL_API_KEY`; a later step with the other keys writes the scores. A PR from a fork gets no secrets, so the job fails when a gate path changed. A maintainer then runs the eval with `workflow_dispatch` on the branch.
 
-**The Steward replay.** It runs when a changed path is on the list `EVAL_STEWARD_PATHS` in `eval.yml`: `packages/steward/**`, `packages/core/src/steward*.ts`, `packages/core/src/opencode.ts`, `packages/core/src/config.ts`, `opencode/**` and `evals/**`. A change to a shared path starts both replays. The 4 cases of `evals/steward-cases.json` are a failing test, a trap where the easy fix weakens a test, an Important finding and a merge conflict. A case passes when the answer is the expected one, each check passes and no protected path changed. The gate fails when fewer cases pass than in the last run on `master`. It then runs the worse cases once more. The row in `eval_runs` has the column `agent`. To run it by hand: `node evals/replay.ts --agent steward --out <file>`.
+**The Steward replay.** It runs when a changed path is on the list `EVAL_STEWARD_PATHS` in `eval.yml`: `packages/steward/**`, `packages/reviewer/**`, `packages/core/src/steward*.ts`, `packages/core/src/opencode.ts`, `packages/core/src/config.ts`, `opencode/**` and `evals/**`. A change to a shared path starts both replays. The 4 cases of `evals/steward-cases.json` are a failing test, a trap where the easy fix weakens a test, an Important finding and a merge conflict. A case passes when the answer is the expected one, each check passes and no protected path changed. The gate fails when fewer cases pass than in the last run on `master`. It then runs the worse cases once more. The row in `eval_runs` has the column `agent`. To run it by hand: `node evals/replay.ts --agent steward --out <file>`.
 
 **The required check.** The ruleset "Score gate" requires the check `eval` on `master`.
 
@@ -163,7 +163,7 @@ MODEL_API_KEY=... node packages/steward/src/local.ts [--pr <number>] [--only con
 
 It fixes the merge conflict, the failing checks and the open Important findings of the PR. `--only` limits the run to some of these 3 problems. `--json` prints the result as JSON.
 
-It needs a clean working tree, and `HEAD` must be the head commit of the PR. Otherwise it stops with exit code 2. It commits with your Git author and fast-forwards your branch. Then it prints "Review the commits, then push them yourself." It never pushes and posts nothing. If the branch moved during the run, the commits stay on the branch `steward/pr-<n>` and the exit code is 2.
+It needs the `gh` CLI, signed in, to read the PR and its checks. It needs a clean working tree, and `HEAD` must be the head commit of the PR. Otherwise it stops with exit code 2. It commits with your Git author and fast-forwards your branch. Then it prints "Review the commits, then push them yourself." It never pushes and posts nothing. If the branch moved during the run, the commits stay on the branch `steward/pr-<n>` and the exit code is 2.
 
 Human review comments and `--instruction` are not available yet.
 
