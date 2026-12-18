@@ -12,7 +12,7 @@ const fix = ev("command", { isFix: true, arg: "" });
 const stop = ev("command", { isStop: true });
 function decide(event: StewardEvent, over: { pr?: Partial<PrFacts>; watch?: Watch | "none"; mode?: "auto" | "manual" | "off"; comments?: boolean; actor?: Permission; author?: Permission } = {}) {
   return decideSteward({
-    event, pr: { ...pr, ...over.pr }, watch: over.watch ?? "none", steward: { mode: over.mode ?? "auto", comments: over.comments ?? true, checks: true, findings: true },
+    event, pr: { ...pr, ...over.pr }, watch: over.watch ?? "none", steward: { mode: over.mode ?? "auto", comments: over.comments ?? true, checks: true, findings: true, drafts: false, update: "only_on_conflicts", workflows: false },
     actorPermission: over.actor ?? "write", authorPermission: over.author ?? "write",
   });
 }
