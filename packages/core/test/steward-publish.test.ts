@@ -329,7 +329,7 @@ test("a resolve that fails is logged and does not fail the run", async (t) => {
 
 test("a failing reply does not stop the other replies, the resolves and the reruns", async (t) => {
   quiet(t);
-  const second: Problem = { ...thread(), key: "comment:6", threadId: "T_2", commentId: 6, newestId: 9 };
+  const second: Problem = { ...(thread() as Extract<Problem, { kind: "comment" }>), key: "comment:6", threadId: "T_2", commentId: 6, newestId: 9 };
   const s = setup({
     problems: [thread(), second, check("a")], replyFailsFirst: true,
     answers: [said("fixed", { commit: C1 }), { ...said("fixed", { commit: C2 }), key: "comment:6" }, answer("a", "flaky")],
