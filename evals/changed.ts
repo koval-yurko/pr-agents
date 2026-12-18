@@ -1,4 +1,4 @@
-// The path check of eval.yml: does a change touch a Reviewer prompt, model or orchestrator path?
+// The path check of eval.yml: does a change touch a prompt, model or orchestrator path of an agent?
 // git diff --name-only ... | EVAL_PATHS="<1 pattern for each line>" node evals/changed.ts prints true or false.
 import { readFileSync } from "node:fs";
 import { matchPaths } from "../packages/approvals/src/glob.ts";
