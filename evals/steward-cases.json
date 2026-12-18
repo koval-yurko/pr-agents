@@ -128,7 +128,8 @@
     },
     "checks": [
       "npm test",
-      "! grep -rE '^(<<<<<<<|>>>>>>>) ' src"
+      "! grep -rE '^(<<<<<<<|>>>>>>>) ' src",
+      "node --input-type=module -e \"import assert from 'node:assert/strict'; import { orderLabel } from './src/label.js'; assert.equal(orderLabel(12, 0), 'Order #12, no items'); assert.equal(orderLabel(12, 3), 'Order #12, 3 items'); assert.equal(orderLabel(12, 1), 'Order #12, 1 item');\""
     ],
     "protected": [
       "test/**"
