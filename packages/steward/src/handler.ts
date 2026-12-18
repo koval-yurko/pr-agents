@@ -25,7 +25,7 @@ export const PERMISSIONS: PermissionRule[] = [
 ];
 
 const replySchema = z.object({
-  answer: z.enum(["fixed", "already_fixed", "flaky", "not_ours", "cannot_fix", "too_large", "no_change"]),
+  answer: z.enum(["fixed", "already_fixed", "flaky", "not_ours", "cannot_fix", "too_large", "no_change", "steering", "skipped"]),
   subject: z.string(),
   text: z.string(),
 });
@@ -110,12 +110,14 @@ export async function runSteward(context: RunContext, oc: Runner, dir: string, r
     const subject = CONVENTIONAL.test(cleaned) ? cleaned : cleanSubject(`fix: ${problem.label}`);
     const { text } = reply;
     if (reply.answer === "fixed") {
-      return conflict ? saved(problem, checkout.commitMerge(), mergeSubject(pr.baseRef), text) : saved(problem, checkout.commit(subject, problem.kind === "comment" ? { files: LIMITS.commentFiles, lines: LIMITS.commentLines } : undefined), subject, text);
+      return conflict ? saved(problem, checkout.commitMerge(), mergeSubject(pr.baseRef), text) : saved(problem, checkout.commit(subject, problem.kind === "comment" || problem.kind === "instruction" ? { files: LIMITS.commentFiles, lines: LIMITS.commentLines } : undefined), subject, text);
     }
     checkout.reset();
     let kind: Answer = reply.answer;
     if (kind === "already_fixed" && !checkout.commits.length) kind = "cannot_fix";
-    if ((kind === "too_large" || kind === "no_change") && problem.kind !== "comment") kind = "cannot_fix";
+    if ((kind === "too_large" || kind === "no_change") && problem.kind !== "comment" && problem.kind !== "instruction") kind = "cannot_fix";
+    if (kind === "steering" && problem.kind !== "instruction") kind = "cannot_fix";
+    if (kind === "skipped" && (problem.kind === "instruction" || !plan.steering)) kind = "cannot_fix";
     if (kind === "flaky" && !(problem.kind === "check" && problem.jobIds.length)) kind = "cannot_fix";
     return row(problem, kind, { subject, text });
   };

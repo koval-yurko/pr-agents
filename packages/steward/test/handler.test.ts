@@ -337,3 +337,34 @@ test("too_large and no_change remove all changes", async () => {
   ]);
   assert.equal(asked.length, 4);
 });
+
+const instruction = (): Problem => ({ kind: "instruction", key: "instruction:5", label: "instruction of the PR", earlier: [], commentId: 5, text: "only lint" });
+
+test("an instruction fixed over the limit gives too_large", async () => {
+  const { result } = await run([instruction()], [(d) => { for (let i = 0; i < 11; i++) write(d, `n${i}.ts`, "x\n"); return answer("fixed"); }]);
+  assert.deepEqual(result.problems.map((p) => [p.answer, p.commit, p.text]), [["too_large", null, "The change has 11 files and 11 lines. The limit for a review comment is 10 files and 300 lines."]]);
+});
+
+test("steering and skipped keep only where they are valid, and remove all changes", async () => {
+  const plan = (steering: StewardPlan["steering"]) => ({ steering });
+  const go = async (problems: Problem[], steps: Step[], steering: StewardPlan["steering"]) => {
+    const s = setup();
+    const resultDir = temp();
+    const p: StewardPlan = { problems, rules: [], pushesInRow: 0, startedAt: "2026-12-15T11:00:00.000Z", ...plan(steering) };
+    const context = sampleContext({ agent: "steward", trigger: "pr_pushed", command: null, commentText: "", commentId: null, input: p, pr: { ...sampleContext().pr, headSha: s.head, baseRef: "main" } });
+    const { oc } = fake(steps, s.dir);
+    return runSteward(context, oc, s.dir, resultDir);
+  };
+  const dirty = (kind: string) => (d: string) => { write(d, "a.ts", "x\n"); return answer(kind, "", "t"); };
+  const clean = (d: string) => { assert.equal(read(d, "a.ts"), "1\n2\n3\n"); return answer("no_change", "", "t"); };
+  const r1 = await go([check("a")], [dirty("steering")], null);
+  assert.deepEqual(r1.problems.map((p) => p.answer), ["cannot_fix"]);
+  const r2 = await go([check("a")], [dirty("skipped")], null);
+  assert.deepEqual(r2.problems.map((p) => p.answer), ["cannot_fix"]);
+  const r3 = await go([check("a"), check("b")], [dirty("skipped"), clean], { id: 5, text: "only lint" });
+  assert.deepEqual(r3.problems.map((p) => [p.answer, p.commit]), [["skipped", null], ["cannot_fix", null]]);
+  const r4 = await go([instruction(), check("b")], [dirty("steering"), clean], null);
+  assert.deepEqual(r4.problems.map((p) => [p.answer, p.commit]), [["steering", null], ["cannot_fix", null]]);
+  const r5 = await go([instruction()], [dirty("skipped")], { id: 5, text: "x" });
+  assert.deepEqual(r5.problems.map((p) => p.answer), ["cannot_fix"]);
+});
