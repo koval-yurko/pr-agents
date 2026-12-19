@@ -191,7 +191,8 @@ export async function runSessions<T>(client: Client, options: SessionOptions, fn
         }
         report();
 
-        if (info.outcome === "succeeded") return entry.output;
+        // a short session can end before a poll sees its cost: over the budget, the answer does not count
+        if (info.outcome === "succeeded") { if (info.cost > budgetUsd) throw new BudgetReached(budgetUsd); return entry.output; }
         if (info.outcome) {
           if (interrupted === "time" && !stopped) throw new TimeReached();
           if (interrupted === "budget" && !stopped) throw new BudgetReached(budgetUsd);

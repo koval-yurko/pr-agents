@@ -115,6 +115,14 @@ test("ask interrupts the session at its budget and throws BudgetReached", async 
   assert.equal(run.usage.costUsd, 0.3);
 });
 
+test("a session that ends over its budget before a poll sees it throws BudgetReached", async () => {
+  const { client } = fakeClient({ a: { costs: [0.0002] }, b: { costs: [0.0002] } });
+  await runSessions(client, options(), async (oc) => {
+    await assert.rejects(oc.ask({ ...ask("a"), budgetUsd: 0.0001 }), BudgetReached);
+    assert.equal(typeof (await oc.ask({ ...ask("b"), budgetUsd: 0.25 })), "string");
+  });
+});
+
 test("an error of the runner interrupts the open session before it leaves ask", async () => {
   const { client, log } = fakeClient({ a: { costs: Array(1000).fill(0.01), getFailsAt: 2 } });
   await runSessions(client, options(), async (oc) => {

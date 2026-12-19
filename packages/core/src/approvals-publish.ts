@@ -195,7 +195,7 @@ export async function publishApprovals(i: {
     const c: ClassifierNotes = {
       // costUsd of 1 call can be too high in a parallel round, so it is shown for each call and never summed
       lines: [
-        ...kept.map(({ key, costUsd, result: r }) => `${resultLine(key, r)} ($${costUsd.toFixed(3)})`),
+        ...kept.map(({ key, costUsd, result: r }) => `${resultLine(key, r)} ($${costUsd < 0.01 ? costUsd.toFixed(4) : costUsd.toFixed(3)})`),
         // the carried results of this evaluation, from an earlier run
         ...Object.entries(input.classifiers).filter(([key]) => liveKeys.has(key) && !kept.some((k) => k.key === key)).map(([key, r]) => `${resultLine(key, r)} (earlier run)`),
       ],
