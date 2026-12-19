@@ -1,0 +1,8 @@
+# The account policy of koval-yurko. It applies only to a repo whose config names it:
+# approvals: { account: koval-yurko/pr-agents/account }
+version: 1
+rules:
+  - purpose: "Each migration in any repo needs 1 person who did not write it."
+    paths: ["org:*/migrations/**"]
+    nested: inherit
+    verdict: { bot: comments, seats: [{ count: 1, from: [humans, "!pr/authors"] }] }

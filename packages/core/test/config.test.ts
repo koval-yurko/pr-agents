@@ -19,7 +19,16 @@ test("the defaults are the model table and the caps of the PRD", () => {
     monthlyCapUsd: 40,
     reviewer: { mode: "every_push", tips: true, level: "standard" },
     steward: { mode: "auto", comments: true, checks: true, findings: true, drafts: false, update: "only_on_conflicts", workflows: false },
+    approvals: { account: null },
   });
+});
+
+test("approvals.account defaults to null and takes owner/repo/folder", () => {
+  assert.equal(loadConfig(null, null).config.approvals.account, null);
+  assert.equal(loadConfig("approvals: { account: koval-yurko/pr-agents/account }", null).config.approvals.account, "koval-yurko/pr-agents/account");
+  assert.throws(() => loadConfig("approvals: { account: koval-yurko/pr-agents }", null), ConfigError);
+  assert.throws(() => loadConfig("approvals: { account: a/b/../c }", null), ConfigError);
+  assert.throws(() => loadConfig("approvals: { other: 1 }", null), ConfigError);
 });
 
 test("steward.mode has a default and an override, and refuses other values", () => {

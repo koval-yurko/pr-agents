@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { parsePolicy } from "../../approvals/src/policy.ts";
+import { parsePolicy, type PolicyFile, POLICY_PATH } from "../../approvals/src/policy.ts";
 import type { ApprovalsInput, ApprovalsState } from "../src/approvals.ts";
 import type { AgentResult } from "../src/artifacts.ts";
 import type { PrData } from "../src/github.ts";
@@ -14,10 +14,11 @@ const NOW = new Date("2026-12-16T12:00:00Z");
 const KEY = "old:fp-now";
 const quiet = (t: TestContext) => t.mock.method(console, "error", () => {});
 
-const policy = (seats: number, extra = "") => {
+/** The root file alone. */
+const policy = (seats: number, extra = ""): PolicyFile[] => {
   const p = parsePolicy(`version: 1\nrules:\n  - purpose: "Any change"\n    paths: ["**"]\n    verdict: { bot: comments, seats: ${seats} }\n${extra}`);
   assert.ok(p.ok);
-  return p.policy;
+  return [{ path: POLICY_PATH, dir: "", kind: "repo", policy: p.policy }];
 };
 const REUSE = policy(2, `    reuse: "reviewer/diff <= same_intent"\n`);
 const record = { head: HEAD, pushers: ["ann"], gap: false };
@@ -28,7 +29,7 @@ const input = (over: Partial<ApprovalsInput> = {}, state: Partial<ApprovalsState
     authors: ["ann"], openedBy: "ann", openerCanWrite: true, canWrite: ["ann", "bob"], base: "main", visibility: "private",
     fingerprint: "fp-now", approvals: [], changesRequested: [], reviewer: { state: "none", severity: null, at: null }, diffs: {},
   },
-  policy: policy(1), headPolicyErrors: null, state: { v: 1, record, diffs: {}, commentId: null, ...state }, questions: [], ...over,
+  policies: policy(1), headPolicyErrors: null, state: { v: 1, record, diffs: {}, commentId: null, ...state }, questions: [], ...over,
 });
 const answers = (...a: [string, string][]): AgentResult => sampleResult({ actions: [], approvals: { answers: a.map(([key, value]) => ({ key, value })) } });
 
@@ -102,7 +103,7 @@ test("a pass with no comment yet writes no comment, and saves the decision", asy
 });
 
 test("a failure creates the comment first and keeps its ID in the check state; a later pass edits it", async () => {
-  const s = setup({ input: input({ policy: policy(2) }) });
+  const s = setup({ input: input({ policies: policy(2) }) });
   await s.run();
   assert.deepEqual(s.names(), ["upsertComment", "checkRun", "saveDecision"]);
   assert.deepEqual(s.log[0]!.slice(1, 3), [7, null]);
@@ -120,7 +121,7 @@ test("a failure creates the comment first and keeps its ID in the check state; a
 
 test("a known answer with 1 of the 3 words counts; an unknown key and the word yes are ignored", async () => {
   const asked = input({
-    policy: REUSE, questions: [{ key: KEY, from: "old", to: "fp-now", fromDiff: "a", toDiff: "b" }],
+    policies: REUSE, questions: [{ key: KEY, from: "old", to: "fp-now", fromDiff: "a", toDiff: "b" }],
     eval: { ...input().eval, approvals: [{ by: "bob", fingerprint: "old" }] },
   });
   const good = setup({ input: asked, result: answers([KEY, "same_intent"], ["x:y", "trivial"]) });
@@ -135,11 +136,11 @@ test("a known answer with 1 of the 3 words counts; an unknown key and the word y
 });
 
 test("no policy is neutral; a broken policy on the default branch fails; a broken policy in the change fails a pass", async () => {
-  const none = setup({ input: input({ policy: null }) });
+  const none = setup({ input: input({ policies: null }) });
   await none.run();
   assert.deepEqual([none.checks()[0].conclusion, none.checks()[0].title], ["neutral", "No policy file"]);
 
-  const broken = setup({ input: input({ policy: { errors: ["rules: missing", "two"] } }) });
+  const broken = setup({ input: input({ policies: { errors: ["rules: missing", "two"] } }) });
   await broken.run();
   const check = broken.checks().at(-1);
   assert.deepEqual([check.conclusion, check.title], ["failure", "The policy file cannot be used"]);
@@ -149,9 +150,9 @@ test("no policy is neutral; a broken policy on the default branch fails; a broke
   const head = setup({ input: input({ headPolicyErrors: ["bad seat"] }) });
   await head.run();
   assert.deepEqual([head.checks().at(-1).conclusion, head.checks().at(-1).title], ["failure", "This change breaks the policy file"]);
-  assert.match(head.log[0]![3], /Policy file in this change[\s\S]*bad seat/);
+  assert.match(head.log[0]![3], /Policy files in this change[\s\S]*bad seat/);
 
-  const observe = setup({ input: input({ policy: { ...policy(1), mode: "observe" }, headPolicyErrors: ["bad seat"] }) });
+  const observe = setup({ input: input({ policies: policy(1).map((f) => ({ ...f, policy: { ...f.policy, mode: "observe" as const } })), headPolicyErrors: ["bad seat"] }) });
   await observe.run();
   assert.equal(observe.checks().at(-1).conclusion, "neutral");
 });
@@ -185,7 +186,7 @@ test("a failed collect reads the state of the PR and adds the push of this run",
 
 test("a GitHub write that throws gives the failure check and returns the error", async (t) => {
   quiet(t);
-  const s = setup({ input: input({ policy: policy(2) }), fail: "upsertComment" });
+  const s = setup({ input: input({ policies: policy(2) }), fail: "upsertComment" });
   const out = await s.run();
   assert.match(String(out.githubError), /403/);
   assert.deepEqual(s.names(), ["upsertComment", "checkRun"]);
@@ -194,8 +195,23 @@ test("a GitHub write that throws gives the failure check and returns the error",
 
 test("Waiting for the Reviewer is in_progress and creates no comment", async () => {
   const p = policy(1, `    if: "reviewer/code_review = pass"\n`);
-  const s = setup({ input: input({ policy: p, eval: { ...input().eval, reviewer: { state: "wait", severity: null, at: null } } }) });
+  const s = setup({ input: input({ policies: p, eval: { ...input().eval, reviewer: { state: "wait", severity: null, at: null } } }) });
   await s.run();
   assert.deepEqual(s.names(), ["checkRun", "saveDecision"]);
   assert.equal(s.checks()[0].conclusion, "in_progress");
+});
+
+test("the account title reaches the check", async () => {
+  const s = setup({ input: input({ policies: { title: "The account policy did not load", errors: ["acct/x: missing"] } }) });
+  await s.run();
+  assert.deepEqual([s.checks().at(-1).conclusion, s.checks().at(-1).title], ["failure", "The account policy did not load"]);
+  assert.match(s.checks().at(-1).summary, /acct\/x: missing/);
+});
+
+test("a list with an observing root and an enforcing directory file saves mode enforce", async () => {
+  const [root] = policy(1);
+  const dir: PolicyFile = { ...root, path: `src/${POLICY_PATH}`, dir: "src" };
+  const s = setup({ input: input({ policies: [{ ...root, policy: { ...root.policy, mode: "observe" as const } }, dir] }) });
+  await s.run();
+  assert.equal(s.log.find((l) => l[0] === "saveDecision")![1].mode, "enforce");
 });

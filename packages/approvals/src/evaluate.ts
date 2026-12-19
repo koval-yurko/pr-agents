@@ -1,5 +1,6 @@
 import { type Account, inList, UNKNOWN } from "./people.ts";
-import { type Cmp, type Cond, matchGlob, matchPaths, type Policy, type Rule, type SeatSet, type Verdict } from "./policy.ts";
+import { selectRules } from "./nested.ts";
+import { type Cmp, type Cond, matchGlob, matchPaths, type PolicyFile, type Rule, type SeatSet, type Verdict } from "./policy.ts";
 
 export interface ChangedFile {
   path: string;
@@ -22,7 +23,8 @@ export interface ReviewerResult {
   at: string | null;
 }
 export interface EvalInput {
-  policy: Policy;
+  /** the account, the root file, then the directory files by depth (fewest "/" first, then by path) */
+  policies: PolicyFile[];
   files: ChangedFile[];
   authors: Account[];
   openedBy: Account;
@@ -91,9 +93,13 @@ function counts(files: ChangedFile[]) {
   };
 }
 
+const observes = (f: PolicyFile) => f.policy.mode === "observe" || f.policy.rules.every((r) => r.mode === "observe");
+/** True when every policy file observes. */
+export const isObserve = (policies: PolicyFile[]) => policies.every(observes);
+
 export function evaluate(i: EvalInput): Outcome {
   const out = decide(i);
-  if (i.policy.mode !== "observe") return out;
+  if (!isObserve(i.policies)) return out;
   // "Would wait on ..." as the spec example says, not "Would waiting on ..."
   const title = out.title.replace(/^Waiting /, "wait ").replace(/^Approved:/, "approve:").replace(/^Held /, "be held ");
   return { ...out, conclusion: "neutral", title: `(observe mode) Would ${title[0].toLowerCase()}${title.slice(1)}` };
@@ -171,22 +177,49 @@ function decide(i: EvalInput): Outcome {
     return !settles;
   }
 
-  // the rules of each file
+  // the rules of each enforcing file; when all files observe, all count as enforcing
   const paths = (f: ChangedFile) => (f.previous ? [f.path, f.previous] : [f.path]);
+  const enforcing = isObserve(i.policies) ? i.policies : i.policies.filter((f) => !observes(f));
+  /** the path as the file at `dir` sees it, or null when the path is not under `dir` */
+  const local = (dir: string, p: string) => (!dir ? p : p.startsWith(`${dir}/`) ? p.slice(dir.length + 1) : null);
+  const matches = (pf: PolicyFile, rule: Rule, p: string) => {
+    const lp = local(pf.dir, p);
+    return lp !== null && matchPaths(lp, rule.paths);
+  };
+  const entries = enforcing.flatMap((pf) => {
+    // an overwrite rule leaves the files under a deeper enforcing file out of its rule/* facts: that file decides them
+    const deeper = enforcing.map((q) => q.dir).filter((d) => d && d !== pf.dir && local(pf.dir, d) !== null);
+    const decidedBelow = (p: string) => deeper.some((d) => local(d, p) !== null);
+    return pf.policy.rules.filter((rule) => rule.mode !== "observe").map((rule) => {
+      const files = i.files.filter((f) => paths(f).some((p) => matches(pf, rule, p)));
+      const counted = rule.nested === "overwrite" ? files.filter((f) => paths(f).some((p) => matches(pf, rule, p) && !decidedBelow(p))) : files;
+      const x: Ctx = { files: counted, reads: [], noResult: [] };
+      const label = pf.kind === "account" ? `${rule.purpose} (account policy)` : pf.dir ? `${rule.purpose} (${pf.path})` : rule.purpose;
+      return { pf, rule, label, x, own: files.length ? ev(rule.if, x) : false };
+    });
+  });
+
+  // for each path of each file, the chain of the files above it picks the rules that decide
   const covered = new Set<ChangedFile>();
   const settled = new Set<ChangedFile>();
-  const applied: { rule: Rule; verdict: Verdict; reuse?: Cond; x: Ctx }[] = [];
+  const selected = new Set<Rule>();
+  for (const f of i.files) {
+    for (const p of paths(f)) {
+      const levels = enforcing
+        .filter((pf) => local(pf.dir, p) !== null)
+        .map((pf) => entries.filter((e) => e.pf === pf).map((e) => ({ rule: e.rule, match: matches(pf, e.rule, p), own: e.own })));
+      if (levels.some((l) => l.some((e) => e.match))) covered.add(f);
+      const picked = selectRules(levels.map((l) => l.map((e) => ({ rule: e.rule, applies: e.match && e.own !== false }))));
+      if (picked.length) settled.add(f);
+      for (const r of picked) selected.add(r);
+    }
+  }
+
+  const applied: { rule: Rule; label: string; verdict: Verdict; reuse?: Cond; x: Ctx }[] = [];
   const noResult: string[] = [];
   let waits = false;
-  for (const rule of i.policy.rules) {
-    if (rule.mode === "observe") continue;
-    const files = i.files.filter((f) => paths(f).some((p) => matchPaths(p, rule.paths)));
-    if (!files.length) continue;
-    for (const f of files) covered.add(f);
-    const x: Ctx = { files, reads: [], noResult: [] };
-    const own = ev(rule.if, x);
-    if (own === false) continue;
-    for (const f of files) settled.add(f);
+  for (const { rule, label, x, own } of entries) {
+    if (!selected.has(rule)) continue;
     if (own === "none") noResult.push(...x.noResult);
     if (own === "wait") waits = true;
     if (own !== true) continue;
@@ -204,7 +237,7 @@ function decide(i: EvalInput): Outcome {
       }
       break;
     }
-    applied.push({ rule, verdict, reuse, x });
+    applied.push({ rule, label, verdict, reuse, x });
   }
   if (noResult.length) return result("failure", `${noResult[0]} had no result`);
   const orphans = [...covered].filter((f) => !settled.has(f));
@@ -214,7 +247,7 @@ function decide(i: EvalInput): Outcome {
   }
   const anyProtected = i.files.some((f) => f.protected);
   if (!covered.size && !anyProtected) return result("neutral", "Nothing to check: no rule covers these files");
-  extra = { rules: applied.map((a) => a.rule.purpose) };
+  extra = { rules: applied.map((a) => a.label) };
   if (waits) return result("in_progress", "Waiting for the Reviewer");
 
   // combine

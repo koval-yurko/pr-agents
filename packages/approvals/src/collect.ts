@@ -6,15 +6,21 @@ import type { Collected, CollectTools } from "../../core/src/handlers.ts";
 import { type Approval, type ChangedFile, evaluate, type ReviewerResult } from "./evaluate.ts";
 import { fingerprint } from "./fingerprint.ts";
 import { type Account, account, prAuthors, UNKNOWN } from "./people.ts";
-import { parsePolicy, POLICY_PATH } from "./policy.ts";
+import { localizeAccount } from "./account.ts";
+import type { Locals } from "./locals.ts";
+import { isPolicyPath, parsePolicy, policyDir, policyPathError, type PolicyFile } from "./policy.ts";
 
-const PROTECTED = [/^\.pr-agents\//, /^REVIEW\.md$/, /^\.gitmodules$/, /(^|\/)\.gitattributes$/, /^(\.github\/|docs\/)?CODEOWNERS$/];
+const PROTECTED = [/(^|\/)\.pr-agents\//, /^REVIEW\.md$/, /^\.gitmodules$/, /(^|\/)\.gitattributes$/, /^(\.github\/|docs\/)?CODEOWNERS$/];
 const STATUS: Record<string, ChangedFile["status"]> = { added: "added", removed: "removed", renamed: "renamed", copied: "added" };
 /** Only these reviews change the state of a person: a comment keeps an approval. */
 const DECIDES = ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"];
 /** GitHub limits: a compare gives at most 300 files, the commit list of a PR at most 250 commits. */
 const MAX_COMPARE = 300;
 const MAX_PR_COMMITS = 250;
+const MAX_POLICY_FILES = 64;
+const TOO_MANY = "Too many policy files to read";
+/** Fewest "/" first, then by path: a file comes after every file above it. */
+const byDepth = (a: string, b: string) => a.split("/").length - b.split("/").length || (a < b ? -1 : a > b ? 1 : 0);
 const severitySchema = z.object({ important: z.int().min(0), nit: z.int().min(0), pre_existing: z.int().min(0) });
 
 /** A symlink, a submodule pointer and a file whose mode is not known are protected too. */
@@ -47,6 +53,78 @@ export function reviewerResult(check: Awaited<ReturnType<GitHub["reviewerCheck"]
   return { state: counts.important ? "fail" : "pass", severity: counts.important ? "high" : minor ? "minimal" : "none", at };
 }
 
+/**
+ * The policy of the default branch, in the order the evaluator trusts, and the errors of the policy files that the PR changes.
+ * Each file reads the locals of the nearest file above it; the account policy is above the root file.
+ */
+async function readPolicies(context: RunContext, gh: GitHub, files: ChangedFileData[], headSha: string) {
+  const tree = await gh.defaultBranchTree();
+  const paths = tree.paths.filter(isPolicyPath).sort(byDepth);
+  const localsByDir = new Map<string, Locals>();
+  let accountLocals: Locals = {};
+  const localsAbove = (dir: string): Locals => {
+    while (dir) {
+      dir = dir.slice(0, Math.max(dir.lastIndexOf("/"), 0));
+      const locals = localsByDir.get(dir);
+      if (locals) return locals;
+    }
+    return accountLocals;
+  };
+
+  const policies = await (async (): Promise<ApprovalsInput["policies"]> => {
+    if (tree.truncated) return { title: TOO_MANY, errors: ["The tree of the default branch is cut."] };
+    if (paths.length > MAX_POLICY_FILES) return { title: TOO_MANY, errors: [`${paths.length} policy files; the limit is ${MAX_POLICY_FILES}.`] };
+    const list: PolicyFile[] = [];
+    const account = context.config.approvals.account;
+    if (account) {
+      const [owner, repo, ...folder] = account.split("/");
+      const path = `${account}/approvals.yml`;
+      const text = await gh.otherRepoFile(`${owner}/${repo}`, `${folder.join("/")}/approvals.yml`);
+      const parsed = text === null ? null : parsePolicy(text, { account: true });
+      if (!parsed?.ok) {
+        return { title: "The account policy did not load", errors: parsed ? parsed.errors.map((e) => `${path}: ${e}`) : [`${path}: the file is not on the default branch`] };
+      }
+      const policy = localizeAccount(parsed.policy, context.repo.split("/")[1]!);
+      accountLocals = policy.locals;
+      // With no rule for this repo the check is the same as without the account policy; its locals still serve the files below.
+      if (policy.rules.length) list.push({ path, dir: "", kind: "account", policy: { ...policy, locals: {} } });
+    }
+    const errors = paths.flatMap((p) => policyPathError(p) ?? []);
+    const readable = paths.filter((p) => !policyPathError(p));
+    const texts = await Promise.all(readable.map((p) => gh.defaultBranchFile(p)));
+    readable.forEach((path, k) => {
+      const text = texts[k];
+      // The tree listed it, so a merge removed it since: fail closed, the next run reads the new tree.
+      if (text == null) return void errors.push(`${path}: the file could not be read`);
+      const dir = policyDir(path);
+      const parsed = parsePolicy(text, { above: localsAbove(dir) });
+      if (!parsed.ok) return void errors.push(...parsed.errors.map((e) => `${path}: ${e}`));
+      localsByDir.set(dir, parsed.policy.locals);
+      // A local holds its scope, a circle that JSON cannot write: the locals stay in localsByDir.
+      list.push({ path, dir, kind: "repo", policy: { ...parsed.policy, locals: {} } });
+    });
+    if (errors.length) return { errors };
+    return list.length ? list : null;
+  })();
+
+  // A PR version is only validated, with the locals of the default-branch files above it.
+  const changed = [...new Set(files.flatMap((f) => [f.path, f.previous ?? ""]).filter(isPolicyPath))].sort(byDepth);
+  if (changed.length > MAX_POLICY_FILES) return { policies, headPolicyErrors: [`${changed.length} changed policy files; the limit is ${MAX_POLICY_FILES}.`] };
+  const heads = await Promise.all(changed.map((p) => (policyPathError(p) ? null : gh.fileAt(p, headSha))));
+  let validated = false;
+  const errors = changed.flatMap((path, k) => {
+    const pathError = policyPathError(path);
+    if (pathError) return (validated = true), [pathError];
+    const text = heads[k];
+    // A removed file, or the old path of a rename, has no head version.
+    if (text == null) return [];
+    validated = true;
+    const parsed = parsePolicy(text, { above: localsAbove(policyDir(path)) });
+    return parsed.ok ? [] : parsed.errors.map((e) => `${path}: ${e}`);
+  });
+  return { policies, headPolicyErrors: validated ? errors : null };
+}
+
 /** Trusted job: reads the PR of now into the evaluator input, and lists the reviewer/diff questions for the model. */
 export async function collectApprovals(context: RunContext, gh: GitHub, tools: CollectTools): Promise<Collected> {
   const number = context.pr.number;
@@ -54,20 +132,13 @@ export async function collectApprovals(context: RunContext, gh: GitHub, tools: C
   // A draft, the opt-out marker or no budget: only the push record goes on, inside the run group.
   if (context.notice) return { input: { notice: context.notice, state } satisfies ApprovalsNotice };
   const pr = await gh.pr(number);
-  const [policyText, files, commits, reviews, visibility, check, running] = await Promise.all([
-    gh.defaultBranchFile(POLICY_PATH), gh.prFiles(number), gh.prCommitInfo(number), gh.reviews(number), gh.visibility(),
+  const [files, commits, reviews, visibility, check, running] = await Promise.all([
+    gh.prFiles(number), gh.prCommitInfo(number), gh.reviews(number), gh.visibility(),
     gh.reviewerCheck(pr.headSha, tools.ownAppIds[0]!), gh.reviewerRunning(pr.headSha),
   ]);
 
-  // Only the root file of the default branch decides. The PR version is only validated.
-  const parsed = policyText === null ? null : parsePolicy(policyText);
-  const policy = parsed && (parsed.ok ? parsed.policy : { errors: parsed.errors });
-  let headPolicyErrors: string[] | null = null;
-  if (files.some((f) => f.path === POLICY_PATH || f.previous === POLICY_PATH)) {
-    const text = await gh.fileAt(POLICY_PATH, pr.headSha);
-    const head = text === null ? null : parsePolicy(text);
-    headPolicyErrors = head && (head.ok ? [] : head.errors);
-  }
+  // Only the policy files of the default branch decide.
+  const { policies, headPolicyErrors } = await readPolicies(context, gh, files, pr.headSha);
 
   // A removed file has its mode in the base commit.
   const removed = files.filter((f) => f.status === "removed").map((f) => f.path);
@@ -119,10 +190,10 @@ export async function collectApprovals(context: RunContext, gh: GitHub, tools: C
       changesRequested: writers.filter(([, r]) => r.state === "CHANGES_REQUESTED").map(([a]) => a),
       reviewer: reviewerResult(check, running), diffs: state.diffs,
     },
-    policy, headPolicyErrors, state, questions: [],
+    policies, headPolicyErrors, state, questions: [],
   };
-  if (policy && "rules" in policy) {
-    for (const q of evaluate({ ...input.eval, policy, canWrite: (a) => canWrite.includes(a), now }).questions) {
+  if (Array.isArray(policies)) {
+    for (const q of evaluate({ ...input.eval, policies, canWrite: (a) => canWrite.includes(a), now }).questions) {
       const [fromDiff, toDiff] = [texts.get(q.from)!, texts.get(q.to)!];
       // state.diffs is input.eval.diffs too
       if (q.from.startsWith("cut:") || fromDiff.length > MAX_DIFF || toDiff.length > MAX_DIFF) state.diffs[q.key] = { value: "different", at: now.toISOString() };

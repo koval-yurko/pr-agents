@@ -33,7 +33,7 @@ function parts(o: Outcome, headPolicyErrors: string[] | null, lines: string[]): 
   return [
     ...(lines.length ? ["", ...lines] : []),
     ...(o.rules.length ? ["", "**Rules that decided:**", ...bullets(o.rules, 10_000)] : []),
-    ...(headPolicyErrors ? ["", "### Policy file in this change", "",
+    ...(headPolicyErrors ? ["", "### Policy files in this change", "",
       ...(headPolicyErrors.length ? ["This version cannot be used. The version of the default branch decides.", "", ...bullets(headPolicyErrors, 10_000)]
         : ["This version is valid. It decides after the merge."])] : []),
   ];

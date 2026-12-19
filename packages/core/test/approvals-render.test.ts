@@ -40,7 +40,7 @@ test("the comment has the reasons, the rules and the policy file in this change"
   const comment = renderComment(outcome(), ["rules: missing"]);
   assert.match(comment, /No rule applies to src\/a\.ts/);
   assert.match(comment, /Any change/);
-  assert.match(comment, /Policy file in this change[\s\S]*rules: missing/);
-  assert.match(renderComment(outcome(), []), /Policy file in this change[\s\S]*valid/);
-  assert.doesNotMatch(renderComment(outcome(), null), /Policy file in this change/);
+  assert.match(comment, /Policy files in this change[\s\S]*rules: missing/);
+  assert.match(renderComment(outcome(), []), /Policy files in this change[\s\S]*valid/);
+  assert.doesNotMatch(renderComment(outcome(), null), /Policy files in this change/);
 });

@@ -6,9 +6,10 @@ import { handlers } from "../../core/src/handlers.ts";
 import type { CollectTools } from "../../core/src/handlers.ts";
 import { sampleContext } from "../../core/test/samples.ts";
 import { collectApprovals, isProtected } from "../src/collect.ts";
+import { evaluate } from "../src/evaluate.ts";
 import { fingerprint } from "../src/fingerprint.ts";
 import { ZERO_SHA } from "../src/people.ts";
-import { parsePolicy, POLICY_PATH } from "../src/policy.ts";
+import { parsePolicy, POLICY_PATH, type PolicyFile } from "../src/policy.ts";
 
 const HEAD = "1".repeat(40);
 const BASE = "2".repeat(40);
@@ -31,7 +32,9 @@ interface Over {
   pr?: Partial<PrData>; policy?: string | null; headPolicy?: string | null; files?: File[]; compare?: Record<string, File[]>;
   modes?: Record<string, string>; baseModes?: Record<string, string>; reviews?: ReturnType<typeof review>[]; permissions?: Record<string, string>;
   check?: Check | null; running?: boolean; state?: unknown; push?: { before: string; after: string }; actor?: string; commits?: object[];
-  notice?: { title: string; summary: string };
+  notice?: { title: string; summary: string }; tree?: string[]; truncated?: boolean; texts?: Record<string, string>;
+  /** The text of the account policy file; set (also null) turns on the config key. */
+  account?: string | null;
 }
 function setup(over: Over = {}) {
   const calls: unknown[][] = [];
@@ -42,7 +45,9 @@ function setup(over: Over = {}) {
       headSha: HEAD, headRef: "feat", baseSha: BASE, baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", labels: [], ...over.pr,
     }),
     readState: async () => ("state" in over ? over.state : { v: 1, record: { head: HEAD, pushers: ["ann"], gap: false }, diffs: {}, commentId: null }),
-    defaultBranchFile: async (path: string) => (path === POLICY_PATH ? (over.policy === undefined ? POLICY : over.policy) : null),
+    defaultBranchTree: async () => ({ paths: over.tree ?? (over.policy === null ? [] : [POLICY_PATH]), truncated: over.truncated ?? false }),
+    defaultBranchFile: async (path: string) => (path === POLICY_PATH ? (over.policy === undefined ? POLICY : over.policy) : over.texts?.[path] ?? null),
+    otherRepoFile: async (fullName: string, path: string) => { calls.push(["otherRepoFile", fullName, path]); return over.account ?? null; },
     fileAt: async (path: string, ref: string) => { calls.push(["fileAt", path, ref]); return over.headPolicy ?? null; },
     prFiles: async () => files,
     compareFiles: async (base: string, head: string) => { calls.push(["compareFiles", base, head]); return over.compare?.[head] ?? []; },
@@ -63,23 +68,25 @@ function setup(over: Over = {}) {
     actor: { login: over.actor ?? "ann", permission: "write" }, ...(over.push ? { push: over.push } : {}),
     ...(over.notice ? { notice: over.notice } : {}),
   });
+  if (over.account !== undefined) context.config = { ...context.config, approvals: { account: "o/policies/account" } };
   const run = async () => {
     const out = await collectApprovals(context, gh, tools);
     assert.equal(out!.pr!.headSha, HEAD);
-    return approvalsInputSchema.parse(out!.input);
+    // jobs/collect.ts writes the input as JSON, and publish reads it back
+    return approvalsInputSchema.parse(JSON.parse(JSON.stringify(out!.input)));
   };
   return { run, calls, gh, tools, context };
 }
 
-test("no policy file gives policy null", async () => {
+test("no policy file and no account gives policies null", async () => {
   const input = await setup({ policy: null }).run();
-  assert.equal(input.policy, null);
+  assert.equal(input.policies, null);
   assert.deepEqual(input.questions, []);
 });
 
 test("a broken policy on the default branch gives its errors", async () => {
   const input = await setup({ policy: "rules: 3" }).run();
-  assert.deepEqual(input.policy, { errors: (parsePolicy("rules: 3") as { errors: string[] }).errors });
+  assert.deepEqual(input.policies, { errors: (parsePolicy("rules: 3") as { errors: string[] }).errors.map((e) => `${POLICY_PATH}: ${e}`) });
 });
 
 test("a PR that breaks its own policy file gives headPolicyErrors, and the default-branch policy still decides", async () => {
@@ -87,9 +94,9 @@ test("a PR that breaks its own policy file gives headPolicyErrors, and the defau
   const input = await s.run();
   const parsed = parsePolicy("rules: [");
   assert.ok(!parsed.ok);
-  assert.deepEqual(input.headPolicyErrors, parsed.errors);
+  assert.deepEqual(input.headPolicyErrors, parsed.errors.map((e) => `${POLICY_PATH}: ${e}`));
   assert.deepEqual(s.calls.find((c) => c[0] === "fileAt"), ["fileAt", POLICY_PATH, HEAD]);
-  assert.ok(input.policy && "rules" in input.policy);
+  assert.equal((input.policies as PolicyFile[])[0]!.path, POLICY_PATH);
   assert.equal(input.eval.files[0]!.protected, true);
 });
 
@@ -260,4 +267,107 @@ test("a commit list at the cap of 250 adds unknown to the authors", async () => 
   const commits = Array.from({ length: 250 }, () => ({ authorLogin: "ann", committerLogin: "web-flow", authorEmail: "ann@x" }));
   assert.deepEqual((await setup({ commits }).run()).eval.authors.sort(), ["ann", "unknown"]);
   assert.deepEqual((await setup({ commits: commits.slice(1) }).run()).eval.authors, ["ann"]);
+});
+
+const WEB = "web/.pr-agents/approvals.yml";
+const OWNERS = `version: 1\nlocals: { owners: [ann] }\nrules:\n  - purpose: "All"\n    paths: ["**"]\n    verdict: { bot: comments, seats: 1 }\n`;
+const USES_OWNERS = `version: 1\nrules:\n  - purpose: "Web"\n    paths: ["**"]\n    verdict: { seats: [{ count: 1, from: "@^owners" }] }\n`;
+
+test("a directory policy file is read, ordered after the root, and protected", async () => {
+  const input = await setup({ tree: [WEB, POLICY_PATH, "web/a.txt"], texts: { [WEB]: POLICY } }).run();
+  assert.deepEqual((input.policies as PolicyFile[]).map((p) => [p.path, p.dir, p.kind]), [[POLICY_PATH, "", "repo"], [WEB, "web", "repo"]]);
+  assert.ok(isProtected(WEB, "100644"));
+  assert.ok(isProtected("web/.pr-agents/notes.txt", "100644"));
+});
+
+test("65 policy files, or a cut tree, give Too many policy files to read", async () => {
+  const tree = [POLICY_PATH, ...Array.from({ length: 64 }, (_, i) => `d${i}/.pr-agents/approvals.yml`)];
+  assert.deepEqual((await setup({ tree }).run()).policies, { title: "Too many policy files to read", errors: ["65 policy files; the limit is 64."] });
+  const texts = Object.fromEntries(tree.map((p) => [p, POLICY]));
+  assert.equal(((await setup({ tree: tree.slice(1), texts }).run()).policies as PolicyFile[]).length, 64);
+  const cut = (await setup({ truncated: true }).run()).policies as { title: string };
+  assert.equal(cut.title, "Too many policy files to read");
+});
+
+test("a policy file inside a .pr-agents folder is an error", async () => {
+  const bad = ".pr-agents/x/.pr-agents/approvals.yml";
+  const input = await setup({ tree: [POLICY_PATH, bad], texts: { [bad]: POLICY } }).run();
+  const { errors } = input.policies as { errors: string[] };
+  assert.equal(errors.length, 1);
+  assert.ok(errors[0]!.startsWith(`${bad}: `));
+});
+
+test("the account policy is read first, localized, and gives its locals to the root", async () => {
+  const account = `version: 1\nlocals: { x: ["**"] }\nrules:\n  - purpose: "Migrations"\n    paths: ["org:r/db/**", "org:other/**"]\n    verdict: { bot: comments, seats: 1 }\n  - purpose: "Other"\n    paths: ["org:other/**"]\n    verdict: { bot: comments, seats: 1 }\n`;
+  const root = `version: 1\nrules:\n  - purpose: "All"\n    paths: "@^x"\n    verdict: { bot: comments, seats: 1 }\n`;
+  const s = setup({ account, policy: root });
+  const policies = (await s.run()).policies as PolicyFile[];
+  assert.deepEqual(s.calls.find((c) => c[0] === "otherRepoFile"), ["otherRepoFile", "o/policies", "account/approvals.yml"]);
+  assert.deepEqual(policies.map((p) => [p.kind, p.dir]), [["account", ""], ["repo", ""]]);
+  assert.deepEqual(policies[0]!.policy.rules.map((r) => [r.purpose, r.paths]), [["Migrations", ["db/**"]]]);
+  assert.deepEqual(policies[1]!.policy.rules[0]!.paths, ["**"]);
+});
+
+test("an account policy that is missing gives The account policy did not load", async () => {
+  const missing = (await setup({ account: null }).run()).policies as { title: string; errors: string[] };
+  assert.equal(missing.title, "The account policy did not load");
+  assert.equal(missing.errors.length, 1);
+  const broken = (await setup({ account: "rules: 3" }).run()).policies as { title: string; errors: string[] };
+  assert.equal(broken.title, "The account policy did not load");
+  assert.ok(broken.errors[0]!.startsWith("o/policies/account/approvals.yml: "));
+});
+
+test("an account policy and no repo file gives the account alone", async () => {
+  const policies = (await setup({ account: POLICY.replace('"**"', '"org:*/**"'), policy: null }).run()).policies as PolicyFile[];
+  assert.deepEqual(policies.map((p) => p.kind), ["account"]);
+});
+
+test("a PR that changes a directory policy file validates it with the locals above, and prefixes its errors", async () => {
+  const valid = await setup({ policy: OWNERS, files: [file(WEB)], headPolicy: USES_OWNERS }).run();
+  assert.deepEqual(valid.headPolicyErrors, []);
+  const broken = await setup({ policy: OWNERS, files: [file(WEB)], headPolicy: `${USES_OWNERS}    bogus: 1\n` }).run();
+  assert.ok(broken.headPolicyErrors!.length > 0);
+  assert.ok(broken.headPolicyErrors!.every((e) => e.startsWith(`${WEB}: `)));
+  assert.ok(!broken.headPolicyErrors!.some((e) => /unknown local/.test(e)));
+  assert.equal(broken.eval.files[0]!.protected, true);
+});
+
+test("a PR that only removes a policy file has nothing to validate", async () => {
+  assert.equal((await setup({ files: [file(WEB, { status: "removed" })], headPolicy: null }).run()).headPolicyErrors, null);
+});
+
+test("locals in the account and a repo file survive the JSON artifact, and the policy still decides", async () => {
+  const account = `version: 1\nlocals: { owners: [bob] }\nrules:\n  - purpose: "Acct"\n    paths: ["org:r/db/**"]\n    verdict: { bot: comments, seats: 1 }\n`;
+  const root = `version: 1\nlocals: { two: 2, all: ["**"] }\nrules:\n  - purpose: "All"\n    paths: "@all"\n    verdict: { bot: comments, seats: [{ count: 1, from: "@^owners" }] }\n`;
+  const input = await setup({ account, policy: root, reviews: [review("bob", "APPROVED")] }).run();
+  const policies = input.policies as PolicyFile[];
+  assert.deepEqual(policies.map((p) => p.kind), ["account", "repo"]);
+  const o = evaluate({ ...input.eval, policies, canWrite: (a) => input.eval.canWrite.includes(a), now: new Date() });
+  assert.equal(o.title, "Approved: 1 of 1 seats filled");
+});
+
+test("an account policy with only rules of other repos and no repo file gives policies null", async () => {
+  const account = `version: 1\nlocals: { x: 1 }\nrules:\n  - purpose: "Other"\n    paths: ["org:other/**"]\n    verdict: { bot: comments, seats: 1 }\n`;
+  assert.equal((await setup({ account, policy: null }).run()).policies, null);
+});
+
+test("over 64 changed policy files give 1 error and read no head version", async () => {
+  const files = Array.from({ length: 65 }, (_, i) => file(`d${i}/.pr-agents/approvals.yml`));
+  const s = setup({ files, headPolicy: POLICY });
+  assert.deepEqual((await s.run()).headPolicyErrors, ["65 changed policy files; the limit is 64."]);
+  assert.equal(s.calls.filter((c) => c[0] === "fileAt").length, 0);
+  const t = setup({ files: files.slice(1), headPolicy: POLICY });
+  assert.deepEqual((await t.run()).headPolicyErrors, []);
+  assert.equal(t.calls.filter((c) => c[0] === "fileAt").length, 64);
+});
+
+test("a PR version of a directory policy file is only validated: the default-branch rules decide", async () => {
+  const head = POLICY.replace('"All"', '"Changed"').replace("seats: 1", "seats: 0");
+  const input = await setup({ tree: [POLICY_PATH, WEB], texts: { [WEB]: POLICY }, files: [file(WEB)], headPolicy: head }).run();
+  assert.deepEqual(input.headPolicyErrors, []);
+  const policies = input.policies as PolicyFile[];
+  assert.deepEqual(policies.map((p) => [p.path, p.policy.rules.map((r) => [r.purpose, r.verdict.seats])]), [
+    [POLICY_PATH, [["All", [{ count: 1, from: ["humans"] }]]]],
+    [WEB, [["All", [{ count: 1, from: ["humans"] }]]]],
+  ]);
 });

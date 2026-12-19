@@ -1,4 +1,4 @@
-import { type DiffClass, evaluate, type Outcome } from "../../approvals/src/evaluate.ts";
+import { type DiffClass, evaluate, isObserve, type Outcome } from "../../approvals/src/evaluate.ts";
 import { type ApprovalsInput, approvalsInputSchema, approvalsNoticeSchema, type ApprovalsState, carryState } from "./approvals.ts";
 import { OPT_OUT_CHECK, renderCheck, renderComment } from "./approvals-render.ts";
 import type { AgentResult, RunContext } from "./artifacts.ts";
@@ -87,13 +87,14 @@ export async function publishApprovals(i: {
       return { status: "skipped" as const, githubError: undefined };
     }
 
-    const { policy, headPolicyErrors } = input;
+    const { headPolicyErrors } = input;
+    const policies = Array.isArray(input.policies) ? input.policies : [];
     let o: Outcome;
-    if (!policy) o = outcome("neutral", "No policy file");
-    else if ("errors" in policy) o = outcome("failure", "The policy file cannot be used", policy.errors.slice(0, 1));
+    if (!input.policies) o = outcome("neutral", "No policy file");
+    else if (!Array.isArray(input.policies)) o = outcome("failure", input.policies.title ?? "The policy file cannot be used", input.policies.errors.slice(0, 1));
     else {
-      o = evaluate({ ...input.eval, policy, diffs: state.diffs, canWrite: (a) => input.eval.canWrite.includes(a), now });
-      if (headPolicyErrors?.length && policy.mode === "enforce" && o.conclusion === "success") o = { ...o, conclusion: "failure", title: "This change breaks the policy file" };
+      o = evaluate({ ...input.eval, policies, diffs: state.diffs, canWrite: (a) => input.eval.canWrite.includes(a), now });
+      if (headPolicyErrors?.length && !isObserve(policies) && o.conclusion === "success") o = { ...o, conclusion: "failure", title: "This change breaks the policy file" };
     }
 
     // neutral passes on GitHub. in_progress is not a verdict yet, so it starts no comment.
@@ -107,7 +108,7 @@ export async function publishApprovals(i: {
     const { reviewer } = input.eval;
     // Without Supabase the check still counts.
     await i.store.saveDecision({
-      run_id: context.runId, repo: context.repo, pr: number, head_sha: headSha, mode: policy && "rules" in policy ? policy.mode : "enforce",
+      run_id: context.runId, repo: context.repo, pr: number, head_sha: headSha, mode: policies.length && isObserve(policies) ? "observe" : "enforce",
       conclusion: o.conclusion, title: check.title, rules: o.rules, seats_asked: o.seats.asked, seats_filled: o.seats.filled,
       reviewer: reviewer.severity ? `${reviewer.state}/${reviewer.severity}` : reviewer.state,
     });

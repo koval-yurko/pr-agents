@@ -162,7 +162,7 @@ Approvals reads a policy file, decides how many people must approve each PR, rep
 
 **Evaluation**
 
-1. **Policy file** `.pr-agents/approvals.yml`, read from the default branch. Changes in an open PR are only validated, never applied. In epic Approvals MVP only the root file counts. Policy files in subdirectories come in epic Approvals complete.
+1. **Policy file** `.pr-agents/approvals.yml`, read from the default branch. Changes in an open PR are only validated, never applied. In epic Approvals MVP only the root file counts. In epic Approvals complete, policy files in subdirectories count too, with `nested`.
 2. **Rules** each have `purpose`, `paths` (globs, `"!"` excludes), and at least one of `verdict`, `advisory`, `findings`. Optional `if`, `override`, `reuse`, `use`, `mode`, `run`, and `nested` (epic Approvals complete).
 3. **Verdict:** `bot: approves | comments | blocks`, `seats: 0–16` or a list of up to 8 sets `{count, from}`, optional `max_age`.
 4. **Conditions (`if`)** over facts: `pr/files_changed`, `pr/files_added`, `pr/files_removed`, `pr/diff_lines`, `rule/files_changed`, `pr/authors`, `pr/opened_by`, `pr/approved_by`, `pr/base`, `settings/repo_visibility`; operators `= != < <= > >=`, `AND`/`OR`, `ANY`/`ALL` for lists. Conditions cannot read CI results.
@@ -210,7 +210,7 @@ Rejected: a passing check for each bot PR (a bad dependency update can merge wit
 **Protection and scale**
 
 23. **Protected files** always need at least one human with write access, who can be the author: every policy file, everything under `.pr-agents/`, root `REVIEW.md`, `.gitmodules`, `.gitattributes`, symlinks, submodule pointers, `CODEOWNERS`. The bot never approves changes to `.gitattributes`, symlinks or submodules.
-24. **Account policy:** a `pr-agents-config` repo in the personal account whose policy uses `org:<repo-glob>/<path>` patterns; it is the parent of each repo's root policy (`nested` semantics apply); shared locals and classifiers referenced as `org/<name>`.
+24. **Account policy:** the file `account/approvals.yml` in the public repo `koval-yurko/pr-agents`, turned on in a target repo by the config key `approvals.account` (decided on 19 Dec 2026; it is not a `pr-agents-config` repo). Its policy uses `org:<repo-glob>/<path>` patterns. It is the parent of each repo's root policy (`nested` semantics apply). Its locals are visible in each policy file of the repo. Shared classifiers are referenced as `org/<name>`.
 25. **`locals` and `use`** for reusable values and verdict blocks.
 26. **Validation:** refuse unknown keys, unquoted globs or `!` items, multi-document YAML; enforce size limits (for example 512 rules, 16 overrides per rule); post errors on the PR that changes the policy.
 

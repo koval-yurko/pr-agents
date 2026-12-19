@@ -687,7 +687,7 @@ const approvalsRun = (over: Partial<RunContext> = {}) => sampleContext({
       files: [], authors: ["ann"], openedBy: "ann", openerCanWrite: true, canWrite: ["ann"], base: "main", visibility: "private", fingerprint: "f",
       approvals: [], changesRequested: [], reviewer: { state: "none", severity: null, at: null }, diffs: {},
     },
-    policy: null, headPolicyErrors: null, state: { v: 1, record: null, diffs: {}, commentId: null }, questions: [],
+    policies: null, headPolicyErrors: null, state: { v: 1, record: null, diffs: {}, commentId: null }, questions: [],
   },
   ...over,
 });

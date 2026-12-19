@@ -11,7 +11,7 @@ const input = (keys: string[]): ApprovalsInput => ({
     files: [], authors: [], openedBy: "ann", openerCanWrite: true, canWrite: [], base: "main", visibility: "private", fingerprint: "f",
     approvals: [], changesRequested: [], reviewer: { state: "none", severity: null, at: null }, diffs: {},
   },
-  policy: null, headPolicyErrors: null, state: { v: 1, record: null, diffs: {}, commentId: null },
+  policies: null, headPolicyErrors: null, state: { v: 1, record: null, diffs: {}, commentId: null },
   questions: keys.map((key) => ({ key, from: "a", to: "b", fromDiff: `old ${key}`, toDiff: `new ${key}` })),
 });
 const context = (keys: string[]) => sampleContext({ agent: "approvals", trigger: "pr_pushed", command: null, commentText: "", commentId: null, input: input(keys) });

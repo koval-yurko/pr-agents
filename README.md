@@ -189,7 +189,7 @@ The check `PR Agents Approvals` is the merge gate of a repo. It reads `.pr-agent
 
 ### The policy file
 
-Only the root file `.pr-agents/approvals.yml` counts, and only its version on the default branch. A PR cannot change the policy that judges it: the version in the PR is only validated. This example asks for 1 person for each change, blocks a PR with an Important finding of the Reviewer, keeps an approval after a small push, and asks for a person other than the opener when the Steward wrote code:
+Only the default branch decides which policy files count. A PR cannot change the policy that judges it: the version in the PR is only validated, with the locals of the default-branch files above it. A policy file is the root file `.pr-agents/approvals.yml` or the file `<dir>/.pr-agents/approvals.yml` in a directory (see [Policy files in subdirectories and `nested`](#policy-files-in-subdirectories-and-nested)). This example asks for 1 person for each change, blocks a PR with an Important finding of the Reviewer, keeps an approval after a small push, and asks for a person other than the opener when the Steward wrote code:
 
 ```yaml
 version: 1
@@ -211,9 +211,72 @@ rules:
 - **Verdict:** `bot: approves | comments | blocks`, `seats` (0 to 16, or a list of up to 8 sets `{ count, from }`) and `max_age` (`1m` to `83d`). In this epic `approves` and `comments` have the same effect.
 - **Overrides:** at most 16 for each rule. The first true `if` wins, and its verdict fields replace the fields of the rule.
 - **Keep 1 rule on `"**"` with no `if`.** A file that no rule matches is not covered: nobody must review it. When no file of a PR is covered, the check is `neutral`, and GitHub accepts that as passed. The Dependabot example below is the only deliberate exception.
-- **Keys for later:** `use`, `locals`, `findings`, `run` and custom classifiers (`repo/<name>`) get the error "not available yet". `nested` and `advisory` are accepted and do nothing.
+- **Keys for later:** `findings` and custom classifiers (`repo/<name>` and `org/<name>` facts) get the error "not available yet". `advisory` and `run` are accepted and have no effect yet.
 
-The validator refuses the whole file for an unknown or a doubled key, a condition that does not parse, a rule without `verdict`, a pattern that is not a quoted string, a lock (a set whose `from` holds only logins, with a `count` higher than their number), and the limits. A broken file on the default branch makes each check `failure` ("The policy file cannot be used"). A PR that changes the policy file shows the errors of its version under "Policy file in this change". In enforce mode such errors also make the check `failure` ("This change breaks the policy file").
+The validator refuses the whole file for an unknown or a doubled key, a condition that does not parse, a rule without `verdict`, a pattern that is not a quoted string, a lock (a set whose `from` holds only logins, with a `count` higher than their number), and the limits. A broken file on the default branch makes each check `failure` ("The policy file cannot be used"). A PR that changes the policy file shows the errors of its version under "Policy files in this change". In enforce mode such errors also make the check `failure` ("This change breaks the policy file").
+
+#### Policy files in subdirectories and `nested`
+
+A directory can have its own policy file, `<dir>/.pr-agents/approvals.yml`. The `paths` of its rules start at `<dir>`: a bare `*.md` matches only in `<dir>`. A policy file inside a `.pr-agents` folder, or below one, is refused. A file named `approvals.yml` outside a `.pr-agents` folder is not a policy file.
+
+```yaml
+# billing/.pr-agents/approvals.yml
+version: 1
+rules:
+  - purpose: "Billing code needs 2 people."
+    paths: ["**"]
+    nested: inherit
+    verdict: { bot: comments, seats: 2 }
+```
+
+- **Which file decides.** For each changed file, Approvals walks up from its directory and skips the files that observe. The first enforcing file with a matching rule decides. Above it, only the rules with `nested: inherit` count.
+- **`nested`.** The values are `overwrite` (default), `inherit` and `bypass`. `inherit` makes a rule a minimum for the files below it. `bypass` skips the rules of the files below it, also stricter ones, but never an `inherit` rule above it. On a rule, `nested` defaults to the value at the top of its file.
+- **What `rule/files_changed` counts.** The `rule/*` facts of an `overwrite` rule count only its files that are not under the directory of a deeper enforcing policy file. An `inherit` or a `bypass` rule counts every file it matches.
+- **Combining.** Over all files of the PR, the strictest `bot` wins, all seats count, and the shortest `max_age` wins.
+- **Mode.** `mode` holds for each file. The check is in observe mode only when every file that decides observes.
+- **Protected files.** Each policy file and everything under each `.pr-agents/` folder is protected. A protected file needs 1 person with write access, who can be the author.
+- **Limit.** A repo has at most 64 policy files. A cut tree or more files give the check title "Too many policy files to read".
+
+#### The account policy
+
+The account policy applies to many repos. It is the file `account/approvals.yml` on the default branch of `koval-yurko/pr-agents`. A repo turns it on with the config key `approvals.account`. Without the key, no account policy applies (see [Configuration](#configuration)).
+
+```yaml
+# account/approvals.yml
+version: 1
+rules:
+  - purpose: "Each migration in any repo needs 1 person who did not write it."
+    paths: ["org:*/migrations/**"]
+    nested: inherit
+    verdict: { bot: comments, seats: [{ count: 1, from: [humans, "!pr/authors"] }] }
+```
+
+- **Paths.** A path has the form `"org:<repo-glob>/<path-glob>"`. The repo name and a path after it are required. `*` is the only wildcard in the repo name. Every item needs this form, also an item with `!`: a path without `org:` refuses the file. A rule drops out for a repo that no `org:` item names.
+- **Only here.** An `org:` path in a repo policy file refuses the file: "\"org:\" paths work only in the account policy".
+- **Parent of each root policy.** The account policy stands above the root policy of each repo. The rules of "Which file decides" hold. Without `nested`, a repo rule replaces an account rule. `nested: inherit` makes the account rule a minimum. `nested: bypass` passes the files whatever the repo asks. A repo with no policy file, or one that only observes, gets the account rules.
+- **Shared locals.** The locals of the account policy are visible in each policy file of the repo.
+- **Failure.** A missing or broken account policy gives the check title "The account policy did not load" in each repo that names it. If GitHub does not answer, the run fails.
+
+#### `locals` and `use`
+
+`locals` is a map at the top of a file. A local holds a text, a number, `true` or `false`, a list, or 1 map. `"@name"` stands for a local.
+
+```yaml
+version: 1
+locals:
+  humans_only: [humans, "!pr/authors"]
+  strict: { verdict: { bot: comments, seats: [{ count: 1, from: "@humans_only" }] } }
+rules:
+  - purpose: "Infra changes need a person who did not write them."
+    paths: ["infra/**"]
+    use: ["@strict"]
+```
+
+- **Where `@name` works.** `use` takes a map local with keys such as `verdict`. `@name` also works in an item or the whole of `paths`, a people list, `verdict`, `seats` and `override`. In a condition it stands for a number, a people list, a whole condition or a classifier call. It never works in `mode`, `nested`, `run`, `version` or `purpose`.
+- **Marks.** `"!@name"` leaves out what the local holds, in `paths` or in a people list. `"@^name"` reads the name from the file above. `'\@x'` keeps a plain `@`.
+- **Where a local is visible.** A local is visible in its file and in the files below it. The account policy is above every root file. The nearest file wins. An unknown name refuses the file. A path in a local reads as if it was written in the file that uses it.
+- **`use`.** `use: ["@name"]` on a rule copies `verdict`, `override`, `if`, `paths`, `reuse`, `advisory` and `findings` from map locals. On an override it copies `verdict` and `findings`. A field on the rule replaces the copied one, so `override: []` drops the copied overrides. An override in a shared local counts once for each rule toward the limits.
+- **Limits.** A chain of locals has at most 8 steps. A local cannot name itself, and a circle is refused. `use` has at most 8 names. A list built from locals has at most 1,024 items. A condition uses locals at most 256 times. A file does at most 100,000 local lookups; more gives "the locals are used too many times". Overrides stay at 16 for each rule and 128 for each file, counted after `use`.
 
 ### Conditions and people
 
@@ -327,7 +390,6 @@ Dependabot runs need the Dependabot secrets (see [Set up a target repo](#set-up-
 - **A PR with a merge conflict** starts no workflow, so its check can be old. GitHub does not merge a PR with a conflict, so this blocks nothing wrongly.
 - **`reviewer/code_review` does not start a review.** With `reviewer.mode: manual` or `once`, on a bot PR or with the opt-out marker of the Reviewer, it has no result.
 - **Reverts.** A merged revert PR adds the signal `reverted` to the last passing decision in Supabase. A revert without a PR gives no signal.
-- **Only the root policy file counts.** Policy files in folders and `nested` come later.
 
 ## Supabase
 
@@ -346,6 +408,7 @@ models:
 capsUsd: { reviewer: 3, steward: 6, approvals: 1 } # for each run; you can only lower them
 monthlyCapUsd: 40 # for each repo and UTC month; you can only lower it
 reviewer: { mode: every_push, tips: true, level: standard } # level: quick, standard or deep. mode once: no review after a push. manual: only `@pr-agents review`. tips: false posts no tip comment
+approvals: { account: koval-yurko/pr-agents/account } # off when not set
 steward: { mode: auto, comments: true, checks: true, findings: true, drafts: false, update: only_on_conflicts, workflows: false } # update: only_on_conflicts, when_behind or never. manual: only after `@pr-agents fix` or the label. off: never. comments, checks, findings: false: no review comments, no failing checks and conflicts, no Reviewer findings
 ```
 
@@ -359,7 +422,7 @@ The marker does not stay on a Dependabot PR. When Dependabot rebases or updates 
 
 The first 4 facts were tested on 13 Dec 2026 in [pr-agents-sandbox](https://github.com/koval-yurko/pr-agents-sandbox), on PR 6. The next 13 facts are the Reviewer facts, tested on 14 Dec 2026. The next 6 facts were tested on 14 and 15 Dec 2026 for the Steward. The next 12 facts are the live tests of the Steward MVP on 15 Dec 2026, on PRs 6 and 71 to 79. All 18 Steward runs with model work cost $0.67 together. The next 2 facts are later live tests of the Steward. The next 25 facts are the live tests of the Approvals MVP on 16 Dec 2026, on PRs 82 to 104. Only 1 Approvals run asked the model, for $0.0005.
 
-The next 4 facts are the live tests of the score gate on 17 Dec 2026, in `pr-agents`, on PRs 11 to 13. The next 4 facts are the live test of the failed-case loop on 17 Dec 2026, on sandbox PR 108 and `pr-agents` PR 15. The next 6 facts are the live tests of the reliable runs on 17 Dec 2026, on sandbox PRs 111 to 114 and `pr-agents` PR 16. The next 4 facts are the live tests of the rules and levels on 17 Dec 2026, on sandbox PRs 6 and 117 and `pr-agents` PR 17. The next 2 facts are the live test of the Reviewer retry on 17 Dec 2026, on sandbox PRs 119 to 121. The next 3 facts are the live tests of phase 1 of the Steward complete epic on 18 Dec 2026, on sandbox PR 122 and `pr-agents` PRs 20 and 21. The next 4 facts are the live tests of phase 2 of the Steward complete epic on 18 Dec 2026, on sandbox PRs 124 to 126. The next 3 facts are the live tests of phase 3 of the Steward complete epic on 18 Dec 2026, on sandbox PRs 128 to 130. The last 3 facts are the live tests of phase 4 of the Steward complete epic on 19 Dec 2026, on sandbox PRs 133 to 138.
+The next 4 facts are the live tests of the score gate on 17 Dec 2026, in `pr-agents`, on PRs 11 to 13. The next 4 facts are the live test of the failed-case loop on 17 Dec 2026, on sandbox PR 108 and `pr-agents` PR 15. The next 6 facts are the live tests of the reliable runs on 17 Dec 2026, on sandbox PRs 111 to 114 and `pr-agents` PR 16. The next 4 facts are the live tests of the rules and levels on 17 Dec 2026, on sandbox PRs 6 and 117 and `pr-agents` PR 17. The next 2 facts are the live test of the Reviewer retry on 17 Dec 2026, on sandbox PRs 119 to 121. The next 3 facts are the live tests of phase 1 of the Steward complete epic on 18 Dec 2026, on sandbox PR 122 and `pr-agents` PRs 20 and 21. The next 4 facts are the live tests of phase 2 of the Steward complete epic on 18 Dec 2026, on sandbox PRs 124 to 126. The next 3 facts are the live tests of phase 3 of the Steward complete epic on 18 Dec 2026, on sandbox PRs 128 to 130. The next 3 facts are the live tests of phase 4 of the Steward complete epic on 19 Dec 2026, on sandbox PRs 133 to 138. The last 3 facts are the live tests of phase 1 of the Approvals complete epic on 19 Dec 2026, on sandbox PRs 141 to 145.
 
 | Fact | Run |
 | --- | --- |
@@ -401,7 +464,7 @@ The next 4 facts are the live tests of the score gate on 17 Dec 2026, in `pr-age
 | **Isolated `agent` job.** A background process as `runner` read `ACTIONS_RUNTIME_TOKEN` from the `upload-artifact` process; the same process as `pr-agent` could not read it. The Steward then fixed a failing check as `pr-agent`, and no Actions cache entry was written | [steal](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49542997365), [steward](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49540660941) |
 | **Same cause as a blocked check.** The check `test` is at its limit (3 attempt rows whose commit changed `src/cart.js:3`), and the Reviewer finds the same bug at `src/cart.js:3`. The Steward blocks the finding too ("the same cause as the check `test`"), starts no session and pushes nothing. It uses no model. Sandbox PR 81 repeats the case of PR 78, where the Steward pushed a fix through the finding | [49564507695](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49564507695) |
 | **Observe mode.** Each check is `neutral`, with a title that starts with "(observe mode)". The completed check `PR Agents Review` starts a new Approvals run, which changes "Would wait for the Reviewer" to "Would approve: 1 of 1 seats filled" (PR 83) | [49775784245](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49775784245) |
-| **Policy file in a PR.** A PR that breaks the policy file shows its errors under "Policy file in this change". In enforce mode the check is `failure` "This change breaks the policy file", and the seats come from the version of the default branch (PR 84) | [49776412179](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49776412179) |
+| **Policy file in a PR.** A PR that breaks the policy file shows its errors under "Policy file in this change" (now "Policy files in this change"). In enforce mode the check is `failure` "This change breaks the policy file", and the seats come from the version of the default branch (PR 84) | [49776412179](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49776412179) |
 | **Uncovered files.** A PR that only changes files that no rule covers gets `neutral` "Nothing to check: no rule covers these files" (PR 86) | [49776896671](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49776896671) |
 | **Author seat.** Under `seats: 1`, the person who opened the PR fills the seat alone: `success` "Approved: 1 of 1 seats filled" (PR 85) | [49777020894](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49777020894) |
 | **1 more person.** Under `seats: 2`, the author fills 1 seat, and the check is `failure` "Waiting on human review from any person (1/2)" (PR 89) | [49777583322](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49777583322) |
@@ -458,6 +521,9 @@ The next 4 facts are the live tests of the score gate on 17 Dec 2026, in `pr-age
 | **Drafts.** With `steward: { drafts: true }`, a new draft PR with a failing test (sandbox PR 133) was watched without a command. The Steward pushed the fix `c693459`, for $0.0290 | [50404357027](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/50404357027) |
 | **Update when behind.** With `steward: { update: when_behind }`, a merge to `main` (sandbox PR 135) gave the watched PR 134 the merge commit `0745c22` from the Steward, without a model session, for $0. A second merge to `main` that changed `.github/workflows/ci.yml` (PR 136) gave the merge commit `3078d29`: GitHub accepts a merge push that brings workflow changes of the base, also without the opt-in | [50406436305](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/50406436305) |
 | **Workflow files.** With `steward: { workflows: true }`, a PR that set `node-version: 99` in `ci.yml` (sandbox PR 137) got the Steward fix `baf8633` "ci: use Node 24 in the CI workflow", for $0.0255. Without the opt-in, the same PR (PR 138) got the comment "The fix needs a change in a workflow file, and I do not change these files" and no push, for $0.0290 | [50408765710](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/50408765710) |
+| **Directory policy file.** With `web/.pr-agents/approvals.yml` on the sandbox `main` (sandbox PR 141), a PR that adds `web/a.txt` got `success` "Approved: 0 of 0 seats filled". The root rule with 1 seat did not decide, because the directory file is deeper. Master reads only the root file, so it asks the 1 seat of the root rule (sandbox PR 142) | [50484015000](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/50484015000) |
+| **`locals` and `use`.** The directory file has the locals `light` (a map with 0 seats, given to a rule through `use`) and `not_author` (a `from` list). A PR that adds `web/strict/a.txt` got `failure` "Waiting on human review from any person, not pr/authors (0/1)" from the `from: "@not_author"` rule (sandbox PR 143) | [50484020289](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/50484020289) |
+| **`nested: inherit`.** A root rule with `nested: inherit` on `web/inherit/**` still holds under the directory file. A PR that adds `web/inherit/a.txt` got `failure` with the same title, and the comment lists both "Inherit test: web/inherit needs a person who did not write it." and "Web files need no seat. (web/.pr-agents/approvals.yml)" (sandbox PR 144) | [50484027340](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/50484027340) |
 
 ## Develop
 
