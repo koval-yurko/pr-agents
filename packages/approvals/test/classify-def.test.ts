@@ -45,10 +45,10 @@ test("inputs and numeric outputs", () => {
 });
 
 test("names, tools, prompt and default cost", () => {
-  assert.match(errs(`outputs: { "Risk Level": { type: criteria, values: [a] } }`), /name/);
-  assert.match(errs(`outputs: { "a.b": { type: criteria, values: [a] } }`), /name/);
-  assert.match(errs(`outputs: { _x: { type: criteria, values: [a] } }`), /name/);
-  assert.match(errs(`inputs: { "A b": { values: [a], default: a } }`), /name/);
+  assert.match(errs(`outputs: { "Risk Level": { type: criteria, values: [a] } }`), /Invalid key/);
+  assert.match(errs(`outputs: { "a.b": { type: criteria, values: [a] } }`), /Invalid key/);
+  assert.match(errs(`outputs: { _x: { type: criteria, values: [a] } }`), /Invalid key/);
+  assert.match(errs(`inputs: { "A b": { values: [a], default: a } }`), /Invalid key/);
   assert.ok(run(`outputs: { error: { type: criteria, values: [a] } }`).ok);
   assert.match(errs(`tools: [code, code]`), /twice/);
   assert.match(errs(``, { base: { ...BASE, prompt: "  " } }), /not empty/);
