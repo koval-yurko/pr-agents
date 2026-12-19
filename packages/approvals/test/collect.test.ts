@@ -172,6 +172,11 @@ test("the input has the head diff, cut at 40,000 characters, and the requested r
   const big = await setup({ files: [file("src/a.ts", { patch: `@@ -1 +1 @@\n+${"x".repeat(40_001)}` })] }).run();
   assert.equal(big.pr.diff.length, 40_000);
   assert.equal(big.pr.cut, true);
+  // GitHub left out the patch of a large text file; a binary file or a pure rename has no patch and is not cut
+  const noPatch = await setup({ files: [file("src/a.ts", { patch: null, additions: 900, deletions: 0 })] }).run();
+  assert.equal(noPatch.pr.cut, true);
+  const binary = await setup({ files: [file("logo.png", { patch: null, additions: 0, deletions: 0 })] }).run();
+  assert.equal(binary.pr.cut, false);
 });
 
 test("the Reviewer result", async () => {

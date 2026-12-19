@@ -9,14 +9,14 @@ import { revertedPrs } from "./signals.ts";
 // The agent job answers the reviewer/diff questions of collect, then runs the classifiers that the rules need. Nothing to ask: no model call.
 const classify: Handler = {
   stage: "approvals.classify", collect: collectApprovals,
-  async run(context, oc) {
+  async run(context, oc, dir) {
     const now = new Date();
     const { answers } = await answerQuestions(context, oc);
     // the answers feed the classifier rounds, as publish reads them
     const input = context.input as ApprovalsInput;
     const diffs = Object.fromEntries(answers.map((a) => [a.key, { value: a.value as DiffClass, at: now.toISOString() }]));
     const next = answers.length ? { ...context, input: { ...input, eval: { ...input.eval, diffs: { ...input.eval.diffs, ...diffs } } } } : context;
-    return { actions: [], approvals: { answers, classifiers: await runClassifiers(next, oc, now) } };
+    return { actions: [], approvals: { answers, classifiers: await runClassifiers(next, oc, now, dir) } };
   },
 };
 

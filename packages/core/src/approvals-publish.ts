@@ -18,7 +18,7 @@ const SUPERSEDED_CHECK = {
   conclusion: "action_required", title: "Superseded by a newer push", summary: "The run of the newer head commit gives the verdict.",
 } as const;
 const outcome = (conclusion: Outcome["conclusion"], title: string, lines: string[] = []): Outcome =>
-  ({ conclusion, title, lines, rules: [], seats: { asked: 0, filled: 0 }, questions: [], calls: [], upfront: [], advisory: [] });
+  ({ conclusion, title, lines, rules: [], seats: { asked: 0, filled: 0 }, questions: [], calls: [], selected: [], advisory: [] });
 
 /**
  * Trusted: decides and writes the Approvals check. The input comes only from the context, which collect wrote;
