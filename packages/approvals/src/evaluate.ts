@@ -1,6 +1,6 @@
 import { type Account, inList, UNKNOWN } from "./people.ts";
 import { selectRules } from "./nested.ts";
-import { type Call, type ClassifierDef, callKey } from "./classify/def.ts";
+import { type Call, type ClassifierDef, callId, callKey } from "./classify/def.ts";
 import { type Cmp, type Cond, matchGlob, matchPaths, type PolicyFile, type Rule, type SeatSet, type Verdict } from "./policy.ts";
 
 export interface ChangedFile {
@@ -83,6 +83,8 @@ interface Ctx {
   /** times of the classifier results read, for max_age */
   reads: string[];
   noResult: string[];
+  /** calls of the own if with no result; they count only when the rule is selected */
+  asked?: Outcome["calls"];
 }
 
 function compare(fact: string, left: number | string, cmp: Cmp, right: number | string, ord = ORDER[fact]): boolean {
@@ -155,17 +157,21 @@ function decide(i: EvalInput): Outcome {
     const [scope, name] = c.fact.split("/");
     if (c.call) {
       const { def, key, r } = classifier(c.call, x.dir);
-      if (key && !r && !calls.has(key)) calls.set(key, { key, call: c.call, dir: x.dir });
+      const ask = { key: key as string, call: { ...c.call, output: null }, dir: x.dir };
+      // after selection (overrides, reuse) a call goes straight to the shared list
+      if (key && !r) x.asked ? x.asked.push(ask) : calls.has(ask.key) || calls.set(ask.key, ask);
       if (r) x.reads.push(r.at);
       // only = error and = incomplete read a missing result; no result makes them false
       if (c.value === "error" || c.value === "incomplete") return r?.status === c.value;
+      const spec = def?.outputs[c.call.output as string];
       const v = r?.status === "ok" ? r.outputs[c.call.output as string] : undefined;
-      if (v === undefined) {
+      // a word that is not a value of the output, or a number of the wrong type, reads as missing
+      const known = spec && v !== undefined && ("values" in spec ? spec.values.includes(v as string) : typeof v === "number");
+      if (!known) {
         x.noResult.push(c.fact);
         return "none";
       }
-      const spec = def!.outputs[c.call.output as string];
-      return compare(c.fact, v, c.cmp, c.value as number | string, spec?.type === "ordinal" ? spec.values : undefined);
+      return compare(c.fact, v, c.cmp, c.value as number | string, spec.type === "ordinal" ? spec.values : undefined);
     }
     switch (c.fact) {
       case "pr/authors": return list(i.authors);
@@ -229,7 +235,7 @@ function decide(i: EvalInput): Outcome {
     return pf.policy.rules.filter((rule) => rule.mode !== "observe").map((rule) => {
       const files = i.files.filter((f) => paths(f).some((p) => matches(pf, rule, p)));
       const counted = rule.nested === "overwrite" ? files.filter((f) => paths(f).some((p) => matches(pf, rule, p) && !decidedBelow(p))) : files;
-      const x: Ctx = { files: counted, dir: pf.dir, reads: [], noResult: [] };
+      const x: Ctx = { files: counted, dir: pf.dir, reads: [], noResult: [], asked: [] };
       const label = pf.kind === "account" ? `${rule.purpose} (account policy)` : pf.dir ? `${rule.purpose} (${pf.path})` : rule.purpose;
       return { pf, rule, label, x, own: files.length ? ev(rule.if, x) : false };
     });
@@ -256,6 +262,9 @@ function decide(i: EvalInput): Outcome {
   let waits = false;
   for (const { rule, label, x, own } of entries) {
     if (!selected.has(rule)) continue;
+    // a rule that is not selected cannot change the verdict, so its calls are not asked
+    for (const c of x.asked ?? []) if (!calls.has(c.key)) calls.set(c.key, c);
+    x.asked = undefined;
     if (own === "none") noResult.push(...x.noResult);
     if (own === "wait") waits = true;
     if (own !== true) continue;
@@ -279,7 +288,7 @@ function decide(i: EvalInput): Outcome {
     rule.advisory.map((call) => {
       const { r } = classifier(call, x.dir);
       const said = !r ? "has not run" : r.status !== "ok" ? r.status : Object.entries(r.outputs).map(([k, v]) => `${k}=${v}`).join(", ");
-      return `${call.kind}/${call.name}: ${said}`;
+      return `${callId(call)}: ${said}`;
     }),
   );
   extra = { advisory: [...new Set(advisory)] };

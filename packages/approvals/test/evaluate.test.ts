@@ -244,8 +244,27 @@ test("advisory lines decide nothing", () => {
   const without = runWith({}, yaml);
   const withIt = runWith({ "repo/risk()#r": ok({ level: "high" }) }, yaml);
   assert.equal(withIt.title, without.title);
-  assert.deepEqual(without.advisory, ["repo/risk: has not run"]);
-  assert.deepEqual(withIt.advisory, ["repo/risk: level=high"]);
-  assert.deepEqual(runWith({ "repo/risk()#r": status("error") }, yaml).advisory, ["repo/risk: error"]);
+  assert.deepEqual(without.advisory, ["repo/risk(): has not run"]);
+  assert.deepEqual(withIt.advisory, ["repo/risk(): level=high"]);
+  assert.deepEqual(runWith({ "repo/risk()#r": status("error") }, yaml).advisory, ["repo/risk(): error"]);
   assert.deepEqual(without.calls, []);
+});
+test("a rule that a deeper file replaces asks no call", () => {
+  const o = runFiles([root(one("{ bot: comments, seats: 1 }", '    if: "repo/docs_only = yes"\n')), sub("web", seats(0))], [file("web/a.txt")], { classifiers: {} });
+  assert.equal(o.title, "Approved: 0 of 0 seats filled");
+  assert.deepEqual(o.calls, []);
+});
+test("calls have no duplicates, output null, and keep the reading order across rules", () => {
+  const first = docsOverride("repo/risk >= medium").replace('    override:', '    override:\n      - { if: "repo/risk = high", verdict: { bot: comments, seats: 1 } }');
+  const two = `${first}  - purpose: "Second"\n    paths: ["**"]\n    if: "repo/docs_only = yes OR pr/files_changed >= 1"\n    verdict: { bot: comments, seats: 0 }\n`;
+  const o = runWith({}, two);
+  assert.deepEqual(o.calls.map((c) => c.key), ["repo/risk()#r", "repo/docs_only()#h"]);
+  assert.ok(o.calls.every((c) => c.call.output === null));
+  // 2 comparisons on the same call give 1 call
+  const same = one("{ bot: comments, seats: 1 }", '    if: "repo/risk >= medium OR repo/risk = low"\n');
+  assert.deepEqual(runWith({}, same).calls.map((c) => c.key), ["repo/risk()#r"]);
+});
+test("a result word that is not a value of the output reads as missing", () => {
+  const own = one("{ bot: comments, seats: 1 }", '    if: "repo/risk < high"\n');
+  assert.equal(runWith({ "repo/risk()#r": ok({ level: "huge" }) }, own).title, "repo/risk had no result");
 });
