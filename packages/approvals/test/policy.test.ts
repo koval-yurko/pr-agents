@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { POLICY_PATH, parsePolicy } from "../src/policy.ts";
+import { isPolicyPath, POLICY_PATH, parsePolicy, policyDir, policyPathError } from "../src/policy.ts";
 
 const rule = (extra = "", verdict = "{ bot: comments, seats: 1 }") =>
   `  - purpose: "Docs"\n    paths: ["docs/**"]\n    verdict: ${verdict}\n${extra}`;
@@ -102,9 +102,32 @@ const refusals: [string, string, RegExp][] = [
 ];
 for (const [name, yaml, want] of refusals) test(`refuses ${name}`, () => assert.match(errorsOf(yaml).join("\n"), want));
 
-for (const key of ["use", "locals", "findings", "run"]) {
-  test(`refuses ${key} as not available yet`, () => assert.match(errorsOf(file(rule(`    ${key}: x\n`))).join("\n"), /rule 1.*not available yet/s));
-}
+test("policy paths", () => {
+  assert.ok(isPolicyPath(".pr-agents/approvals.yml"));
+  assert.ok(isPolicyPath("web/app/.pr-agents/approvals.yml"));
+  assert.ok(!isPolicyPath("web/approvals.yml"));
+  assert.ok(!isPolicyPath(".pr-agents/approvals.yaml"));
+  assert.equal(policyDir("web/app/.pr-agents/approvals.yml"), "web/app");
+  assert.equal(policyDir(".pr-agents/approvals.yml"), "");
+  assert.equal(policyPathError(".pr-agents/x/.pr-agents/approvals.yml"), ".pr-agents/x/.pr-agents/approvals.yml: a policy file cannot be inside a .pr-agents folder");
+  assert.equal(policyPathError("web/.pr-agents/approvals.yml"), null);
+});
+
+test("nested and run default to the top of the file, and take only their words", () => {
+  const r = parsePolicy(file(rule() + rule("    nested: bypass\n    run: parallel\n"), "version: 1\nnested: inherit\n"));
+  assert.ok(r.ok);
+  if (!r.ok) return;
+  assert.deepEqual(r.policy.rules.map((x) => [x.nested, x.run]), [["inherit", "sequential"], ["bypass", "parallel"]]);
+  assert.deepEqual(r.policy.locals, {});
+  assert.match(errorsOf(file(rule("    nested: deep\n"))).join(), /nested/);
+  assert.match(errorsOf(file(rule("    run: fast\n"))).join(), /run/);
+});
+
+test("locals at the top passes the schema, findings is still not available", () => {
+  assert.ok(parsePolicy(file(rule(), "version: 1\nlocals: { a_1: x }\n")).ok);
+  assert.match(errorsOf(file(rule(), "version: 1\nlocals: { Bad: x }\n")).join(), /locals\.Bad/);
+  assert.deepEqual(errorsOf(file(rule("    findings: { resolution: humans }\n"))), ["rule 1: findings is not available yet"]);
+});
 test("refuses a custom classifier", () => assert.match(errorsOf(file(rule('    if: "repo/risk = high"\n'))).join("\n"), /not available yet/));
 
 test("refuses a file over 448 KiB", () => assert.match(errorsOf(`${file(rule())}# ${"x".repeat(448 * 1024)}\n`).join("\n"), /448 KiB/));

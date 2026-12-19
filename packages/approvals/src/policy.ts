@@ -1,11 +1,19 @@
 import { type Document, isMap, isScalar, isSeq, parseAllDocuments } from "yaml";
 import { z } from "zod";
+import type { Locals } from "./locals.ts";
 import { type Cond, parseCondition, PolicyError } from "./condition.ts";
 
 export { PolicyError, type Cmp, type Cond, parseCondition } from "./condition.ts";
 export { matchGlob, matchPaths } from "./glob.ts";
 
 export const POLICY_PATH = ".pr-agents/approvals.yml";
+const POLICY_SUFFIX = `/${POLICY_PATH}`;
+export const isPolicyPath = (path: string) => path === POLICY_PATH || path.endsWith(POLICY_SUFFIX);
+export const policyDir = (path: string) => (path === POLICY_PATH ? "" : path.slice(0, -POLICY_SUFFIX.length));
+export const policyPathError = (path: string) => (policyDir(path).split("/").includes(".pr-agents") ? `${path}: a policy file cannot be inside a .pr-agents folder` : null);
+
+export type Nested = "overwrite" | "inherit" | "bypass";
+export type RunOrder = "sequential" | "parallel";
 
 export type Bot = "approves" | "comments" | "blocks";
 export interface SeatSet {
@@ -30,14 +38,23 @@ export interface Rule {
   verdict: Verdict;
   override: Override[];
   reuse?: Cond;
+  nested: Nested;
+  run: RunOrder;
 }
 export interface Policy {
   mode: "enforce" | "observe";
   rules: Rule[];
+  locals: Locals;
+}
+export interface PolicyFile {
+  path: string;
+  dir: string;
+  kind: "account" | "repo";
+  policy: Policy;
 }
 
 const MAX_BYTES = 448 * 1024;
-const NOT_YET = ["use", "locals", "findings", "run"];
+const NOT_YET = ["findings"];
 const UNITS: Record<string, number> = { m: 60_000, h: 3_600_000, d: 86_400_000 };
 const KEYWORDS = ["humans", "bots", "everyone", "nobody", "pr/authors", "pr/opened_by"];
 
@@ -84,11 +101,15 @@ const rule = z.strictObject({
   override: z.array(override).max(16, "a rule can have at most 16 overrides").optional(),
   reuse: reuse.optional(),
   advisory: z.array(z.string()).optional(),
-  nested: z.string().optional(),
+  nested: z.enum(["overwrite", "inherit", "bypass"]).optional(),
+  run: z.enum(["sequential", "parallel"]).optional(),
 });
 const file = z.strictObject({
   version: z.literal(1, "version must be the number 1"),
   mode: z.enum(["enforce", "observe"]).optional(),
+  nested: z.enum(["overwrite", "inherit", "bypass"]).optional(),
+  run: z.enum(["sequential", "parallel"]).optional(),
+  locals: z.record(z.string().regex(/^[a-z_][a-z0-9_]*$/, "a local name has lower-case letters, digits and _"), z.unknown()).optional(),
   rules: z.array(rule).min(1, "rules needs at least 1 rule").max(512, "a file can have at most 512 rules"),
 });
 
@@ -103,7 +124,8 @@ function quotedPathsErrors(doc: Document): string[] {
   return out;
 }
 
-export function parsePolicy(text: string): { ok: true; policy: Policy } | { ok: false; errors: string[] } {
+// opts.above and opts.account are used by later tasks
+export function parsePolicy(text: string, _opts: { above?: Locals; account?: boolean } = {}): { ok: true; policy: Policy } | { ok: false; errors: string[] } {
   const bad = (...errors: string[]) => ({ ok: false as const, errors });
   if (Buffer.byteLength(text) > MAX_BYTES) return bad("The policy file is over 448 KiB");
   const docs = parseAllDocuments(text);
@@ -188,11 +210,13 @@ export function parsePolicy(text: string): { ok: true; policy: Policy } | { ok: 
       mode: r.mode ?? "enforce",
       verdict: toVerdict(r.verdict, ""),
       override: overrides,
+      nested: r.nested ?? parsed.data.nested ?? "overwrite",
+      run: r.run ?? parsed.data.run ?? "sequential",
     };
     const ru = toReuse(r.reuse, "reuse");
     if (ru !== undefined) out.reuse = ru;
     return out;
   });
   if (total > 128) errors.push("A file can have at most 128 overrides");
-  return errors.length ? bad(...errors) : { ok: true, policy: { mode: parsed.data.mode ?? "enforce", rules } };
+  return errors.length ? bad(...errors) : { ok: true, policy: { mode: parsed.data.mode ?? "enforce", rules, locals: {} } };
 }
