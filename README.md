@@ -261,16 +261,17 @@ rules:
 `locals` is a map at the top of a file. A local holds a text, a number, `true` or `false`, a list, or 1 map. `"@name"` stands for a local.
 
 ```yaml
+version: 1
 locals:
   humans_only: [humans, "!pr/authors"]
-  strict: { bot: blocks, seats: [{ count: 1, from: "@humans_only" }] }
+  strict: { verdict: { bot: comments, seats: [{ count: 1, from: "@humans_only" }] } }
 rules:
   - purpose: "Infra changes need a person who did not write them."
     paths: ["infra/**"]
     use: ["@strict"]
 ```
 
-- **Where `@name` works.** It works in an item or the whole of `paths`, a people list, `verdict`, `seats` and `override`. In a condition it stands for a number, a people list, a whole condition or a classifier call. It never works in `mode`, `nested`, `run`, `version` or `purpose`.
+- **Where `@name` works.** `use` takes a map local with keys such as `verdict`. `@name` also works in an item or the whole of `paths`, a people list, `verdict`, `seats` and `override`. In a condition it stands for a number, a people list, a whole condition or a classifier call. It never works in `mode`, `nested`, `run`, `version` or `purpose`.
 - **Marks.** `"!@name"` leaves out what the local holds, in `paths` or in a people list. `"@^name"` reads the name from the file above. `'\@x'` keeps a plain `@`.
 - **Where a local is visible.** A local is visible in its file and in the files below it. The account policy is above every root file. The nearest file wins. An unknown name refuses the file. A path in a local reads as if it was written in the file that uses it.
 - **`use`.** `use: ["@name"]` on a rule copies `verdict`, `override`, `if`, `paths`, `reuse`, `advisory` and `findings` from map locals. On an override it copies `verdict` and `findings`. A field on the rule replaces the copied one, so `override: []` drops the copied overrides. An override in a shared local counts once for each rule toward the limits.
@@ -462,7 +463,7 @@ The next 4 facts are the live tests of the score gate on 17 Dec 2026, in `pr-age
 | **Isolated `agent` job.** A background process as `runner` read `ACTIONS_RUNTIME_TOKEN` from the `upload-artifact` process; the same process as `pr-agent` could not read it. The Steward then fixed a failing check as `pr-agent`, and no Actions cache entry was written | [steal](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49542997365), [steward](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49540660941) |
 | **Same cause as a blocked check.** The check `test` is at its limit (3 attempt rows whose commit changed `src/cart.js:3`), and the Reviewer finds the same bug at `src/cart.js:3`. The Steward blocks the finding too ("the same cause as the check `test`"), starts no session and pushes nothing. It uses no model. Sandbox PR 81 repeats the case of PR 78, where the Steward pushed a fix through the finding | [49564507695](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49564507695) |
 | **Observe mode.** Each check is `neutral`, with a title that starts with "(observe mode)". The completed check `PR Agents Review` starts a new Approvals run, which changes "Would wait for the Reviewer" to "Would approve: 1 of 1 seats filled" (PR 83) | [49775784245](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49775784245) |
-| **Policy file in a PR.** A PR that breaks the policy file shows its errors under "Policy files in this change". In enforce mode the check is `failure` "This change breaks the policy file", and the seats come from the version of the default branch (PR 84) | [49776412179](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49776412179) |
+| **Policy file in a PR.** A PR that breaks the policy file shows its errors under "Policy file in this change" (now "Policy files in this change"). In enforce mode the check is `failure` "This change breaks the policy file", and the seats come from the version of the default branch (PR 84) | [49776412179](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49776412179) |
 | **Uncovered files.** A PR that only changes files that no rule covers gets `neutral` "Nothing to check: no rule covers these files" (PR 86) | [49776896671](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49776896671) |
 | **Author seat.** Under `seats: 1`, the person who opened the PR fills the seat alone: `success` "Approved: 1 of 1 seats filled" (PR 85) | [49777020894](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49777020894) |
 | **1 more person.** Under `seats: 2`, the author fills 1 seat, and the check is `failure` "Waiting on human review from any person (1/2)" (PR 89) | [49777583322](https://github.com/koval-yurko/pr-agents-sandbox/actions/runs/49777583322) |
