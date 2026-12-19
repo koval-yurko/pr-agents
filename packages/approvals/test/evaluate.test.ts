@@ -254,6 +254,19 @@ test("a rule that a deeper file replaces asks no call", () => {
   assert.equal(o.title, "Approved: 0 of 0 seats filled");
   assert.deepEqual(o.calls, []);
 });
+test("an own if that reads only = error asks the call, unless the paths miss or a deeper file replaces the rule", () => {
+  const errOnly = `${seats(2)}  - purpose: "Fallback"\n    paths: ["**"]\n    if: "repo/docs_only = error"\n    verdict: { bot: comments, seats: 0 }\n`;
+  const o = runWith({}, errOnly);
+  assert.deepEqual(o.calls.map((c) => c.key), [KEY]);
+  assert.deepEqual(o.rules, ["Any change"]);
+  // with the error result the rule is selected
+  assert.deepEqual(runWith({ [KEY]: status("error") }, errOnly).rules, ["Any change", "Fallback"]);
+  // paths that do not match ask nothing
+  assert.deepEqual(runWith({}, errOnly.replace('paths: ["**"]\n    if', 'paths: ["docs/**"]\n    if')).calls, []);
+  // a deeper file replaces the root rule
+  const deeper = runFiles([root(one("{ bot: comments, seats: 1 }", '    if: "repo/docs_only = incomplete"\n')), sub("web", seats(0))], [file("web/a.txt")], { classifiers: {} });
+  assert.deepEqual(deeper.calls, []);
+});
 test("calls have no duplicates, output null, and keep the reading order across rules", () => {
   const first = docsOverride("repo/risk >= medium").replace('    override:', '    override:\n      - { if: "repo/risk = high", verdict: { bot: comments, seats: 1 } }');
   const two = `${first}  - purpose: "Second"\n    paths: ["**"]\n    if: "repo/docs_only = yes OR pr/files_changed >= 1"\n    verdict: { bot: comments, seats: 0 }\n`;

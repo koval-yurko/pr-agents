@@ -383,6 +383,23 @@ test("an upper-case or padded reserved label is refused", async () => {
   assert.match(s.checks().at(-1).summary, /refused the labels PR-Agents-x, +approvals:x: a label cannot start/);
 });
 
+test("labels compare with the repo labels by case and trimmed, and keep the repo spelling", async () => {
+  const s = setup({ input: classified({}, { tools: { "repo/docs_only": { commentId: null, labels: ["help"], reviewers: [] } } }), result: said({ labels: { add: [" Docs ", "BUG", "bug"], remove: [" HELP "] } }) });
+  await s.run();
+  assert.deepEqual(calls(s, "removeLabel"), [[7, "help"]]);
+  assert.deepEqual(calls(s, "addLabel"), [[7, "docs"], [7, "bug"]]);
+  assert.deepEqual(s.state().tools["repo/docs_only"]?.labels, ["docs", "bug"]);
+});
+
+test("budget warnings show only for a classifier that a selected rule names", async () => {
+  const defs = { ...DEFS, "repo/docs_only@": def("docs_only", `${YESNO}\nbudget: { cost: 5 }`), "repo/unused@": def("unused", `${YESNO}\nbudget: { cost: 7 }`) };
+  const s = setup({ input: classified({ defs }), result: said({}) });
+  await s.run();
+  const summary = s.checks().at(-1).summary;
+  assert.match(summary, /budget\.cost 5 was cut/);
+  assert.doesNotMatch(summary, /budget\.cost 7/);
+});
+
 test("a failed GitHub tool call is 1 note line and the run goes on", async (t) => {
   quiet(t);
   const s = setup({ input: classified(), result: said({ labels: { add: ["docs"], remove: [] }, reviewers: { add: ["dan"], remove: [] } }), fail: "addLabel" });

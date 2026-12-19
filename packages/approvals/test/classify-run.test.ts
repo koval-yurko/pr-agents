@@ -122,6 +122,23 @@ test("each session gets the model, budget and deadline of the definition", async
   assert.ok(Math.abs(asked[0]!.deadline! - (Date.now() + 60_000)) < 5_000);
 });
 
+test("the run deadline cuts the session deadline and starts no new round", async () => {
+  const soon = Date.now() + 10_000;
+  const { oc, asked } = fake({ "repo/c()": '{"ok":"yes"}' });
+  await runClassifiers(context(input(rule('    override:\n      - { if: "repo/c = yes", verdict: { bot: comments, seats: 0 } }\n'))), oc, NOW, DIR, soon);
+  assert.equal(asked[0]!.deadline, soon);
+  // the first round ends after the run deadline: its answer is kept and no second round starts
+  const late = fake({ "repo/a()": '{"ok":"no"}' });
+  const ask = late.oc.ask;
+  late.oc.ask = async (i) => (await new Promise((r) => setTimeout(r, 60)), ask(i));
+  const out = await runClassifiers(context(input(rule(OVERRIDES))), late.oc, NOW, DIR, Date.now() + 30);
+  assert.deepEqual(out.map((r) => [r.ref, r.status]), [["repo/a@", "ok"]]);
+  assert.deepEqual(late.asked.map((a) => a.name), ["repo/a()"]);
+  // past the deadline: nothing is asked
+  const none = fake({});
+  assert.deepEqual(await runClassifiers(context(input(rule(OVERRIDES))), none.oc, NOW, DIR, Date.now() - 1), []);
+});
+
 test("a cut diff without code is incomplete without a model call", async () => {
   const { oc, asked } = fake({});
   const out = await runClassifiers(context(input(rule(OVERRIDES.split("\n").slice(0, 2).join("\n") + "\n"), { cut: true })), oc, NOW, DIR);

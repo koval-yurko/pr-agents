@@ -187,7 +187,9 @@ export async function publishApprovals(i: {
       notes.push(...overrideWarnings(policies));
       trim(state, named);
     } else if (input.policies === null) await cleanUp(live, state, notes);
-    for (const [ref, d] of Object.entries(input.defs)) if (!("error" in d)) notes.push(...d.warnings.map((w) => `${ref.replace(/@$/, "")}: ${w}`));
+    // budget warnings only for the classifiers that a selected rule names
+    const liveRefs = new Set(o.selected.flatMap(({ rule, dir }) => ruleCalls(rule).flatMap(({ call }) => findKey(input.defs, call.kind, call.name, dir) ?? [])));
+    for (const [ref, d] of Object.entries(input.defs)) if (liveRefs.has(ref) && !("error" in d)) notes.push(...d.warnings.map((w) => `${ref.replace(/@$/, "")}: ${w}`));
     // an early cap gives no answer at all
     if (result.status === "cap_reached" || result.approvals?.classifiers?.some((a) => a.capReached)) notes.push("The cost cap of the run was reached");
     const c: ClassifierNotes = {
@@ -254,19 +256,22 @@ export async function publishApprovals(i: {
         else own.commentId = await gh.upsertComment(number, own.commentId, `### Classifier ${c}\n\n${safeText(text)}`);
       });
       await step("labels", async () => {
-        refuse("label removals", r.labels.remove.filter((l) => !own.labels.includes(l)), "this classifier did not add them");
-        for (const l of new Set(r.labels.remove.filter((l) => own.labels.includes(l)))) {
+        // GitHub label names do not depend on case either
+        const remove = r.labels.remove.map((l) => l.trim());
+        refuse("label removals", remove.filter((l) => !has(own.labels, l)), "this classifier did not add them");
+        for (const l of own.labels.filter((x) => has(remove, x))) {
           await gh.removeLabel(number, l);
           own.labels = own.labels.filter((x) => x !== l);
         }
-        let add = [...new Set(r.labels.add)].filter((l) => !own.labels.includes(l));
-        refuse("labels", add.filter((l) => RESERVED_LABEL.test(l.trim())), "a label cannot start with pr-agents or approvals:");
+        let add = r.labels.add.map((l) => l.trim()).filter((l) => !has(own.labels, l));
+        refuse("labels", add.filter((l) => RESERVED_LABEL.test(l)), "a label cannot start with pr-agents or approvals:");
         // a label already on the PR is not its own, so it never removes it
-        add = add.filter((l) => !RESERVED_LABEL.test(l.trim()) && !pr.labels.includes(l));
+        add = add.filter((l) => !RESERVED_LABEL.test(l) && !has(pr.labels, l));
         if (!add.length) return;
-        const exist = new Set(await gh.repoLabels());
-        refuse("labels", add.filter((l) => !exist.has(l)), "they do not exist in the repo");
-        add = add.filter((l) => exist.has(l));
+        const exist = await gh.repoLabels();
+        const spelling = (l: string) => exist.find((x) => x.toLowerCase() === l.toLowerCase());
+        refuse("labels", add.filter((l) => !spelling(l)), "they do not exist in the repo");
+        add = [...new Set(add.flatMap((l) => spelling(l) ?? []))];
         const room = Math.max(MAX_LABELS - own.labels.length, 0);
         refuse("labels", add.slice(room), `over the limit of ${MAX_LABELS}`);
         for (const l of add.slice(0, room)) {

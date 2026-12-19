@@ -2,7 +2,7 @@ import type { Handler } from "../../core/src/handlers.ts";
 import type { ApprovalsInput } from "../../core/src/approvals.ts";
 import { answerQuestions } from "./diff.ts";
 import type { DiffClass } from "./evaluate.ts";
-import { runClassifiers } from "./classify/run.ts";
+import { runClassifiers, WORK_MS } from "./classify/run.ts";
 import { collectApprovals } from "./collect.ts";
 import { revertedPrs } from "./signals.ts";
 
@@ -16,7 +16,7 @@ const classify: Handler = {
     const input = context.input as ApprovalsInput;
     const diffs = Object.fromEntries(answers.map((a) => [a.key, { value: a.value as DiffClass, at: now.toISOString() }]));
     const next = answers.length ? { ...context, input: { ...input, eval: { ...input.eval, diffs: { ...input.eval.diffs, ...diffs } } } } : context;
-    return { actions: [], approvals: { answers, classifiers: await runClassifiers(next, oc, now, dir) } };
+    return { actions: [], approvals: { answers, classifiers: await runClassifiers(next, oc, now, dir, now.getTime() + WORK_MS) } };
   },
 };
 

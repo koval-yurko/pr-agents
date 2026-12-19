@@ -439,6 +439,31 @@ test("a def.yml that does not parse stays as its error and refuses the policy fi
   assert.match(errors[0]!, /classifier repo\/x: .*version/);
 });
 
+test("reads run at most 8 at a time, and reference files only for a classifier that a policy names", async () => {
+  const names = Array.from({ length: 20 }, (_, i) => `c${i}`);
+  const tree = [POLICY_PATH, ...names.flatMap((n) => [`${CLS}/${n}/def.yml`, `${CLS}/${n}/prompt.md`, `${CLS}/${n}/notes.txt`])];
+  const texts = Object.fromEntries(names.flatMap((n) => [[`${CLS}/${n}/def.yml`, DEF(n).replace("prompt: P\n", "")], [`${CLS}/${n}/prompt.md`, "P"], [`${CLS}/${n}/notes.txt`, "N"]]));
+  const s = setup({ tree, texts, policy: ruleIf("repo/c3 = yes") });
+  const read = s.gh.defaultBranchFile.bind(s.gh);
+  const paths: string[] = [];
+  let active = 0;
+  let peak = 0;
+  s.gh.defaultBranchFile = async (path: string) => {
+    paths.push(path);
+    peak = Math.max(peak, ++active);
+    await new Promise((r) => setTimeout(r, 1));
+    active--;
+    return read(path);
+  };
+  const input = await s.run();
+  assert.ok(peak <= 8, `peak ${peak}`);
+  assert.deepEqual(paths.filter((p) => p.endsWith("notes.txt")), [`${CLS}/c3/notes.txt`]);
+  assert.deepEqual((input.defs["repo/c3@"] as ClassifierDef).refs, { "notes.txt": "N" });
+  assert.deepEqual((input.defs["repo/c4@"] as ClassifierDef).refs, {});
+  // every def.yml and prompt.md is still read
+  assert.equal(paths.filter((p) => p.endsWith("def.yml") || p.endsWith("prompt.md")).length, 40);
+});
+
 test("an account classifier is read with otherRepoDir", async () => {
   const dir = "account/classifiers";
   const input = await setup({

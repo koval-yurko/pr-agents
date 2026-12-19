@@ -87,6 +87,8 @@ interface Ctx {
   noResult: string[];
   /** calls of the own if with no result; they count only when the rule is selected */
   asked?: Outcome["calls"];
+  /** the calls of the own if read by `= error` / `= incomplete` with no result; asked even when the rule is not selected */
+  missing?: Outcome["calls"];
 }
 
 function compare(fact: string, left: number | string, cmp: Cmp, right: number | string, ord = ORDER[fact]): boolean {
@@ -162,6 +164,7 @@ function decide(i: EvalInput): Outcome {
       const ask = { key: key as string, call: { ...c.call, output: null }, dir: x.dir };
       // after selection (overrides, reuse) a call goes straight to the shared list
       if (key && !r) x.asked ? x.asked.push(ask) : calls.has(ask.key) || calls.set(ask.key, ask);
+      if (key && !r && x.missing && (c.value === "error" || c.value === "incomplete")) x.missing.push(ask);
       if (r) x.reads.push(r.at);
       // only = error and = incomplete read a missing result; no result makes them false
       if (c.value === "error" || c.value === "incomplete") return r?.status === c.value;
@@ -237,7 +240,7 @@ function decide(i: EvalInput): Outcome {
     return pf.policy.rules.filter((rule) => rule.mode !== "observe").map((rule) => {
       const files = i.files.filter((f) => paths(f).some((p) => matches(pf, rule, p)));
       const counted = rule.nested === "overwrite" ? files.filter((f) => paths(f).some((p) => matches(pf, rule, p) && !decidedBelow(p))) : files;
-      const x: Ctx = { files: counted, dir: pf.dir, reads: [], noResult: [], asked: [] };
+      const x: Ctx = { files: counted, dir: pf.dir, reads: [], noResult: [], asked: [], missing: [] };
       const label = pf.kind === "account" ? `${rule.purpose} (account policy)` : pf.dir ? `${rule.purpose} (${pf.path})` : rule.purpose;
       return { pf, rule, label, x, own: files.length ? ev(rule.if, x) : false };
     });
@@ -247,15 +250,18 @@ function decide(i: EvalInput): Outcome {
   const covered = new Set<ChangedFile>();
   const settled = new Set<ChangedFile>();
   const selected = new Set<Rule>();
+  // the rules that would be selected if their missing `= error` / `= incomplete` read true
+  const hopeful = new Set<Rule>();
   for (const f of i.files) {
     for (const p of paths(f)) {
       const levels = enforcing
         .filter((pf) => local(pf.dir, p) !== null)
-        .map((pf) => entries.filter((e) => e.pf === pf).map((e) => ({ rule: e.rule, match: matches(pf, e.rule, p), own: e.own })));
+        .map((pf) => entries.filter((e) => e.pf === pf).map((e) => ({ rule: e.rule, match: matches(pf, e.rule, p), own: e.own, missing: !!e.x.missing?.length })));
       if (levels.some((l) => l.some((e) => e.match))) covered.add(f);
       const picked = selectRules(levels.map((l) => l.map((e) => ({ rule: e.rule, applies: e.match && e.own !== false }))));
       if (picked.length) settled.add(f);
       for (const r of picked) selected.add(r);
+      for (const r of selectRules(levels.map((l) => l.map((e) => ({ rule: e.rule, applies: e.match && (e.own !== false || e.missing) }))))) hopeful.add(r);
     }
   }
 
@@ -263,8 +269,11 @@ function decide(i: EvalInput): Outcome {
   const noResult: string[] = [];
   let waits = false;
   for (const { rule, label, x, own } of entries) {
-    if (!selected.has(rule)) continue;
-    // a rule that is not selected cannot change the verdict, so its calls are not asked
+    // a rule that is not selected cannot change the verdict, so its calls are not asked, except a missing `= error` / `= incomplete` that could select it
+    if (!selected.has(rule)) {
+      if (hopeful.has(rule)) for (const c of x.missing ?? []) if (!calls.has(c.key)) calls.set(c.key, c);
+      continue;
+    }
     for (const c of x.asked ?? []) if (!calls.has(c.key)) calls.set(c.key, c);
     x.asked = undefined;
     if (own === "none") noResult.push(...x.noResult);

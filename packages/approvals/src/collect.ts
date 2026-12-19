@@ -10,7 +10,7 @@ import { localizeAccount } from "./account.ts";
 import type { Locals } from "./locals.ts";
 import { isPolicyPath, parsePolicy, policyDir, policyPathError, type PolicyFile } from "./policy.ts";
 import { callKey, parseDef } from "./classify/def.ts";
-import { defLookup, type Defs, parseLookup } from "./classify/lookup.ts";
+import { defLookup, type Defs, findKey, parseLookup } from "./classify/lookup.ts";
 
 const PROTECTED = [/(^|\/)\.pr-agents\//, /^REVIEW\.md$/, /^\.gitmodules$/, /(^|\/)\.gitattributes$/, /^(\.github\/|docs\/)?CODEOWNERS$/];
 const STATUS: Record<string, ChangedFile["status"]> = { added: "added", removed: "removed", renamed: "renamed", copied: "added" };
@@ -27,6 +27,8 @@ const CLASSIFIERS = ".pr-agents/classifiers/";
 /** `<dir>/.pr-agents/classifiers/<name>/<file>`; `dir` is "" at the root. */
 const CLASSIFIER_FILE = /^(?:(.*)\/)?\.pr-agents\/classifiers\/([^/]+)\/(.+)$/;
 const MAX_REFS = 20;
+/** GitHub reads that run at the same time */
+const MAX_READS = 8;
 const MAX_FOLDERS = 64;
 /** shortcut: no limit is given for a reference file, so it gets the one of prompt.md; change it if the spec gives one. */
 const MAX_REF = 512 * 1024;
@@ -62,25 +64,53 @@ export function reviewerResult(check: Awaited<ReturnType<GitHub["reviewerCheck"]
   return { state: counts.important ? "fail" : "pass", severity: counts.important ? "high" : minor ? "minimal" : "none", at };
 }
 
-/** Reads 1 classifier folder: def.yml, prompt.md, and at most 20 other text files. `read` gives null for a missing file. */
-async function readClassifier(name: string, files: string[], read: (file: string) => Promise<string | null>, capUsd: number): Promise<Defs[string] | null> {
+type Read = (file: string) => Promise<string | null>;
+type Gate = <T>(read: () => Promise<T>) => Promise<T>;
+
+/** A gate that runs at most `n` reads at a time. */
+function limiter(n: number): Gate {
+  let active = 0;
+  const queue: (() => void)[] = [];
+  return async (read) => {
+    while (active >= n) await new Promise<void>((r) => queue.push(r));
+    active++;
+    try {
+      return await read();
+    } finally {
+      active--;
+      queue.shift()?.();
+    }
+  };
+}
+
+/** Reads def.yml and prompt.md of 1 classifier folder. `read` gives null for a missing file. The reference files come later, in readRefs. */
+async function readClassifier(name: string, files: string[], read: Read, capUsd: number): Promise<Defs[string] | null> {
   if (!files.includes("def.yml")) return null;
-  const refNames = files.filter((f) => f !== "def.yml" && f !== "prompt.md").sort().slice(0, MAX_REFS);
-  const [defYml, promptMd, ...refTexts] = await Promise.all([read("def.yml"), files.includes("prompt.md") ? read("prompt.md") : null, ...refNames.map(read)]);
+  const [defYml, promptMd] = await Promise.all([read("def.yml"), files.includes("prompt.md") ? read("prompt.md") : null]);
   if (defYml === null) return { error: "def.yml could not be read" };
-  // A binary file reads as text with NUL or replacement characters.
-  const refs = Object.fromEntries(refNames.flatMap((f, k) => {
-    const t = refTexts[k];
-    return t != null && !/[\u0000\uFFFD]/.test(t) && Buffer.byteLength(t) <= MAX_REF ? [[f, t]] : [];
-  }));
-  const r = parseDef({ name, defYml, promptMd, refs, capUsd });
+  const r = parseDef({ name, defYml, promptMd, refs: {}, capUsd });
   return r.ok ? r.def : { error: r.errors[0]! };
 }
 
-/** The classifier folders next to the policy files of the default branch, and the account folders. A string is the error of too many folders. */
-async function readDefs(context: RunContext, gh: GitHub, treePaths: string[], dirs: string[]): Promise<Defs | string> {
+/** At most 20 other text files of the folder, each at most 512 KiB. */
+async function readRefs(files: string[], read: Read): Promise<Record<string, string>> {
+  const names = files.filter((f) => f !== "def.yml" && f !== "prompt.md").sort().slice(0, MAX_REFS);
+  const texts = await Promise.all(names.map(read));
+  // A binary file reads as text with NUL or replacement characters.
+  return Object.fromEntries(names.flatMap((f, k) => {
+    const t = texts[k];
+    return t != null && !/[\u0000\uFFFD]/.test(t) && Buffer.byteLength(t) <= MAX_REF ? [[f, t]] : [];
+  }));
+}
+
+/**
+ * The classifier folders next to the policy files of the default branch, and the account folders. A string is the error of too many folders.
+ * `refs` reads the reference files of the given keys into their definitions.
+ */
+async function readDefs(context: RunContext, gh: GitHub, gate: Gate, treePaths: string[], dirs: string[]): Promise<{ defs: Defs; refs: (keys: string[]) => Promise<void> } | string> {
   const capUsd = context.config.capsUsd.approvals;
   const defs: Defs = {};
+  const sources = new Map<string, { files: string[]; read: Read }>();
   const folders = new Map<string, string[]>();
   for (const path of treePaths) {
     const m = CLASSIFIER_FILE.exec(path);
@@ -93,23 +123,32 @@ async function readDefs(context: RunContext, gh: GitHub, treePaths: string[], di
   await Promise.all([...folders].map(async ([key, files]) => {
     const [, name, dir] = /^repo\/(.+)@(.*)$/.exec(key)!;
     const base = `${dir ? `${dir}/` : ""}${CLASSIFIERS}${name}/`;
-    const def = await readClassifier(name!, files, (f) => gh.defaultBranchFile(base + f), capUsd);
-    if (def) defs[key] = def;
+    const read: Read = (f) => gate(() => gh.defaultBranchFile(base + f));
+    const def = await readClassifier(name!, files, read, capUsd);
+    if (def) (defs[key] = def), sources.set(key, { files, read });
   }));
   const account = context.config.approvals.account;
   if (account) {
     const [owner, repo, ...folder] = account.split("/");
     const full = `${owner}/${repo}`;
     const base = `${folder.join("/")}/classifiers`;
-    const names = (await gh.otherRepoDir(full, base)) ?? [];
+    const names = (await gate(() => gh.otherRepoDir(full, base))) ?? [];
     if (names.length > MAX_FOLDERS) return `${names.length} account classifier folders; the limit is ${MAX_FOLDERS}.`;
     await Promise.all(names.map(async (name) => {
-      const files = await gh.otherRepoDir(full, `${base}/${name}`);
-      const def = files && (await readClassifier(name, files, (f) => gh.otherRepoFile(full, `${base}/${name}/${f}`), capUsd));
-      if (def) defs[`org/${name}@`] = def;
+      const files = await gate(() => gh.otherRepoDir(full, `${base}/${name}`));
+      const read: Read = (f) => gate(() => gh.otherRepoFile(full, `${base}/${name}/${f}`));
+      const def = files && (await readClassifier(name, files, read, capUsd));
+      if (def) (defs[`org/${name}@`] = def), sources.set(`org/${name}@`, { files: files!, read });
     }));
   }
-  return defs;
+  const refs = async (keys: string[]) => {
+    await Promise.all([...new Set(keys)].map(async (key) => {
+      const def = defs[key];
+      const source = sources.get(key);
+      if (def && !("error" in def) && source) def.refs = await readRefs(source.files, source.read);
+    }));
+  };
+  return { defs, refs };
 }
 
 /**
@@ -120,6 +159,7 @@ async function readPolicies(context: RunContext, gh: GitHub, files: ChangedFileD
   const tree = await gh.defaultBranchTree();
   const paths = tree.paths.filter(isPolicyPath).sort(byDepth);
   let defs: Defs = {};
+  const gate = limiter(MAX_READS);
   /** the default-branch policy files that loaded, by path */
   const loaded = new Map<string, string>();
   const localsByDir = new Map<string, Locals>();
@@ -137,9 +177,9 @@ async function readPolicies(context: RunContext, gh: GitHub, files: ChangedFileD
     if (tree.truncated) return { title: TOO_MANY, errors: ["The tree of the default branch is cut."] };
     if (paths.length > MAX_POLICY_FILES) return { title: TOO_MANY, errors: [`${paths.length} policy files; the limit is ${MAX_POLICY_FILES}.`] };
     const list: PolicyFile[] = [];
-    const read = await readDefs(context, gh, tree.paths, paths.filter((p) => !policyPathError(p)).map(policyDir));
+    const read = await readDefs(context, gh, gate, tree.paths, paths.filter((p) => !policyPathError(p)).map(policyDir));
     if (typeof read === "string") return { title: "Too many classifier folders to read", errors: [read] };
-    defs = read;
+    defs = read.defs;
     const account = context.config.approvals.account;
     if (account) {
       const [owner, repo, ...folder] = account.split("/");
@@ -156,7 +196,7 @@ async function readPolicies(context: RunContext, gh: GitHub, files: ChangedFileD
     }
     const errors = paths.flatMap((p) => policyPathError(p) ?? []);
     const readable = paths.filter((p) => !policyPathError(p));
-    const texts = await Promise.all(readable.map((p) => gh.defaultBranchFile(p)));
+    const texts = await Promise.all(readable.map((p) => gate(() => gh.defaultBranchFile(p))));
     readable.forEach((path, k) => {
       const text = texts[k];
       // The tree listed it, so a merge removed it since: fail closed, the next run reads the new tree.
@@ -170,6 +210,8 @@ async function readPolicies(context: RunContext, gh: GitHub, files: ChangedFileD
       list.push({ path, dir, kind: "repo", policy: { ...parsed.policy, locals: {} } });
     });
     if (errors.length) return { errors };
+    // only a classifier that a rule names gets its reference files read
+    await read.refs(list.flatMap((f) => f.policy.calls.flatMap((c) => findKey(defs, c.kind, c.name, f.dir) ?? [])));
     return list.length ? list : null;
   })();
 
@@ -185,7 +227,7 @@ async function readPolicies(context: RunContext, gh: GitHub, files: ChangedFileD
   if (folders.length > MAX_POLICY_FILES) return { policies, defs, headPolicyErrors: [`${folders.length} changed classifier folders; the limit is ${MAX_POLICY_FILES}.`] };
   const headDefs: Defs = { ...defs };
   const defErrors = (await Promise.all(folders.map(async (folder) => {
-    const [defYml, promptMd] = await Promise.all([gh.fileAt(`${folder}/def.yml`, headSha), gh.fileAt(`${folder}/prompt.md`, headSha)]);
+    const [defYml, promptMd] = await Promise.all([gate(() => gh.fileAt(`${folder}/def.yml`, headSha)), gate(() => gh.fileAt(`${folder}/prompt.md`, headSha))]);
     const m = CLASSIFIER_FILE.exec(`${folder}/def.yml`)!;
     const key = `repo/${m[2]}@${m[1] ?? ""}`;
     // A removed folder is gone for the head policy files too.
@@ -197,7 +239,7 @@ async function readPolicies(context: RunContext, gh: GitHub, files: ChangedFileD
     headDefs[key] = r.ok ? r.def : { error: r.errors[0]! };
     return r.ok ? [] : r.errors.map((e) => `${folder}/def.yml: ${e}`);
   }))).flat();
-  const heads = await Promise.all(changed.map((p) => (policyPathError(p) ? null : gh.fileAt(p, headSha))));
+  const heads = await Promise.all(changed.map((p) => (policyPathError(p) ? null : gate(() => gh.fileAt(p, headSha)))));
   let validated = folders.length > 0;
   const errors = defErrors.concat(changed.flatMap((path, k) => {
     const pathError = policyPathError(path);

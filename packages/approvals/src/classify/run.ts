@@ -11,6 +11,8 @@ import { classifierPrompt, readAnswer } from "./prompt.ts";
 type Answer = NonNullable<ApprovalsResult["classifiers"]>[number];
 const MAX_ROUNDS = 8;
 const MAX_ANSWERS = 32;
+/** the agent job is stopped at 25 minutes; this leaves time to hand the answers back */
+export const WORK_MS = 20 * 60_000;
 export const DENY_ALL: PermissionRule[] = [{ action: "*", resource: "*", effect: "deny" }];
 const READ = ["read", "grep", "glob"];
 const HIDDEN = [".pr-agents/**", "**/.pr-agents/**", "CLAUDE.md", "**/CLAUDE.md", "AGENTS.md", "**/AGENTS.md"];
@@ -25,9 +27,10 @@ const CODE: PermissionRule[] = [
 /**
  * Evaluates, asks the calls that the next step needs in parallel, and evaluates again, at most 8 rounds.
  * At the cap it stops: the calls not asked stay without a result, and every answer gets `capReached`.
- * `dir` is the PR checkout of the agent job; `now` stamps the results.
+ * `dir` is the PR checkout of the agent job; `now` stamps the results. After `deadline` (the run deadline) no round starts,
+ * and no session runs past it: a session stopped there reads `incomplete`, and the answers already given are kept.
  */
-export async function runClassifiers(context: RunContext, oc: Runner, now: Date, dir: string): Promise<Answer[]> {
+export async function runClassifiers(context: RunContext, oc: Runner, now: Date, dir: string, deadline = Date.now() + WORK_MS): Promise<Answer[]> {
   if (approvalsNoticeSchema.safeParse(context.input).success) return [];
   const input = approvalsInputSchema.parse(context.input) as ApprovalsInput;
   const { policies, defs, eval: ev } = input;
@@ -66,7 +69,7 @@ export async function runClassifiers(context: RunContext, oc: Runner, now: Date,
     const cost = () => Math.max(0, oc.costUsd() - before);
     try {
       const text = await oc.ask({
-        name: callId(call), model: def.model, budgetUsd: def.budget.cost, deadline: Date.now() + def.budget.time * 1000,
+        name: callId(call), model: def.model, budgetUsd: def.budget.cost, deadline: Math.min(Date.now() + def.budget.time * 1000, deadline),
         permissions: code ? CODE : DENY_ALL,
         prompt: classifierPrompt({
           def, call, pr, trigger, rules: rules.map((r) => ({ purpose: r.purpose, paths: r.paths })),
@@ -80,7 +83,7 @@ export async function runClassifiers(context: RunContext, oc: Runner, now: Date,
     }
   };
 
-  for (let round = 0; round < MAX_ROUNDS && !capped; round++) {
+  for (let round = 0; round < MAX_ROUNDS && !capped && Date.now() < deadline; round++) {
     const o = evaluate({ ...ev, policies, canWrite: (a) => ev.canWrite.includes(a), classifiers: results, defs: lookup, now });
     selected = o.selected;
     // round 1 also asks the advisory calls and every call of a rule with run: parallel
