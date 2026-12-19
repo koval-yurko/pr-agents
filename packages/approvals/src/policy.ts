@@ -1,5 +1,6 @@
 import { type Document, isMap, isScalar, isSeq, parseAllDocuments } from "yaml";
 import { z } from "zod";
+import { callId } from "./classify/def.ts";
 import { expandLocals, type Locals, lookup, ruleName } from "./locals.ts";
 import { type Call, type ClassifierLookup, type Cond, parseCall, parseCondition, PolicyError } from "./condition.ts";
 
@@ -261,7 +262,7 @@ export function parsePolicy(text: string, opts: { above?: Locals; account?: bool
   if (new Set(all.map((c) => `${c.kind}/${c.name}`)).size > MAX_CLASSIFIERS) errors.push(`A file can have at most ${MAX_CLASSIFIERS} repo/ and org/ classifiers`);
   const calls = new Map<string, Call>();
   for (const c of all) {
-    const key = `${c.kind}/${c.name}${JSON.stringify(Object.entries(c.inputs).sort())}`;
+    const key = callId(c);
     if (!calls.has(key)) calls.set(key, { ...c, output: null });
   }
   return errors.length ? bad(...errors) : { ok: true, policy: { mode: parsed.data.mode ?? "enforce", rules, locals, calls: [...calls.values()] } };

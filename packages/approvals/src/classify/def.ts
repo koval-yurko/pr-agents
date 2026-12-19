@@ -133,8 +133,10 @@ export function parseDef(o: { name: string; defYml: string; promptMd: string | n
   };
 }
 
+/** `<kind>/<name>(<inputs sorted by name, k=v, comma>)`, from the inputs as they are in the call. */
+export const callId = (c: Call): string => `${c.kind}/${c.name}(${Object.keys(c.inputs).sort().map((k) => `${k}=${c.inputs[k]}`).join(",")})`;
+
 export function callKey(c: Call, def: ClassifierDef): string {
-  const inputs: Record<string, string | number> = { ...Object.fromEntries(Object.entries(def.inputs).map(([k, i]) => [k, i.default])), ...c.inputs };
-  const args = Object.keys(inputs).sort().map((k) => `${k}=${inputs[k]}`);
-  return `${c.kind}/${c.name}(${args.join(",")})#${def.hash}`;
+  const inputs = { ...Object.fromEntries(Object.entries(def.inputs).map(([k, i]) => [k, i.default])), ...c.inputs };
+  return `${callId({ ...c, inputs })}#${def.hash}`;
 }

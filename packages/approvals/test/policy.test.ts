@@ -169,3 +169,12 @@ test("advisory names calls, and Policy.calls lists each different call once", ()
   const bad = parsePolicy(file(rule("    advisory: [repo/risk.level, pr/base]\n")), { classifier: LOOKUP });
   assert.match(bad.ok ? "" : bad.errors.join("\n"), /without an output[\s\S]*pr\/base/);
 });
+
+test("advisory and conditions read a local that holds a call", () => {
+  const r = parsePolicy(file(rule('    if: "@risk.level >= medium"\n    advisory: ["@risk"]\n'), 'version: 1\nlocals: { risk: "repo/risk(rigor=thorough)" }\n'), { classifier: LOOKUP });
+  assert.ok(r.ok, r.ok ? "" : r.errors.join("\n"));
+  if (!r.ok) return;
+  const call = { kind: "repo", name: "risk", inputs: { rigor: "thorough" }, output: null };
+  assert.deepEqual(r.policy.rules[0].advisory, [call]);
+  assert.deepEqual(r.policy.calls, [call]);
+});

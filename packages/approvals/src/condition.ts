@@ -18,6 +18,8 @@ const MAX_DEPTH = 8;
 const ORDERED = ["reviewer/diff", "reviewer/code_review.severity"];
 const PEOPLE_WORDS = ["humans", "bots", "everyone", "nobody", "pr/authors", "pr/opened_by"];
 const LOCAL = /^@\^?[a-z_][a-z0-9_]*$/;
+// a local that holds a call can be followed by .output
+const LOCAL_CALL = /^@(\^?[a-z_][a-z0-9_]*)(\.[a-z_][a-z0-9_]*)?$/;
 
 type Kind = "number" | "authors" | "opened_by" | "approved_by" | "base" | string[];
 const FACTS: Record<string, Kind> = {
@@ -42,13 +44,14 @@ const fail = (msg: string): never => {
   throw new PolicyError(msg);
 };
 
-const CALL = /^(repo|org)\/([a-z0-9_]{1,64})(?:\(([^()]*)\))?(?:\.([a-z_][a-z0-9_]*))?$/;
+const CALL = /^(repo|org)\/([a-z0-9_]+)(?:\(([^()]*)\))?(?:\.([a-z_][a-z0-9_]*))?$/;
 const MISSING = ["error", "incomplete"];
 
 /** Reads `repo/<name>(input=value).output`; inputs not written take their default. */
 function readCall(t: string, classifier?: ClassifierLookup, local?: LocalLookup): { call: Call; def: ClassifierDef; output?: string } {
   const m = CALL.exec(t) ?? fail(`"${t}" is not a classifier call: write repo/<name> or org/<name>`);
   const [, kind, name, args, output] = m as unknown as [string, "repo" | "org", string, string | undefined, string | undefined];
+  if (name.length > 64) fail(`${kind}/${name.slice(0, 20)}...: a classifier name has at most 64 characters`);
   if (!classifier) fail(`${t}: custom classifiers are not available yet`);
   const def = classifier!(kind, name) ?? fail(`unknown classifier "${kind}/${name}"`);
   const inputs: Record<string, string | number> = Object.fromEntries(Object.entries(def.inputs).map(([k, i]) => [k, i.default]));
@@ -71,13 +74,18 @@ function readCall(t: string, classifier?: ClassifierLookup, local?: LocalLookup)
 
 /** An advisory item: a classifier call without an output. */
 export function parseCall(text: string, classifier?: ClassifierLookup, local?: LocalLookup): Call {
-  const t = text.trim();
+  let t = text.trim();
+  if (LOCAL.test(t)) {
+    const r = local?.(t.slice(1)) ?? fail(`unknown local "${t.slice(1)}"`);
+    t = typeof r.value === "string" ? r.value.trim() : fail(`the local "${t.slice(1)}" is not a classifier call`);
+    local = r.local;
+  }
   const { call, output } = readCall(t, classifier, local);
   return output === undefined ? call : fail(`${t}: advisory names a call without an output`);
 }
 
 // a classifier call is 1 token, so "(" after its name does not open a group
-const TOKEN = /\s*((?:repo|org)\/[a-z0-9_]{1,64}(?:\([^()]*\))?(?:\.[a-z_][a-z0-9_]*)?|<=|>=|!=|[=<>()[\],]|'[^']*'|[^\s=<>!()[\],']+)/y;
+const TOKEN = /\s*((?:repo|org)\/[a-z0-9_]+(?:\([^()]*\))?(?:\.[a-z_][a-z0-9_]*)?|<=|>=|!=|[=<>()[\],]|'[^']*'|[^\s=<>!()[\],']+)/y;
 function tokenize(text: string): string[] {
   const out: string[] = [];
   TOKEN.lastIndex = 0;
@@ -143,10 +151,12 @@ export function parseCondition(text: string | boolean, inReuse = false, local?: 
     return ["=", "!=", "<", "<=", ">", ">="].includes(cmp) ? cmp : fail(`"${cmp}" is not an operator`);
   };
 
-  function classifierComparison(t: string, quant: "ANY" | "ALL" | null): Cond {
-    const { call, def, output } = readCall(t, classifier, local);
+  /** `own` is the lookup of the file that wrote the call, for a call that came from a local. */
+  function classifierComparison(t: string, quant: "ANY" | "ALL" | null, own = local): Cond {
+    const { call, def, output } = readCall(t, classifier, own);
     const fact = `${call.kind}/${call.name}`;
     if (quant) fail(`${fact} does not take ANY or ALL`);
+    if (output !== undefined && !Object.hasOwn(def.outputs, output)) fail(`${t}: unknown output "${output}"`);
     const cmp = operator();
     if (MISSING.includes(peek() ?? "")) {
       const value = next();
@@ -205,9 +215,14 @@ export function parseCondition(text: string | boolean, inReuse = false, local?: 
   }
 
   function term(depth: number): Cond {
-    if (isLocal()) {
+    const lc = LOCAL_CALL.exec(peek() ?? "");
+    if (lc) {
+      next();
+      const [, ref, suffix = ""] = lc;
+      const { value, local: own } = local?.(ref) ?? fail(`unknown local "${ref}"`);
+      if (typeof value === "string" && CALL.test(value.trim())) return classifierComparison(value.trim() + suffix, null, own);
+      if (suffix) fail(`the local "${ref}" is not a classifier call, so ${suffix} cannot follow it`);
       // a text local is read as a condition in parentheses, with the locals of its own file
-      const { value, local: own } = fromLocal();
       if (typeof value === "boolean") return value;
       return typeof value === "string" ? parseCondition(value, inReuse, own, classifier) : fail("A local used as a condition must hold a text, true or false");
     }

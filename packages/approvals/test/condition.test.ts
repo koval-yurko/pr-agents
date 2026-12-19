@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseCondition } from "../src/condition.ts";
+import { parseCall, parseCondition } from "../src/condition.ts";
 import { type Locals, lookup } from "../src/locals.ts";
 import { callKey } from "../src/classify/def.ts";
 import { DEFS, LOOKUP } from "./samples.ts";
@@ -101,4 +101,32 @@ test("classifier inputs: words, numbers, locals, never a fact", () => {
 test("callKey sorts inputs and fills defaults", () => {
   assert.equal(callKey({ kind: "repo", name: "two", inputs: {}, output: "a" }, DEFS.two), `repo/two(n=2)#${DEFS.two.hash}`);
   assert.equal(callKey({ kind: "repo", name: "none", inputs: {}, output: null }, DEFS.none), `repo/none()#${DEFS.none.hash}`);
+});
+
+test("= error checks the output name, and a bare name with several outputs may read error", () => {
+  assert.throws(() => parseCondition("repo/risk.nope = error", false, undefined, LOOKUP), /unknown output "nope"/);
+  assert.deepEqual((parseCondition("repo/two = incomplete", false, undefined, LOOKUP) as any).call, { kind: "repo", name: "two", inputs: { n: 2 }, output: null });
+  assert.deepEqual((parseCondition("repo/two.a = error", false, undefined, LOOKUP) as any).call.output, "a");
+});
+
+test("a local stands for a whole classifier call", () => {
+  const scope: Locals = {};
+  const put = (name: string, value: unknown) => (scope[name] = { value, scope });
+  put("risk", "repo/risk(rigor=thorough)");
+  put("r", "thorough");
+  put("risk2", "repo/risk(rigor=@r)");
+  put("cond", "repo/risk = low");
+  const local = lookup(scope);
+  const written = parseCondition("repo/risk(rigor=thorough).level >= medium", false, undefined, LOOKUP);
+  assert.deepEqual(parseCondition("@risk.level >= medium", false, local, LOOKUP), written);
+  assert.deepEqual(parseCondition("@risk >= medium", false, local, LOOKUP), written);
+  assert.deepEqual(parseCondition("@risk2 >= medium", false, local, LOOKUP), written);
+  assert.deepEqual(parseCondition("@cond", false, local, LOOKUP), parseCondition("repo/risk = low", false, undefined, LOOKUP));
+  assert.throws(() => parseCondition("@risk.severity <= low", false, local, LOOKUP), /findings is not available yet/);
+  assert.throws(() => parseCondition("@cond.level = low", false, local, LOOKUP), /not a classifier call/);
+  assert.deepEqual(parseCall("@risk", LOOKUP, local), { kind: "repo", name: "risk", inputs: { rigor: "thorough" }, output: null });
+});
+
+test("a classifier name over 64 characters is refused clearly", () => {
+  assert.throws(() => parseCondition(`repo/${"a".repeat(65)} = x`, false, undefined, LOOKUP), /at most 64 characters/);
 });
