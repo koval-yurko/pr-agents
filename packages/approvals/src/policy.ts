@@ -124,7 +124,6 @@ function quotedPathsErrors(doc: Document): string[] {
   return out;
 }
 
-// opts.account is used by a later task
 export function parsePolicy(text: string, opts: { above?: Locals; account?: boolean } = {}): { ok: true; policy: Policy } | { ok: false; errors: string[] } {
   const bad = (...errors: string[]) => ({ ok: false as const, errors });
   if (Buffer.byteLength(text) > MAX_BYTES) return bad("The policy file is over 448 KiB");
@@ -229,6 +228,15 @@ export function parsePolicy(text: string, opts: { above?: Locals; account?: bool
     };
     const ru = toReuse(r.reuse, "reuse", rawRule);
     if (ru !== undefined) out.reuse = ru;
+    if (opts.account) {
+      for (const p of r.paths) {
+        const item = p.replace(/^!/, "");
+        if (!item.startsWith("org:")) continue;
+        const repo = item.slice(4).split("/")[0];
+        if (!item.includes("/", 4) || item.endsWith(`org:${repo}/`)) errors.push(`${name}: "${item}" needs a path after the repo name`);
+        else if (/[^A-Za-z0-9._*-]/.test(repo)) errors.push(`${name}: "${item}": * is the only wildcard allowed in the repo name`);
+      }
+    }
     return out;
   });
   if (total > 128) errors.push("A file can have at most 128 overrides");

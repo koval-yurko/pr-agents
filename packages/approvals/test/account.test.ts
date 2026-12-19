@@ -1,0 +1,40 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { localizeAccount } from "../src/account.ts";
+import { parsePolicy } from "../src/policy.ts";
+
+const account = (rules: string) => {
+  const r = parsePolicy(`version: 1\nrules:\n${rules}`, { account: true });
+  assert.ok(r.ok, r.ok ? "" : r.errors.join("\n"));
+  if (!r.ok) throw new Error("unreachable");
+  return r.policy;
+};
+const accountErrors = (line: string) => {
+  const r = parsePolicy(`version: 1\nrules:\n  - purpose: "X"\n    ${line}\n    verdict: { bot: comments, seats: 1 }\n`, { account: true });
+  assert.equal(r.ok, false, "must be refused");
+  return r.ok ? "" : r.errors.join("\n");
+};
+
+test("org: items of this repo stay, others drop out", () => {
+  const p = account(`  - purpose: "Migrations"
+    paths: ["org:*/migrations/**", "!org:sandbox-*/migrations/old/**", "docs/**"]
+    nested: inherit
+    verdict: { bot: comments, seats: 1 }
+  - purpose: "Only web"
+    paths: ["org:web-*/**"]
+    verdict: { bot: comments, seats: 2 }
+`);
+  const local = localizeAccount(p, "sandbox-a");
+  assert.deepEqual(local.rules.map((r) => r.paths), [["migrations/**", "!migrations/old/**"]]);
+  assert.equal(localizeAccount(p, "web-shop").rules.length, 2);
+});
+
+test("an account policy whose org: items all name other repos has no rules here", () => {
+  const p = account(`  - purpose: "Other"\n    paths: ["org:other/**"]\n    verdict: { bot: comments, seats: 1 }\n`);
+  assert.equal(localizeAccount(p, "mine").rules.length, 0);
+});
+
+test("org: without a path part, or another wildcard in the repo part, refuses the file", () => {
+  assert.match(accountErrors(`paths: ["org:web"]`), /rule 1: "org:web" needs a path after the repo name/);
+  assert.match(accountErrors(`paths: ["org:web?/x"]`), /only wildcard/);
+});
