@@ -230,7 +230,11 @@ export function parsePolicy(text: string, opts: { above?: Locals; account?: bool
     if (ru !== undefined) out.reuse = ru;
     for (const p of r.paths) {
       const item = p.replace(/^!/, "");
-      if (!item.startsWith("org:")) continue;
+      // localizeAccount keeps only org: items, so a plain item would drop out unseen
+      if (!item.startsWith("org:")) {
+        if (opts.account) errors.push(`${name}: "${p}" needs the form org:<repo>/<path> in the account policy`);
+        continue;
+      }
       if (!opts.account) {
         errors.push(`${name}: "org:" paths work only in the account policy`);
         break;

@@ -250,7 +250,7 @@ rules:
     verdict: { bot: comments, seats: [{ count: 1, from: [humans, "!pr/authors"] }] }
 ```
 
-- **Paths.** A path has the form `"org:<repo-glob>/<path-glob>"`. The repo name and a path after it are required. `*` is the only wildcard in the repo name. A rule drops out for a repo that no `org:` item names.
+- **Paths.** A path has the form `"org:<repo-glob>/<path-glob>"`. The repo name and a path after it are required. `*` is the only wildcard in the repo name. Every item needs this form, also an item with `!`: a path without `org:` refuses the file. A rule drops out for a repo that no `org:` item names.
 - **Only here.** An `org:` path in a repo policy file refuses the file: "\"org:\" paths work only in the account policy".
 - **Parent of each root policy.** The account policy stands above the root policy of each repo. The rules of "Which file decides" hold. Without `nested`, a repo rule replaces an account rule. `nested: inherit` makes the account rule a minimum. `nested: bypass` passes the files whatever the repo asks. A repo with no policy file, or one that only observes, gets the account rules.
 - **Shared locals.** The locals of the account policy are visible in each policy file of the repo.

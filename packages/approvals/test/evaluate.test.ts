@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type ChangedFile, type EvalInput, evaluate, type Outcome } from "../src/evaluate.ts";
+import { localizeAccount } from "../src/account.ts";
 import { parsePolicy, type PolicyFile, POLICY_PATH } from "../src/policy.ts";
 
 const FP = "fp-now";
@@ -117,7 +118,7 @@ function parsed(yaml: string, account = false) {
 }
 const root = (yaml: string): PolicyFile => ({ path: POLICY_PATH, dir: "", kind: "repo", policy: parsed(yaml) });
 const sub = (dir: string, yaml: string): PolicyFile => ({ path: `${dir}/${POLICY_PATH}`, dir, kind: "repo", policy: parsed(yaml) });
-const acct = (yaml: string): PolicyFile => ({ path: "account/approvals.yml", dir: "", kind: "account", policy: parsed(yaml, true) });
+const acct = (yaml: string): PolicyFile => ({ path: "account/approvals.yml", dir: "", kind: "account", policy: localizeAccount(parsed(yaml.replaceAll('"**"', '"org:r/**"'), true), "r") });
 function runFiles(policies: PolicyFile[], files: ChangedFile[], over: Partial<EvalInput> = {}): Outcome {
   return run(seats(0), { policies, files, ...over });
 }

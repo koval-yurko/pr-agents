@@ -17,7 +17,7 @@ const accountErrors = (line: string) => {
 
 test("org: items of this repo stay, others drop out", () => {
   const p = account(`  - purpose: "Migrations"
-    paths: ["org:*/migrations/**", "!org:sandbox-*/migrations/old/**", "docs/**"]
+    paths: ["org:*/migrations/**", "!org:sandbox-*/migrations/old/**"]
     nested: inherit
     verdict: { bot: comments, seats: 1 }
   - purpose: "Only web"
@@ -47,4 +47,20 @@ test("org: paths in a repo file refuse the file, also with ! and through a local
   }
   const r = parsePolicy(`version: 1\nlocals:\n  o: ["org:web/**"]\nrules:\n  - purpose: "X"\n    paths: ["@o"]\n    verdict: { bot: comments, seats: 1 }\n`);
   assert.ok(!r.ok && /work only in the account policy/.test(r.errors.join("\n")));
+});
+
+test("a path without org: refuses the account policy, also with !", () => {
+  assert.match(accountErrors(`paths: ["org:*/src/**", "!vendor/**"]`), /rule 1 \("X"\): "!vendor\/\*\*" needs the form org:<repo>\/<path> in the account policy/);
+  assert.match(accountErrors(`paths: ["docs/**"]`), /"docs\/\*\*" needs the form org:<repo>\/<path> in the account policy/);
+});
+
+test("a rule left with only !org: items drops out", () => {
+  const p = account(`  - purpose: "Mixed"\n    paths: ["org:other/**", "!org:mine/old/**"]\n    verdict: { bot: comments, seats: 1 }\n`);
+  assert.equal(localizeAccount(p, "mine").rules.length, 0);
+});
+
+test("org: items through a list local are localized", () => {
+  const r = parsePolicy(`version: 1\nlocals:\n  db: ["org:mine/db/**", "org:other/**"]\nrules:\n  - purpose: "Db"\n    paths: ["@db", "!org:mine/db/old/**"]\n    verdict: { bot: comments, seats: 1 }\n`, { account: true });
+  assert.ok(r.ok, r.ok ? "" : r.errors.join("\n"));
+  assert.deepEqual(localizeAccount(r.policy, "mine").rules.map((x) => x.paths), [["db/**", "!db/old/**"]]);
 });
