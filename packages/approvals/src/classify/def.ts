@@ -6,6 +6,13 @@ import { MODELS, type ModelChoice } from "../../../core/src/config.ts";
 export type Output = { type: "criteria" | "ordinal"; values: string[]; description?: string } | { type: "numeric"; min: number; max: number; description?: string };
 export type Input = { values: string[]; default: string } | { min: number; max: number; default: number };
 export type Tool = "code" | "comment" | "labels" | "reviewers";
+/** 1 classifier call that a policy names. `inputs` holds every input, defaults filled in. */
+export interface Call {
+  kind: "repo" | "org";
+  name: string;
+  inputs: Record<string, string | number>;
+  output: string | null;
+}
 export interface ClassifierDef {
   name: string;
   description: string;
@@ -124,4 +131,10 @@ export function parseDef(o: { name: string; defYml: string; promptMd: string | n
       refs: o.refs,
     },
   };
+}
+
+export function callKey(c: Call, def: ClassifierDef): string {
+  const inputs: Record<string, string | number> = { ...Object.fromEntries(Object.entries(def.inputs).map(([k, i]) => [k, i.default])), ...c.inputs };
+  const args = Object.keys(inputs).sort().map((k) => `${k}=${inputs[k]}`);
+  return `${c.kind}/${c.name}(${args.join(",")})#${def.hash}`;
 }

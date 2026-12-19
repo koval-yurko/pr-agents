@@ -1,4 +1,9 @@
+import type { Call, ClassifierDef } from "./classify/def.ts";
 import type { LocalLookup } from "./locals.ts";
+
+export type { Call } from "./classify/def.ts";
+/** Finds the definition of `repo/<name>` or `org/<name>`; null means not found. */
+export type ClassifierLookup = (kind: "repo" | "org", name: string) => ClassifierDef | null;
 
 export class PolicyError extends Error {}
 
@@ -6,7 +11,7 @@ export type Cmp = "=" | "!=" | "<" | "<=" | ">" | ">=";
 export type Cond =
   | boolean
   | { join: "AND" | "OR"; items: Cond[] }
-  | { fact: string; quant: "ANY" | "ALL" | null; cmp: Cmp; value: number | string | string[] };
+  | { fact: string; quant: "ANY" | "ALL" | null; cmp: Cmp; value: number | string | string[]; call?: Call };
 
 const MAX_CHARS = 4096;
 const MAX_DEPTH = 8;
@@ -37,7 +42,42 @@ const fail = (msg: string): never => {
   throw new PolicyError(msg);
 };
 
-const TOKEN = /\s*(<=|>=|!=|[=<>()[\],]|'[^']*'|[^\s=<>!()[\],']+)/y;
+const CALL = /^(repo|org)\/([a-z0-9_]{1,64})(?:\(([^()]*)\))?(?:\.([a-z_][a-z0-9_]*))?$/;
+const MISSING = ["error", "incomplete"];
+
+/** Reads `repo/<name>(input=value).output`; inputs not written take their default. */
+function readCall(t: string, classifier?: ClassifierLookup, local?: LocalLookup): { call: Call; def: ClassifierDef; output?: string } {
+  const m = CALL.exec(t) ?? fail(`"${t}" is not a classifier call: write repo/<name> or org/<name>`);
+  const [, kind, name, args, output] = m as unknown as [string, "repo" | "org", string, string | undefined, string | undefined];
+  if (!classifier) fail(`${t}: custom classifiers are not available yet`);
+  const def = classifier!(kind, name) ?? fail(`unknown classifier "${kind}/${name}"`);
+  const inputs: Record<string, string | number> = Object.fromEntries(Object.entries(def.inputs).map(([k, i]) => [k, i.default]));
+  const seen = new Set<string>();
+  for (const arg of args?.trim() ? args.split(",") : []) {
+    const [, k, raw] = /^\s*([a-z0-9_]+)\s*=\s*(\S+)\s*$/.exec(arg) ?? fail(`${t}: write each input as name=value`);
+    if (seen.has(k)) fail(`${t}: the input "${k}" is written twice`);
+    seen.add(k);
+    const spec = Object.hasOwn(def.inputs, k) ? def.inputs[k] : fail(`${t}: unknown input "${k}"`);
+    const v = LOCAL.test(raw) ? (local?.(raw.slice(1)) ?? fail(`unknown local "${raw.slice(1)}"`)).value : raw;
+    if ("values" in spec) inputs[k] = typeof v === "string" && spec.values.includes(v) ? v : fail(`${t}: "${String(v)}" is not a value of the input ${k}: use one of ${spec.values.join(", ")}`);
+    else {
+      const n = typeof v === "number" ? v : typeof v === "string" && /^-?\d+$/.test(v) ? Number(v) : NaN;
+      inputs[k] = Number.isInteger(n) && n >= spec.min && n <= spec.max ? n : fail(`${t}: the input ${k} needs a whole number from ${spec.min} to ${spec.max}`);
+    }
+  }
+  if (output === "severity") fail(`${t}: findings is not available yet`);
+  return { call: { kind, name, inputs, output: output ?? null }, def, output };
+}
+
+/** An advisory item: a classifier call without an output. */
+export function parseCall(text: string, classifier?: ClassifierLookup, local?: LocalLookup): Call {
+  const t = text.trim();
+  const { call, output } = readCall(t, classifier, local);
+  return output === undefined ? call : fail(`${t}: advisory names a call without an output`);
+}
+
+// a classifier call is 1 token, so "(" after its name does not open a group
+const TOKEN = /\s*((?:repo|org)\/[a-z0-9_]{1,64}(?:\([^()]*\))?(?:\.[a-z_][a-z0-9_]*)?|<=|>=|!=|[=<>()[\],]|'[^']*'|[^\s=<>!()[\],']+)/y;
 function tokenize(text: string): string[] {
   const out: string[] = [];
   TOKEN.lastIndex = 0;
@@ -49,7 +89,7 @@ function tokenize(text: string): string[] {
 }
 
 /** `inReuse` allows the fact reviewer/diff, which only a reuse condition may read. `local` finds "@name" (the ref is the name, with its ^). */
-export function parseCondition(text: string | boolean, inReuse = false, local?: LocalLookup): Cond {
+export function parseCondition(text: string | boolean, inReuse = false, local?: LocalLookup, classifier?: ClassifierLookup): Cond {
   if (typeof text === "boolean") return text;
   if (text.length > MAX_CHARS) fail("A condition may have at most 4,096 characters");
   const toks = tokenize(text);
@@ -98,17 +138,51 @@ export function parseCondition(text: string | boolean, inReuse = false, local?: 
     return items;
   };
 
+  const operator = (): Cmp => {
+    const cmp = next() as Cmp;
+    return ["=", "!=", "<", "<=", ">", ">="].includes(cmp) ? cmp : fail(`"${cmp}" is not an operator`);
+  };
+
+  function classifierComparison(t: string, quant: "ANY" | "ALL" | null): Cond {
+    const { call, def, output } = readCall(t, classifier, local);
+    const fact = `${call.kind}/${call.name}`;
+    if (quant) fail(`${fact} does not take ANY or ALL`);
+    const cmp = operator();
+    if (MISSING.includes(peek() ?? "")) {
+      const value = next();
+      if (cmp !== "=") fail(`${t}: ${value} takes only =`);
+      if (inReuse) fail(`${t} = ${value} is not allowed in reuse`);
+      return { fact, quant, cmp, value, call };
+    }
+    const names = Object.keys(def.outputs);
+    const out = output ?? (names.length === 1 ? names[0] : names.length ? fail(`${t} needs an output: write .${names.join(" or .")}`) : fail(`${t} has no outputs: read it with = error or = incomplete`));
+    const spec = Object.hasOwn(def.outputs, out) ? def.outputs[out] : fail(`${t}: unknown output "${out}"`);
+    if (spec.type === "criteria" && cmp !== "=" && cmp !== "!=") fail(`${t} takes only = and !=`);
+    let value: number | string, at: number, first: number, last: number;
+    if (spec.type === "numeric") {
+      const v = isLocal() ? fromLocal().value : next();
+      const n = typeof v === "number" ? v : typeof v === "string" && /^-?\d+$/.test(v) ? Number(v) : NaN;
+      value = Number.isInteger(n) && n >= spec.min && n <= spec.max ? n : fail(`${t} needs a whole number from ${spec.min} to ${spec.max}`);
+      [at, first, last] = [n, spec.min, spec.max];
+    } else {
+      const v = next();
+      value = spec.values.includes(v) ? v : fail(`"${v}" is not a value of ${t}: use one of ${spec.values.join(", ")}`);
+      [at, first, last] = [spec.values.indexOf(v), 0, spec.values.length - 1];
+    }
+    if ((cmp === "<" && at === first) || (cmp === ">" && at === last)) fail(`${t} ${cmp} ${value} cannot be true`);
+    return { fact, quant, cmp, value, call: { ...call, output: out } };
+  }
+
   function comparison(): Cond {
     let quant: "ANY" | "ALL" | null = null;
     if (peek() === "ANY" || peek() === "ALL") quant = next() as "ANY" | "ALL";
     const fact = next();
-    if (fact.startsWith("repo/")) fail(`${fact}: custom classifiers are not available yet`);
+    if (/^(repo|org)\//.test(fact)) return classifierComparison(fact, quant);
     const kind = FACTS[fact] ?? fail(`unknown fact "${fact}"`);
     if (fact === "reviewer/diff" && !inReuse) fail("reviewer/diff can only be used in reuse");
     if (kind === "authors" && !quant) fail(`${fact} needs ANY or ALL`);
     if (quant && kind !== "authors" && kind !== "approved_by") fail(`${fact} does not take ANY or ALL`);
-    const cmp = next() as Cmp;
-    if (!["=", "!=", "<", "<=", ">", ">="].includes(cmp)) fail(`"${cmp}" is not an operator`);
+    const cmp = operator();
     if (cmp !== "=" && cmp !== "!=" && kind !== "number" && !ORDERED.includes(fact)) fail(`${fact} takes only = and !=`);
     let value: number | string | string[];
     if (kind === "number" && isLocal()) {
@@ -135,7 +209,7 @@ export function parseCondition(text: string | boolean, inReuse = false, local?: 
       // a text local is read as a condition in parentheses, with the locals of its own file
       const { value, local: own } = fromLocal();
       if (typeof value === "boolean") return value;
-      return typeof value === "string" ? parseCondition(value, inReuse, own) : fail("A local used as a condition must hold a text, true or false");
+      return typeof value === "string" ? parseCondition(value, inReuse, own, classifier) : fail("A local used as a condition must hold a text, true or false");
     }
     if (peek() !== "(") return comparison();
     if (depth >= MAX_DEPTH) fail("A condition may have at most 8 levels of parentheses");
