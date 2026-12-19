@@ -140,3 +140,19 @@ test("a list that grows past the limit through locals is refused, not built", ()
   const body = `locals:\n${wide("a", "b")}\n${wide("b", "c")}\n${wide("c", "d")}\n  d: ["x/**"]\nrules: [{ purpose: "X", paths: ["@a"], verdict: { bot: blocks } }]`;
   assert.match(errors(body), /at most/);
 });
+
+test("a fan-out of locals that ends in an empty list is refused fast", () => {
+  const start = Date.now();
+  const names = Array.from({ length: 8 }, (_, i) => `f${i + 1}`);
+  const body = `locals:\n${names.map((n, i) => `  ${n}: ${i < 7 ? `[${Array(30).fill(`"@${names[i + 1]}"`).join(", ")}]` : "[]"}`).join("\n")}\nrules: [{ purpose: "X", paths: ["@f1", "**"], verdict: { bot: blocks } }]`;
+  assert.match(errors(body), /too many times/);
+  assert.ok(Date.now() - start < 2000, `took ${Date.now() - start} ms`);
+});
+
+test("a fan-out of use is refused fast", () => {
+  const start = Date.now();
+  const names = Array.from({ length: 8 }, (_, i) => `m${i + 1}`);
+  const body = `locals:\n${names.map((n, i) => `  ${n}: ${i < 7 ? `{ use: [${Array(8).fill(`"@${names[i + 1]}"`).join(", ")}] }` : "{ verdict: { bot: blocks } }"}`).join("\n")}\nrules: [{ purpose: "X", paths: ["**"], use: ["@m1"] }]`;
+  assert.match(errors(body), /too many times/);
+  assert.ok(Date.now() - start < 2000, `took ${Date.now() - start} ms`);
+});

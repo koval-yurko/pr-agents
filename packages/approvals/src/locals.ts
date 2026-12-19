@@ -13,6 +13,9 @@ const MAX_STEPS = 8;
 const MAX_USE = 8;
 const MAX_ITEMS = 1024;
 const MAX_COND_USES = 256;
+const MAX_FINDS = 100_000;
+// Every lookup of a file counts here, so a fan-out of locals (even one that ends in an empty list) stops early. expandLocals resets it; parsePolicy runs its conditions right after, in the same budget.
+let finds = 0;
 const NAME = "[a-z_][a-z0-9_]*";
 const REF = new RegExp(`^@(\\^?${NAME})$`);
 const ITEM_REF = new RegExp(`^(!?)@(\\^?${NAME})$`);
@@ -38,6 +41,7 @@ function entryOf(ref: string, scope: Locals, stack: Stack): [string, Entry] {
 
 /** Finds a local and follows a local that is only "@other". */
 function find(ref: string, scope: Locals, stack: Stack): { entry: Entry; stack: Stack } {
+  if (++finds > MAX_FINDS) throw new PolicyError(`the locals are used too many times (more than ${MAX_FINDS.toLocaleString("en")} lookups)`);
   const [name, entry] = entryOf(ref, scope, stack);
   if (stack.length >= MAX_STEPS) throw new PolicyError(`a chain of locals has at most 8 steps: ${[...stack.map(([n]) => n), name].join(" -> ")}`);
   const next: Stack = [...stack, [name, entry]];
@@ -141,6 +145,7 @@ function node(o: unknown, kind: "rule" | "override", scope: Locals, stack: Stack
 /** Puts the locals of a file in place. `locals` is `above` plus the own locals of the file; the own ones win. */
 export function expandLocals(raw: Record<string, unknown>, above: Locals): { raw: Record<string, unknown>; locals: Locals; errors: string[]; scopes: Scopes } {
   const errors: string[] = [];
+  finds = 0;
   const locals: Locals = { ...above };
   aboveOf.set(locals, above);
   const own = isMap(raw.locals) ? raw.locals : {};
