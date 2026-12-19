@@ -86,7 +86,8 @@ async function readPolicies(context: RunContext, gh: GitHub, files: ChangedFileD
       }
       const policy = localizeAccount(parsed.policy, context.repo.split("/")[1]!);
       accountLocals = policy.locals;
-      list.push({ path, dir: "", kind: "account", policy });
+      // With no rule for this repo the check is the same as without the account policy; its locals still serve the files below.
+      if (policy.rules.length) list.push({ path, dir: "", kind: "account", policy: { ...policy, locals: {} } });
     }
     const errors = paths.flatMap((p) => policyPathError(p) ?? []);
     const readable = paths.filter((p) => !policyPathError(p));
@@ -99,7 +100,8 @@ async function readPolicies(context: RunContext, gh: GitHub, files: ChangedFileD
       const parsed = parsePolicy(text, { above: localsAbove(dir) });
       if (!parsed.ok) return void errors.push(...parsed.errors.map((e) => `${path}: ${e}`));
       localsByDir.set(dir, parsed.policy.locals);
-      list.push({ path, dir, kind: "repo", policy: parsed.policy });
+      // A local holds its scope, a circle that JSON cannot write: the locals stay in localsByDir.
+      list.push({ path, dir, kind: "repo", policy: { ...parsed.policy, locals: {} } });
     });
     if (errors.length) return { errors };
     return list.length ? list : null;
@@ -107,6 +109,7 @@ async function readPolicies(context: RunContext, gh: GitHub, files: ChangedFileD
 
   // A PR version is only validated, with the locals of the default-branch files above it.
   const changed = [...new Set(files.flatMap((f) => [f.path, f.previous ?? ""]).filter(isPolicyPath))].sort(byDepth);
+  if (changed.length > MAX_POLICY_FILES) return { policies, headPolicyErrors: [`${changed.length} changed policy files; the limit is ${MAX_POLICY_FILES}.`] };
   const heads = await Promise.all(changed.map((p) => (policyPathError(p) ? null : gh.fileAt(p, headSha))));
   let validated = false;
   const errors = changed.flatMap((path, k) => {

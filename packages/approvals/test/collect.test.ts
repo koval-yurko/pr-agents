@@ -6,6 +6,7 @@ import { handlers } from "../../core/src/handlers.ts";
 import type { CollectTools } from "../../core/src/handlers.ts";
 import { sampleContext } from "../../core/test/samples.ts";
 import { collectApprovals, isProtected } from "../src/collect.ts";
+import { evaluate } from "../src/evaluate.ts";
 import { fingerprint } from "../src/fingerprint.ts";
 import { ZERO_SHA } from "../src/people.ts";
 import { parsePolicy, POLICY_PATH, type PolicyFile } from "../src/policy.ts";
@@ -71,7 +72,8 @@ function setup(over: Over = {}) {
   const run = async () => {
     const out = await collectApprovals(context, gh, tools);
     assert.equal(out!.pr!.headSha, HEAD);
-    return approvalsInputSchema.parse(out!.input);
+    // jobs/collect.ts writes the input as JSON, and publish reads it back
+    return approvalsInputSchema.parse(JSON.parse(JSON.stringify(out!.input)));
   };
   return { run, calls, gh, tools, context };
 }
@@ -332,4 +334,40 @@ test("a PR that changes a directory policy file validates it with the locals abo
 
 test("a PR that only removes a policy file has nothing to validate", async () => {
   assert.equal((await setup({ files: [file(WEB, { status: "removed" })], headPolicy: null }).run()).headPolicyErrors, null);
+});
+
+test("locals in the account and a repo file survive the JSON artifact, and the policy still decides", async () => {
+  const account = `version: 1\nlocals: { owners: [bob] }\nrules:\n  - purpose: "Acct"\n    paths: ["org:r/db/**"]\n    verdict: { bot: comments, seats: 1 }\n`;
+  const root = `version: 1\nlocals: { two: 2, all: ["**"] }\nrules:\n  - purpose: "All"\n    paths: "@all"\n    verdict: { bot: comments, seats: [{ count: 1, from: "@^owners" }] }\n`;
+  const input = await setup({ account, policy: root, reviews: [review("bob", "APPROVED")] }).run();
+  const policies = input.policies as PolicyFile[];
+  assert.deepEqual(policies.map((p) => p.kind), ["account", "repo"]);
+  const o = evaluate({ ...input.eval, policies, canWrite: (a) => input.eval.canWrite.includes(a), now: new Date() });
+  assert.equal(o.title, "Approved: 1 of 1 seats filled");
+});
+
+test("an account policy with only rules of other repos and no repo file gives policies null", async () => {
+  const account = `version: 1\nlocals: { x: 1 }\nrules:\n  - purpose: "Other"\n    paths: ["org:other/**"]\n    verdict: { bot: comments, seats: 1 }\n`;
+  assert.equal((await setup({ account, policy: null }).run()).policies, null);
+});
+
+test("over 64 changed policy files give 1 error and read no head version", async () => {
+  const files = Array.from({ length: 65 }, (_, i) => file(`d${i}/.pr-agents/approvals.yml`));
+  const s = setup({ files, headPolicy: POLICY });
+  assert.deepEqual((await s.run()).headPolicyErrors, ["65 changed policy files; the limit is 64."]);
+  assert.equal(s.calls.filter((c) => c[0] === "fileAt").length, 0);
+  const t = setup({ files: files.slice(1), headPolicy: POLICY });
+  assert.deepEqual((await t.run()).headPolicyErrors, []);
+  assert.equal(t.calls.filter((c) => c[0] === "fileAt").length, 64);
+});
+
+test("a PR version of a directory policy file is only validated: the default-branch rules decide", async () => {
+  const head = POLICY.replace('"All"', '"Changed"').replace("seats: 1", "seats: 0");
+  const input = await setup({ tree: [POLICY_PATH, WEB], texts: { [WEB]: POLICY }, files: [file(WEB)], headPolicy: head }).run();
+  assert.deepEqual(input.headPolicyErrors, []);
+  const policies = input.policies as PolicyFile[];
+  assert.deepEqual(policies.map((p) => [p.path, p.policy.rules.map((r) => [r.purpose, r.verdict.seats])]), [
+    [POLICY_PATH, [["All", [{ count: 1, from: ["humans"] }]]]],
+    [WEB, [["All", [{ count: 1, from: ["humans"] }]]]],
+  ]);
 });
