@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { SessionUsage } from "../src/artifacts.ts";
-import { CapReached, type Client, redact, runSessions, serverEnv, TimeReached } from "../src/opencode.ts";
+import { BudgetReached, CapReached, type Client, redact, runSessions, serverEnv, TimeReached } from "../src/opencode.ts";
 
 interface Plan { costs: number[]; outcome?: "succeeded" | "failed"; text?: string; noAnswer?: boolean; getFailsAt?: number }
 
@@ -104,6 +104,15 @@ test("ask interrupts the session at its deadline and throws TimeReached", async 
     return "kept";
   });
   assert.deepEqual([run.status, run.value, log.interrupted, log.created.length], ["done", "kept", ["a"], 1]);
+});
+
+test("ask interrupts the session at its budget and throws BudgetReached", async () => {
+  const { client, log } = fakeClient({ a: { costs: [0.1, 0.3, ...Array(1000).fill(0.3)] } });
+  const run = await runSessions(client, options(), (oc) =>
+    assert.rejects(oc.ask({ ...ask("a"), budgetUsd: 0.25 }), BudgetReached));
+  assert.deepEqual(log.interrupted, ["a"]);
+  assert.equal(run.status, "done");
+  assert.equal(run.usage.costUsd, 0.3);
 });
 
 test("an error of the runner interrupts the open session before it leaves ask", async () => {
