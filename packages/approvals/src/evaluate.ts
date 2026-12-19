@@ -186,14 +186,18 @@ function decide(i: EvalInput): Outcome {
     const lp = local(pf.dir, p);
     return lp !== null && matchPaths(lp, rule.paths);
   };
-  const entries = enforcing.flatMap((pf) =>
-    pf.policy.rules.filter((rule) => rule.mode !== "observe").map((rule) => {
+  const entries = enforcing.flatMap((pf) => {
+    // an overwrite rule leaves the files under a deeper enforcing file out of its rule/* facts: that file decides them
+    const deeper = enforcing.map((q) => q.dir).filter((d) => d && d !== pf.dir && local(pf.dir, d) !== null);
+    const decidedBelow = (p: string) => deeper.some((d) => local(d, p) !== null);
+    return pf.policy.rules.filter((rule) => rule.mode !== "observe").map((rule) => {
       const files = i.files.filter((f) => paths(f).some((p) => matches(pf, rule, p)));
-      const x: Ctx = { files, reads: [], noResult: [] };
+      const counted = rule.nested === "overwrite" ? files.filter((f) => paths(f).some((p) => matches(pf, rule, p) && !decidedBelow(p))) : files;
+      const x: Ctx = { files: counted, reads: [], noResult: [] };
       const label = pf.kind === "account" ? `${rule.purpose} (account policy)` : pf.dir ? `${rule.purpose} (${pf.path})` : rule.purpose;
       return { pf, rule, label, x, own: files.length ? ev(rule.if, x) : false };
-    }),
-  );
+    });
+  });
 
   // for each path of each file, the chain of the files above it picks the rules that decide
   const covered = new Set<ChangedFile>();

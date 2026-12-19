@@ -156,3 +156,12 @@ test("a fan-out of use is refused fast", () => {
   assert.match(errors(body), /too many times/);
   assert.ok(Date.now() - start < 2000, `took ${Date.now() - start} ms`);
 });
+
+test("the override limits count the overrides after use", () => {
+  const ov = `[${Array(16).fill('{ if: true, verdict: { bot: comments } }').join(", ")}]`;
+  const ov17 = ov.replace("[", "[{ if: true, verdict: { bot: comments } }, ");
+  assert.match(errors(`locals: { list: ${ov17} }\nrules: [{ purpose: "X", paths: ["**"], override: "@list", verdict: { bot: comments } }]`), /rule 1 \("X"\): .*at most 16 overrides/);
+  assert.match(errors(`locals: { more: { override: ${ov17} } }\nrules: [{ purpose: "X", paths: ["**"], use: ["@more"], verdict: { bot: comments } }]`), /at most 16 overrides/);
+  const rules = Array.from({ length: 9 }, (_, i) => `  - { purpose: "R${i}", paths: ["**"], use: ["@ov"], verdict: { bot: comments } }`).join("\n");
+  assert.match(errors(`locals: { ov: { override: ${ov} } }\nrules:\n${rules}`), /at most 128 overrides/);
+});

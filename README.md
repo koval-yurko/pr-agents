@@ -231,6 +231,7 @@ rules:
 
 - **Which file decides.** For each changed file, Approvals walks up from its directory and skips the files that observe. The first enforcing file with a matching rule decides. Above it, only the rules with `nested: inherit` count.
 - **`nested`.** The values are `overwrite` (default), `inherit` and `bypass`. `inherit` makes a rule a minimum for the files below it. `bypass` skips the rules of the files below it, also stricter ones, but never an `inherit` rule above it. On a rule, `nested` defaults to the value at the top of its file.
+- **What `rule/files_changed` counts.** The `rule/*` facts of an `overwrite` rule count only its files that are not under the directory of a deeper enforcing policy file. An `inherit` or a `bypass` rule counts every file it matches.
 - **Combining.** Over all files of the PR, the strictest `bot` wins, all seats count, and the shortest `max_age` wins.
 - **Mode.** `mode` holds for each file. The check is in observe mode only when every file that decides observes.
 - **Protected files.** Each policy file and everything under each `.pr-agents/` folder is protected. A protected file needs 1 person with write access, who can be the author.

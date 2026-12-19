@@ -147,6 +147,15 @@ test("a renamed file from web/ to api/ gets the rules of both directories", () =
   assert.deepEqual(o.rules, ["Any change (api/.pr-agents/approvals.yml)", "Any change (web/.pr-agents/approvals.yml)"]);
   assert.equal(o.title, "Waiting on human review from any person (1/2)");
 });
+test("rule/files_changed of an overwrite rule leaves out the files under a deeper enforcing file", () => {
+  const small = one("{ bot: comments, seats: 1 }", '    if: "rule/files_changed <= 1"\n');
+  const o = runFiles([root(small), sub("a", seats(0))], [file("x.ts"), file("a/y.ts")]);
+  assert.equal(o.title, "Approved: 1 of 1 seats filled");
+  assert.deepEqual(o.rules, ["Any change", "Any change (a/.pr-agents/approvals.yml)"]);
+  // an inherit rule counts every file it matches
+  const inherit = runFiles([root(one("{ bot: comments, seats: 1 }", '    if: "rule/files_changed <= 1"\n    nested: inherit\n')), sub("a", seats(0))], [file("x.ts"), file("a/y.ts")]);
+  assert.equal(inherit.title, "No rule applies to x.ts");
+});
 test("a directory file that observes drops out while the root enforces", () => {
   const o = runFiles([root(seats(1)), sub("web", one("{ bot: blocks }", "", OBSERVE))], [file("web/a.txt")]);
   assert.equal(o.conclusion, "success");
