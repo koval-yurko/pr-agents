@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type ChangedFile, type EvalInput, evaluate, type Outcome } from "../src/evaluate.ts";
-import { parsePolicy } from "../src/policy.ts";
+import { parsePolicy, type PolicyFile, POLICY_PATH } from "../src/policy.ts";
 
 const FP = "fp-now";
 const NOW = new Date("2026-12-16T12:00:00Z");
@@ -47,7 +47,7 @@ function run(yaml: string, o: Partial<EvalInput> = {}): Outcome {
   const p = parsePolicy(yaml);
   assert.ok(p.ok, JSON.stringify(p));
   return evaluate({
-    policy: p.policy, files: [file("src/a.ts")], authors: ["ann"], openedBy: "ann", openerCanWrite: true, canWrite: () => true,
+    policies: [{ path: POLICY_PATH, dir: "", kind: "repo", policy: p.policy }], files: [file("src/a.ts")], authors: ["ann"], openedBy: "ann", openerCanWrite: true, canWrite: () => true,
     base: "main", visibility: "private", fingerprint: FP, approvals: [], changesRequested: [],
     reviewer: { state: "none", severity: null, at: null }, diffs: {}, now: NOW, ...o,
   });
@@ -108,3 +108,62 @@ for (const [name, yaml, o, conclusion, title, check] of rows) {
     check?.(r);
   });
 }
+
+// policy files in subdirectories and the account policy
+function parsed(yaml: string, account = false) {
+  const p = parsePolicy(yaml, { account });
+  assert.ok(p.ok, JSON.stringify(p));
+  return p.policy;
+}
+const root = (yaml: string): PolicyFile => ({ path: POLICY_PATH, dir: "", kind: "repo", policy: parsed(yaml) });
+const sub = (dir: string, yaml: string): PolicyFile => ({ path: `${dir}/${POLICY_PATH}`, dir, kind: "repo", policy: parsed(yaml) });
+const acct = (yaml: string): PolicyFile => ({ path: "account/approvals.yml", dir: "", kind: "account", policy: parsed(yaml, true) });
+function runFiles(policies: PolicyFile[], files: ChangedFile[], over: Partial<EvalInput> = {}): Outcome {
+  return run(seats(0), { policies, files, ...over });
+}
+const notAuthors = '{ bot: comments, seats: [{ count: 1, from: [humans, "!pr/authors"] }] }';
+const OBSERVE = "version: 1\nmode: observe\n";
+
+test("a directory file decides for its files: 0 of 0 seats in place of the root 1 of 1", () => {
+  // "*.txt" matches only when the path is read without the "web/" prefix
+  const o = runFiles([root(seats(1)), sub("web", one("{ bot: comments, seats: 0 }", "", undefined, '["*.txt"]'))], [file("web/a.txt")]);
+  assert.equal(o.conclusion, "success");
+  assert.equal(o.title, "Approved: 0 of 0 seats filled");
+  assert.deepEqual(o.rules, ["Any change (web/.pr-agents/approvals.yml)"]);
+});
+test("a root inherit rule still asks its seats under a directory file", () => {
+  const o = runFiles([root(one(notAuthors, "    nested: inherit\n")), sub("web", seats(0))], [file("web/a.txt")]);
+  assert.equal(o.title, "Waiting on human review from any person, not pr/authors (0/1)");
+  assert.deepEqual(o.rules, ["Any change", "Any change (web/.pr-agents/approvals.yml)"]);
+});
+test("the root rule still decides for a file outside the directory", () => {
+  const o = runFiles([root(seats(1)), sub("web", seats(0))], [file("src/a.ts")]);
+  assert.equal(o.title, "Approved: 1 of 1 seats filled");
+  assert.deepEqual(o.rules, ["Any change"]);
+});
+test("a renamed file from web/ to api/ gets the rules of both directories", () => {
+  const o = runFiles([root(seats(1)), sub("api", seats(0)), sub("web", seats(2))], [file("api/a.txt", { previous: "web/a.txt", status: "renamed" })]);
+  assert.deepEqual(o.rules, ["Any change (api/.pr-agents/approvals.yml)", "Any change (web/.pr-agents/approvals.yml)"]);
+  assert.equal(o.title, "Waiting on human review from any person (1/2)");
+});
+test("a directory file that observes drops out while the root enforces", () => {
+  const o = runFiles([root(seats(1)), sub("web", one("{ bot: blocks }", "", OBSERVE))], [file("web/a.txt")]);
+  assert.equal(o.conclusion, "success");
+  assert.equal(o.title, "Approved: 1 of 1 seats filled");
+  assert.deepEqual(o.rules, ["Any change"]);
+});
+test("the account rule with nested: inherit counts under the repo root", () => {
+  const o = runFiles([acct(one(notAuthors, "    nested: inherit\n")), root(seats(0))], [file("src/a.ts")]);
+  assert.equal(o.title, "Waiting on human review from any person, not pr/authors (0/1)");
+  assert.deepEqual(o.rules, ["Any change (account policy)", "Any change"]);
+});
+test("an account rule without nested is a default that the repo root replaces", () => {
+  const o = runFiles([acct(seats(2)), root(seats(0))], [file("src/a.ts")]);
+  assert.equal(o.title, "Approved: 0 of 0 seats filled");
+  assert.deepEqual(o.rules, ["Any change"]);
+});
+test("all files observe: the observe title and neutral", () => {
+  const o = runFiles([root(one("{ bot: comments, seats: 2 }", "", OBSERVE)), sub("web", one("{ bot: comments, seats: 0 }", "", OBSERVE))], [file("web/a.txt"), file("src/a.ts")]);
+  assert.equal(o.conclusion, "neutral");
+  assert.equal(o.title, "(observe mode) Would wait on human review from any person (1/2)");
+});

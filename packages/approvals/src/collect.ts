@@ -122,7 +122,7 @@ export async function collectApprovals(context: RunContext, gh: GitHub, tools: C
     policy, headPolicyErrors, state, questions: [],
   };
   if (policy && "rules" in policy) {
-    for (const q of evaluate({ ...input.eval, policy, canWrite: (a) => canWrite.includes(a), now }).questions) {
+    for (const q of evaluate({ ...input.eval, policies: [{ path: POLICY_PATH, dir: "", kind: "repo", policy }], canWrite: (a) => canWrite.includes(a), now }).questions) {
       const [fromDiff, toDiff] = [texts.get(q.from)!, texts.get(q.to)!];
       // state.diffs is input.eval.diffs too
       if (q.from.startsWith("cut:") || fromDiff.length > MAX_DIFF || toDiff.length > MAX_DIFF) state.diffs[q.key] = { value: "different", at: now.toISOString() };
