@@ -150,7 +150,7 @@ test("no policy is neutral; a broken policy on the default branch fails; a broke
   const head = setup({ input: input({ headPolicyErrors: ["bad seat"] }) });
   await head.run();
   assert.deepEqual([head.checks().at(-1).conclusion, head.checks().at(-1).title], ["failure", "This change breaks the policy file"]);
-  assert.match(head.log[0]![3], /Policy file in this change[\s\S]*bad seat/);
+  assert.match(head.log[0]![3], /Policy files in this change[\s\S]*bad seat/);
 
   const observe = setup({ input: input({ policies: policy(1).map((f) => ({ ...f, policy: { ...f.policy, mode: "observe" as const } })), headPolicyErrors: ["bad seat"] }) });
   await observe.run();
@@ -199,4 +199,19 @@ test("Waiting for the Reviewer is in_progress and creates no comment", async () 
   await s.run();
   assert.deepEqual(s.names(), ["checkRun", "saveDecision"]);
   assert.equal(s.checks()[0].conclusion, "in_progress");
+});
+
+test("the account title reaches the check", async () => {
+  const s = setup({ input: input({ policies: { title: "The account policy did not load", errors: ["acct/x: missing"] } }) });
+  await s.run();
+  assert.deepEqual([s.checks().at(-1).conclusion, s.checks().at(-1).title], ["failure", "The account policy did not load"]);
+  assert.match(s.checks().at(-1).summary, /acct\/x: missing/);
+});
+
+test("a list with an observing root and an enforcing directory file saves mode enforce", async () => {
+  const [root] = policy(1);
+  const dir: PolicyFile = { ...root, path: `src/${POLICY_PATH}`, dir: "src" };
+  const s = setup({ input: input({ policies: [{ ...root, policy: { ...root.policy, mode: "observe" as const } }, dir] }) });
+  await s.run();
+  assert.equal(s.log.find((l) => l[0] === "saveDecision")![1].mode, "enforce");
 });

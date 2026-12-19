@@ -91,7 +91,7 @@ export async function publishApprovals(i: {
     const policies = Array.isArray(input.policies) ? input.policies : [];
     let o: Outcome;
     if (!input.policies) o = outcome("neutral", "No policy file");
-    else if (!Array.isArray(input.policies)) o = outcome("failure", "The policy file cannot be used", input.policies.errors.slice(0, 1));
+    else if (!Array.isArray(input.policies)) o = outcome("failure", input.policies.title ?? "The policy file cannot be used", input.policies.errors.slice(0, 1));
     else {
       o = evaluate({ ...input.eval, policies, diffs: state.diffs, canWrite: (a) => input.eval.canWrite.includes(a), now });
       if (headPolicyErrors?.length && !isObserve(policies) && o.conclusion === "success") o = { ...o, conclusion: "failure", title: "This change breaks the policy file" };
