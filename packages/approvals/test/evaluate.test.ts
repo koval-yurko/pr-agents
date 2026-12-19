@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type ChangedFile, type EvalInput, evaluate, type Outcome } from "../src/evaluate.ts";
+import { type ChangedFile, type ClassifierResult, type EvalInput, evaluate, type Outcome } from "../src/evaluate.ts";
 import { localizeAccount } from "../src/account.ts";
 import { parsePolicy, type PolicyFile, POLICY_PATH } from "../src/policy.ts";
+import { def } from "./samples.ts";
 
 const FP = "fp-now";
 const NOW = new Date("2026-12-16T12:00:00Z");
@@ -44,13 +45,17 @@ const REVIEW_POLICY = review();
 const pass = (at: string) => ({ state: "pass" as const, severity: "none" as const, at });
 const sameIntent = { [`old:${FP}`]: { value: "same_intent" as const, at: ago(60_000) } };
 
+const DOCS = { ...def("docs_only", "outputs: { docs_only: { type: criteria, values: [yes, no] } }"), hash: "h" };
+const RISK = { ...def("risk", "outputs: { level: { type: ordinal, values: [low, medium, high] } }"), hash: "r" };
+const lookup = (kind: "repo" | "org", name: string) => (kind !== "repo" ? null : name === "docs_only" ? DOCS : name === "risk" ? RISK : null);
+
 function run(yaml: string, o: Partial<EvalInput> = {}): Outcome {
-  const p = parsePolicy(yaml);
+  const p = parsePolicy(yaml, { classifier: lookup });
   assert.ok(p.ok, JSON.stringify(p));
   return evaluate({
     policies: [{ path: POLICY_PATH, dir: "", kind: "repo", policy: p.policy }], files: [file("src/a.ts")], authors: ["ann"], openedBy: "ann", openerCanWrite: true, canWrite: () => true,
     base: "main", visibility: "private", fingerprint: FP, approvals: [], changesRequested: [],
-    reviewer: { state: "none", severity: null, at: null }, diffs: {}, now: NOW, ...o,
+    reviewer: { state: "none", severity: null, at: null }, diffs: {}, now: NOW, classifiers: {}, defs: lookup, ...o,
   });
 }
 
@@ -112,7 +117,7 @@ for (const [name, yaml, o, conclusion, title, check] of rows) {
 
 // policy files in subdirectories and the account policy
 function parsed(yaml: string, account = false) {
-  const p = parsePolicy(yaml, { account });
+  const p = parsePolicy(yaml, { account, classifier: lookup });
   assert.ok(p.ok, JSON.stringify(p));
   return p.policy;
 }
@@ -176,4 +181,71 @@ test("all files observe: the observe title and neutral", () => {
   const o = runFiles([root(one("{ bot: comments, seats: 2 }", "", OBSERVE)), sub("web", one("{ bot: comments, seats: 0 }", "", OBSERVE))], [file("web/a.txt"), file("src/a.ts")]);
   assert.equal(o.conclusion, "neutral");
   assert.equal(o.title, "(observe mode) Would wait on human review from any person (1/2)");
+});
+
+// classifier results
+const ok = (outputs: ClassifierResult["outputs"], at = ago(60_000)): ClassifierResult => ({ status: "ok", outputs, at });
+const status = (s: "error" | "incomplete"): ClassifierResult => ({ status: s, outputs: {}, at: ago(60_000) });
+const docsOverride = (cond: string, extra = "") => `${one("{ bot: comments, seats: 2 }", extra)}    override:\n      - { if: "${cond}", verdict: { bot: comments, seats: 0 } }\n`;
+const runWith = (classifiers: Record<string, ClassifierResult>, yaml = docsOverride("repo/docs_only = yes"), o: Partial<EvalInput> = {}) => run(yaml, { classifiers, ...o });
+const KEY = "repo/docs_only()#h";
+
+test("an override on a classifier: yes gives 0 seats, no keeps the rule, no result stops the reading", () => {
+  assert.equal(runWith({ [KEY]: ok({ docs_only: "yes" }) }).title, "Approved: 0 of 0 seats filled");
+  assert.match(runWith({ [KEY]: ok({ docs_only: "no" }) }).title, /Waiting/);
+  const none = runWith({});
+  assert.match(none.title, /Waiting/);
+  assert.deepEqual(none.calls.map((c) => c.key), ["repo/docs_only()#h"]);
+  assert.deepEqual(none.calls[0].dir, "");
+  // a result read is not asked again
+  assert.deepEqual(runWith({ [KEY]: ok({ docs_only: "no" }) }).calls, []);
+});
+test("!= with an error result is not true", () => {
+  assert.match(runWith({ [KEY]: status("error") }, docsOverride("repo/docs_only != no")).title, /Waiting/);
+});
+test("= error reads the status", () => {
+  const yaml = docsOverride("repo/docs_only = error");
+  assert.equal(runWith({ [KEY]: status("error") }, yaml).title, "Approved: 0 of 0 seats filled");
+  assert.match(runWith({ [KEY]: status("incomplete") }, yaml).title, /Waiting/);
+  // no result: false, and the call is asked
+  const none = runWith({}, yaml);
+  assert.match(none.title, /Waiting/);
+  assert.deepEqual(none.calls.map((c) => c.key), [KEY]);
+});
+test("a missing result in the own if fails with had no result", () => {
+  const own = one("{ bot: comments, seats: 1 }", '    if: "repo/docs_only = yes"\n');
+  assert.equal(runWith({}, own).title, "repo/docs_only had no result");
+  assert.equal(runWith({ [KEY]: status("incomplete") }, own).title, "repo/docs_only had no result");
+  // another part settles the if
+  const settled = one("{ bot: comments, seats: 1 }", '    if: "repo/docs_only = yes OR pr/files_changed >= 1"\n');
+  assert.equal(runWith({}, settled).title, "Approved: 1 of 1 seats filled");
+});
+test("an ordinal output compares by its order", () => {
+  const yaml = docsOverride("repo/risk >= medium");
+  assert.equal(runWith({ "repo/risk()#r": ok({ level: "high" }) }, yaml).title, "Approved: 0 of 0 seats filled");
+  assert.match(runWith({ "repo/risk()#r": ok({ level: "low" }) }, yaml).title, /Waiting/);
+});
+test("a definition the lookup does not find is a missing result with no call", () => {
+  const o = runWith({}, docsOverride("repo/docs_only = yes"), { defs: () => null });
+  assert.match(o.title, /Waiting/);
+  assert.deepEqual(o.calls, []);
+});
+test("the lookup gets the dir of the policy file", () => {
+  const dirs: string[] = [];
+  runFiles([sub("web", docsOverride("repo/docs_only = yes"))], [file("web/a.txt")], { defs: (k, n, d) => (dirs.push(d), lookup(k, n)) });
+  assert.ok(dirs.length && dirs.every((d) => d === "web"));
+});
+test("a classifier result counts for max_age", () => {
+  const yaml = docsOverride("repo/docs_only = yes").replace("seats: 2 }", "seats: 2, max_age: 1h }");
+  assert.equal(runWith({ [KEY]: ok({ docs_only: "yes" }, ago(2 * HOUR)) }, yaml).title, "Results are older than the policy allows");
+});
+test("advisory lines decide nothing", () => {
+  const yaml = `${seats(1)}    advisory: [repo/risk]\n`;
+  const without = runWith({}, yaml);
+  const withIt = runWith({ "repo/risk()#r": ok({ level: "high" }) }, yaml);
+  assert.equal(withIt.title, without.title);
+  assert.deepEqual(without.advisory, ["repo/risk: has not run"]);
+  assert.deepEqual(withIt.advisory, ["repo/risk: level=high"]);
+  assert.deepEqual(runWith({ "repo/risk()#r": status("error") }, yaml).advisory, ["repo/risk: error"]);
+  assert.deepEqual(without.calls, []);
 });

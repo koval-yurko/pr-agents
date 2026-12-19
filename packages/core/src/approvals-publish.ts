@@ -17,7 +17,7 @@ const SUPERSEDED_CHECK = {
   conclusion: "action_required", title: "Superseded by a newer push", summary: "The run of the newer head commit gives the verdict.",
 } as const;
 const outcome = (conclusion: Outcome["conclusion"], title: string, lines: string[] = []): Outcome =>
-  ({ conclusion, title, lines, rules: [], seats: { asked: 0, filled: 0 }, questions: [] });
+  ({ conclusion, title, lines, rules: [], seats: { asked: 0, filled: 0 }, questions: [], calls: [], advisory: [] });
 
 /**
  * Trusted: decides and writes the Approvals check. The input comes only from the context, which collect wrote;
@@ -93,7 +93,7 @@ export async function publishApprovals(i: {
     if (!input.policies) o = outcome("neutral", "No policy file");
     else if (!Array.isArray(input.policies)) o = outcome("failure", input.policies.title ?? "The policy file cannot be used", input.policies.errors.slice(0, 1));
     else {
-      o = evaluate({ ...input.eval, policies, diffs: state.diffs, canWrite: (a) => input.eval.canWrite.includes(a), now });
+      o = evaluate({ ...input.eval, policies, diffs: state.diffs, canWrite: (a) => input.eval.canWrite.includes(a), classifiers: {}, defs: () => null, now });
       if (headPolicyErrors?.length && !isObserve(policies) && o.conclusion === "success") o = { ...o, conclusion: "failure", title: "This change breaks the policy file" };
     }
 

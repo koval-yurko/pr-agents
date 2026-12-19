@@ -1,6 +1,6 @@
 import { type ClassifierDef, parseDef } from "../src/classify/def.ts";
 
-const def = (name: string, yml: string): ClassifierDef => {
+export const def = (name: string, yml: string): ClassifierDef => {
   const r = parseDef({ name, defYml: `version: 1\ndescription: d\nmodel: haiku\nprompt: p\n${yml}`, promptMd: null, refs: {}, capUsd: 1 });
   if (!r.ok) throw new Error(r.errors.join("\n"));
   return r.def;

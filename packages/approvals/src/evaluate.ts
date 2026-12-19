@@ -1,5 +1,6 @@
 import { type Account, inList, UNKNOWN } from "./people.ts";
 import { selectRules } from "./nested.ts";
+import { type Call, type ClassifierDef, callKey } from "./classify/def.ts";
 import { type Cmp, type Cond, matchGlob, matchPaths, type PolicyFile, type Rule, type SeatSet, type Verdict } from "./policy.ts";
 
 export interface ChangedFile {
@@ -22,6 +23,11 @@ export interface ReviewerResult {
   severity: "none" | "minimal" | "high" | null;
   at: string | null;
 }
+export interface ClassifierResult {
+  status: "ok" | "error" | "incomplete";
+  outputs: Record<string, string | number>;
+  at: string;
+}
 export interface EvalInput {
   /** the account, the root file, then the directory files by depth (fewest "/" first, then by path) */
   policies: PolicyFile[];
@@ -37,6 +43,10 @@ export interface EvalInput {
   changesRequested: Account[];
   reviewer: ReviewerResult;
   diffs: Record<string, { value: DiffClass; at: string }>;
+  /** by call key */
+  classifiers: Record<string, ClassifierResult>;
+  /** the definition that the policy file at `dir` sees ("" for the root and the account); null when not found */
+  defs: (kind: "repo" | "org", name: string, dir: string) => ClassifierDef | null;
   now: Date;
 }
 /** `key` is `${from}:${to}`, the 2 diff fingerprints. */
@@ -52,6 +62,10 @@ export interface Outcome {
   rules: string[];
   seats: { asked: number; filled: number };
   questions: DiffQuestion[];
+  /** the calls read with no result, without duplicates, in reading order */
+  calls: { key: string; call: Call; dir: string }[];
+  /** 1 line for each advisory call of the rules that apply */
+  advisory: string[];
 }
 
 const MAX_FILES = 2000;
@@ -63,14 +77,15 @@ const ORDER: Record<string, string[]> = {
 type Value = boolean | "none" | "wait";
 interface Ctx {
   files: ChangedFile[];
+  /** the dir of the policy file of the rule */
+  dir: string;
   approval?: Approval;
   /** times of the classifier results read, for max_age */
   reads: string[];
   noResult: string[];
 }
 
-function compare(fact: string, left: number | string, cmp: Cmp, right: number | string): boolean {
-  const ord = ORDER[fact];
+function compare(fact: string, left: number | string, cmp: Cmp, right: number | string, ord = ORDER[fact]): boolean {
   const [a, b] = ord ? [ord.indexOf(left as string), ord.indexOf(right as string)] : [left, right];
   switch (cmp) {
     case "=": return a === b;
@@ -107,10 +122,17 @@ export function evaluate(i: EvalInput): Outcome {
 
 function decide(i: EvalInput): Outcome {
   const questions = new Map<string, DiffQuestion>();
+  const calls = new Map<string, Outcome["calls"][number]>();
   let extra: Partial<Outcome> = {};
   const result = (conclusion: Outcome["conclusion"], title: string, lines: string[] = []): Outcome => ({
-    conclusion, title, lines, rules: [], seats: { asked: 0, filled: 0 }, ...extra, questions: [...questions.values()],
+    conclusion, title, lines, rules: [], seats: { asked: 0, filled: 0 }, advisory: [], ...extra, questions: [...questions.values()], calls: [...calls.values()],
   });
+  /** the result of a call, and its key; no key when the definition is not found */
+  const classifier = (call: Call, dir: string) => {
+    const def = i.defs(call.kind, call.name, dir);
+    const key = def && callKey(call, def);
+    return { def, key, r: key && Object.hasOwn(i.classifiers, key) ? i.classifiers[key] : undefined };
+  };
 
   if (i.files.length > MAX_FILES) return result("failure", "Change too large to evaluate", [`${i.files.length} files changed; the limit is ${MAX_FILES}.`]);
   const blockers = [...new Set(i.changesRequested)];
@@ -131,6 +153,20 @@ function decide(i: EvalInput): Outcome {
       return c.quant === "ALL" ? accounts.every(ok) : accounts.some(ok);
     };
     const [scope, name] = c.fact.split("/");
+    if (c.call) {
+      const { def, key, r } = classifier(c.call, x.dir);
+      if (key && !r && !calls.has(key)) calls.set(key, { key, call: c.call, dir: x.dir });
+      if (r) x.reads.push(r.at);
+      // only = error and = incomplete read a missing result; no result makes them false
+      if (c.value === "error" || c.value === "incomplete") return r?.status === c.value;
+      const v = r?.status === "ok" ? r.outputs[c.call.output as string] : undefined;
+      if (v === undefined) {
+        x.noResult.push(c.fact);
+        return "none";
+      }
+      const spec = def!.outputs[c.call.output as string];
+      return compare(c.fact, v, c.cmp, c.value as number | string, spec?.type === "ordinal" ? spec.values : undefined);
+    }
     switch (c.fact) {
       case "pr/authors": return list(i.authors);
       case "pr/opened_by": return list([i.openedBy]);
@@ -193,7 +229,7 @@ function decide(i: EvalInput): Outcome {
     return pf.policy.rules.filter((rule) => rule.mode !== "observe").map((rule) => {
       const files = i.files.filter((f) => paths(f).some((p) => matches(pf, rule, p)));
       const counted = rule.nested === "overwrite" ? files.filter((f) => paths(f).some((p) => matches(pf, rule, p) && !decidedBelow(p))) : files;
-      const x: Ctx = { files: counted, reads: [], noResult: [] };
+      const x: Ctx = { files: counted, dir: pf.dir, reads: [], noResult: [] };
       const label = pf.kind === "account" ? `${rule.purpose} (account policy)` : pf.dir ? `${rule.purpose} (${pf.path})` : rule.purpose;
       return { pf, rule, label, x, own: files.length ? ev(rule.if, x) : false };
     });
@@ -239,6 +275,14 @@ function decide(i: EvalInput): Outcome {
     }
     applied.push({ rule, label, verdict, reuse, x });
   }
+  const advisory = applied.flatMap(({ rule, x }) =>
+    rule.advisory.map((call) => {
+      const { r } = classifier(call, x.dir);
+      const said = !r ? "has not run" : r.status !== "ok" ? r.status : Object.entries(r.outputs).map(([k, v]) => `${k}=${v}`).join(", ");
+      return `${call.kind}/${call.name}: ${said}`;
+    }),
+  );
+  extra = { advisory: [...new Set(advisory)] };
   if (noResult.length) return result("failure", `${noResult[0]} had no result`);
   const orphans = [...covered].filter((f) => !settled.has(f));
   if (orphans.length) {
@@ -247,7 +291,7 @@ function decide(i: EvalInput): Outcome {
   }
   const anyProtected = i.files.some((f) => f.protected);
   if (!covered.size && !anyProtected) return result("neutral", "Nothing to check: no rule covers these files");
-  extra = { rules: applied.map((a) => a.label) };
+  extra = { ...extra, rules: applied.map((a) => a.label) };
   if (waits) return result("in_progress", "Waiting for the Reviewer");
 
   // combine
