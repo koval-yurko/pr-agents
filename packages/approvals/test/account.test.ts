@@ -35,6 +35,6 @@ test("an account policy whose org: items all name other repos has no rules here"
 });
 
 test("org: without a path part, or another wildcard in the repo part, refuses the file", () => {
-  assert.match(accountErrors(`paths: ["org:web"]`), /rule 1: "org:web" needs a path after the repo name/);
+  assert.match(accountErrors(`paths: ["org:web"]`), /rule 1 \("X"\): "org:web" needs a path after the repo name/);
   assert.match(accountErrors(`paths: ["org:web?/x"]`), /only wildcard/);
 });
