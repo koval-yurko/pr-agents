@@ -32,6 +32,8 @@ interface Over {
   watch?: Partial<Watch> | "none" | null;
   history?: { attempts: AttemptRow[] } | null;
   saved?: boolean;
+  /** The answer of each save in turn; `saved` after the end of the list. */
+  saves?: boolean[];
   check?: typeof checkBundle;
   push?: ReturnType<typeof pushHead> | Error;
   commits?: ReturnType<typeof checkBundle>;
@@ -65,7 +67,13 @@ function setup(o: Over = {}) {
     store: {
       watch: async () => watch(),
       history: async () => (o.history === null ? null : { attempts: [], signals: [], ...o.history }),
-      saveAttempts: add("saveAttempts", o.saved ?? true), saveWatch: async () => true,
+      // A copy: publish changes the rows after a save.
+      saveAttempts: async (rows: AttemptRow[]) => {
+        const i = log.filter((l) => l[0] === "saveAttempts").length;
+        log.push(["saveAttempts", structuredClone(rows)]);
+        return o.saves?.[i] ?? o.saved ?? true;
+      },
+      saveWatch: async () => true,
     },
     remote: { url: "https://github.com/o/r.git", token: null },
     now: () => NOW,
@@ -282,13 +290,15 @@ const rowsFull = (s: ReturnType<typeof setup>, i = 0): AttemptRow[] => s.log.fil
 test("a fixed comment is pushed, then answered in the thread, and the thread is resolved", async () => {
   const s = setup({ problems: [thread()], answers: [said("fixed", { commit: C1, subject: "fix: rename" })], commits: COMMIT });
   await s.run();
-  assert.deepEqual(s.names(), ["saveAttempts", "pushHead", "comment", "replyToComment", "resolveThread", "removeLabel", "upsertComment"]);
+  assert.deepEqual(s.names(), ["saveAttempts", "pushHead", "saveAttempts", "comment", "replyToComment", "resolveThread", "removeLabel", "upsertComment"]);
   assert.match(s.comments()[0]!, /review comment in src\/cart\.js:12/);
-  assert.deepEqual(s.log[3]!.slice(0, 3), ["replyToComment", 7, 5]);
-  assert.match(s.log[3]![3], /^Done in `1111111`: Renamed `total`\.\nTo undo: `git revert 1111111`, then push\./);
-  assert.deepEqual(s.log[4], ["resolveThread", "T_1"]);
-  assert.equal(rowsFull(s)[0]!.result, "pushed");
-  assert.equal(rowsFull(s)[0]!.comment_id, 8);
+  assert.deepEqual(s.log[4]!.slice(0, 3), ["replyToComment", 7, 5]);
+  assert.match(s.log[4]![3], /^Done in `1111111`: Renamed `total`\.\nTo undo: `git revert 1111111`, then push\./);
+  assert.deepEqual(s.log[5], ["resolveThread", "T_1"]);
+  // Failed until the push works, then pushed.
+  assert.equal(rowsFull(s, 0)[0]!.result, "failed");
+  assert.equal(rowsFull(s, 1)[0]!.result, "pushed");
+  assert.equal(rowsFull(s, 1)[0]!.comment_id, 8);
 });
 
 test("a comment that is too large gets 1 reply in the thread, no push, no resolve and no comment on the PR", async () => {
@@ -311,7 +321,7 @@ test("no_change with an empty text gets the fallback reply, and the row is expla
 test("a failed push comment does not skip the thread reply and the resolve, and the error is reported", async () => {
   const s = setup({ problems: [thread()], answers: [said("fixed", { commit: C1, subject: "fix: rename" })], commits: COMMIT, commentFails: true });
   const r = await s.run();
-  assert.deepEqual(s.names(), ["saveAttempts", "pushHead", "comment", "replyToComment", "resolveThread", "removeLabel", "upsertComment"]);
+  assert.deepEqual(s.names(), ["saveAttempts", "pushHead", "saveAttempts", "comment", "replyToComment", "resolveThread", "removeLabel", "upsertComment"]);
   assert.equal((r.githubError as Error).message, "503");
 });
 
@@ -446,4 +456,51 @@ test("the end-of-run status leaves out a steering that a new fix command replace
     assert.doesNotMatch(status, /Instruction:/);
     assert.doesNotMatch(status, /only tests/);
   }
+});
+
+/** The guard of the next run, on the rows that the store kept: the last save that worked. */
+const handledAfter = (s: ReturnType<typeof setup>, saves: boolean[]) => {
+  const kept = s.log.filter((l) => l[0] === "saveAttempts").map((l) => l[1] as AttemptRow[]).filter((_, i) => saves[i] ?? true).at(-1)!;
+  return guard({ watch: sampleWatch(), attempts: kept, signals: [] }, NOW).handled("comment:5", 8);
+};
+
+test("a refused push whose second save fails leaves the thread open for the next run, and logs an error", async (t) => {
+  const warn = quiet(t);
+  const saves = [true, false];
+  const s = setup({ problems: [thread()], answers: [said("fixed", { commit: C1 })], commits: COMMIT, push: { state: "refused", reason: "no" }, saves });
+  await s.run();
+  assert.equal(rowsFull(s, 0)[0]!.result, "failed");
+  assert.ok(!s.names().includes("replyToComment"));
+  assert.equal(handledAfter(s, saves), false);
+  assert.ok(warn.mock.calls.some((c) => /^::error::The save of the rows after the refused push failed/.test(c.arguments[0] as string)));
+});
+
+test("a push whose second save fails gives no reply and no resolve, so the next run answers the thread 1 time", async (t) => {
+  quiet(t);
+  const saves = [true, false];
+  const s = setup({ problems: [thread()], answers: [said("fixed", { commit: C1 })], commits: COMMIT, saves });
+  await s.run();
+  assert.ok(s.names().includes("pushHead"));
+  assert.ok(!s.names().includes("replyToComment") && !s.names().includes("resolveThread"));
+  assert.equal(handledAfter(s, saves), false);
+});
+
+for (const a of ["too_large", "no_change", "cannot_fix"] as const) {
+  test(`a failed reply for ${a} saves the row again as failed, so the next run plans the thread again`, async (t) => {
+    quiet(t);
+    const s = setup({ problems: [thread()], answers: [said(a)], commits: [], replyFailsFirst: true });
+    await s.run();
+    assert.deepEqual(s.names(), ["saveAttempts", "replyToComment", "saveAttempts", "removeLabel", "upsertComment"]);
+    assert.equal(rowsFull(s, 0)[0]!.result, "explained");
+    assert.equal(rowsFull(s, 1)[0]!.result, "failed");
+    assert.equal(rowsFull(s, 1)[0]!.comment_id, 8);
+    assert.equal(handledAfter(s, []), false);
+  });
+}
+
+test("a reply that works saves no second time, and the thread stays handled", async () => {
+  const s = setup({ problems: [thread()], answers: [said("too_large")], commits: [] });
+  await s.run();
+  assert.equal(s.names().filter((n) => n === "saveAttempts").length, 1);
+  assert.equal(handledAfter(s, []), true);
 });

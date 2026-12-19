@@ -142,12 +142,22 @@ export async function publishSteward(i: StewardPublishInput): Promise<{ status: 
     }
     // A run with work that has no push, no explanation and no flaky job counts, so it cannot repeat without a limit.
     if (!rows.some((r) => r.result !== "failed") && !rows.some((r) => r.key === plan.problems[0]!.key)) rows.unshift(row(plan.problems[0]!, "failed"));
+    const pushed = rows.filter((r) => r.result === "pushed");
+    // A pushed or explained comment row closes its thread for good. A fix is saved as failed until its push works,
+    // so a lost save after a refused push brings the thread back.
+    const threadFixes = pushed.filter((r) => r.kind === "comment");
+    for (const r of threadFixes) r.result = "failed";
     if (!(await store.saveAttempts(rows))) return "nothing was pushed, because the store did not answer";
     saved = rows;
     if (!live) return "nothing was pushed, because the PR changed during my work";
+    /** Saves the rows again. A failure is an error in the log: the rows in the store then differ from the answers. */
+    const resave = async (what: string) => {
+      const ok = await store.saveAttempts(rows).catch(() => false);
+      if (!ok) console.warn(`::error::The save of the rows ${what} failed. The store keeps the rows of the first save.`);
+      return ok;
+    };
 
     let text = explained.length ? "waiting for a person" : reruns.length ? "waiting for the jobs that I started again" : "the last run pushed nothing";
-    const pushed = rows.filter((r) => r.result === "pushed");
     // A failed comment about the push is thrown after the thread replies, so those threads are still answered.
     let commentError: unknown;
     if (pushed.length) {
@@ -159,11 +169,14 @@ export async function publishSteward(i: StewardPublishInput): Promise<{ status: 
         push = { state: "refused", reason: "The push failed." };
       }
       if (push.state === "pushed") {
+        for (const r of threadFixes) r.result = "pushed";
+        // Without the save, the thread is planned again. A reply now would then be a second reply, so it waits for that run.
+        if (threadFixes.length && !(await resave("after the push"))) for (const r of threadFixes) r.result = "failed";
         await gh.comment(number, renderPushed(commits.map((c) => ({ ...c, label: plan.problems.find((p) => p.key === c.key)!.label })))).catch((e) => (commentError = e));
         text = "waiting for the checks of my push";
       } else {
         for (const r of pushed) r.result = push.state === "moved" ? "dropped" : "failed";
-        await store.saveAttempts(rows);
+        await resave("after the refused push");
         if (push.state === "refused") {
           await gh.comment(number, `GitHub refused my push. Nothing was pushed. The answer of GitHub:\n\n${safeText(push.reason)}`).catch((e) => (commentError = e));
           text = "GitHub refused my push";
@@ -177,15 +190,22 @@ export async function publishSteward(i: StewardPublishInput): Promise<{ status: 
       if (explained.length) await gh.comment(number, renderExplained(explained));
     } finally {
       // A fix is answered and resolved only when its push worked, so a failed push is planned again.
+      let unanswered = false;
       for (const { p, body, row: r, fixed } of replies) {
         if (fixed && r.result !== "pushed") continue;
         if (p.kind === "instruction") {
           await gh.comment(number, body!).catch((e) => log("The reply to the instruction", e));
           continue;
         }
-        if (body) await gh.replyToComment(number, p.commentId, body).catch((e) => log("The reply in the thread", e));
+        const replied = body ? await gh.replyToComment(number, p.commentId, body).then(() => true, (e) => (log("The reply in the thread", e), false)) : true;
+        // An explained row closes the thread, so an answer that the person never got must be planned again.
+        if (!replied && r.result === "explained") {
+          r.result = "failed";
+          unanswered = true;
+        }
         if (fixed) await gh.resolveThread(p.threadId).catch((e) => log("The resolve of the thread", e));
       }
+      if (unanswered) await resave("after a failed reply");
       for (const id of reruns) await gh.rerunJob(id);
     }
     if (commentError) throw commentError;
