@@ -34,6 +34,7 @@ const DEFAULT_TIME = 600;
 const DEFAULT_COST = 0.25;
 const RESERVED_WORDS = ["true", "false", "error", "incomplete", "complete"];
 const TOOLS = ["code", "comment", "labels", "reviewers"];
+const TOOL_KEYS = ["comment", "labels", "reviewers"];
 const word = /^[a-z0-9_]+$/;
 
 export function resolveModel(w: string): ModelChoice | null {
@@ -74,6 +75,8 @@ const defSchema = z.strictObject({
   outputs: z
     .record(key, output)
     .refine((o) => !Object.hasOwn(o, "severity"), { error: "the output name severity is refused" })
+    // the answer holds the tool requests next to the outputs
+    .refine((o) => !TOOL_KEYS.some((k) => Object.hasOwn(o, k)), { error: `the output names ${TOOL_KEYS.join(", ")} are refused` })
     .optional(),
   inputs: z.record(key, input).optional(),
   tools: z

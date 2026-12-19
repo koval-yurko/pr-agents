@@ -28,6 +28,7 @@ test("a full definition parses with its defaults", () => {
 test("refusals", () => {
   assert.match(errs(`unknown: 1`), /unknown/);
   assert.match(errs(`outputs: { severity: { type: criteria, values: [a] } }`), /severity/);
+  for (const k of ["comment", "labels", "reviewers"]) assert.match(errs(`outputs: { ${k}: { type: criteria, values: [a] } }`), /output names comment, labels, reviewers are refused/);
   assert.match(errs(`outputs: { x: { type: criteria, values: [error] } }`), /error/);
   assert.match(errs(`tools: [findings]`), /findings is not available yet/);
   assert.match(errs(`budget: { cost: 0 }`), /zero/i);

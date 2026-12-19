@@ -35,6 +35,8 @@ const ruleCalls = (r: Rule): { call: Call; advisory: boolean }[] => [
   ...r.advisory.map((call) => ({ call, advisory: true })),
 ];
 const classifierOf = (c: Call) => `${c.kind}/${c.name}`;
+const resultLine = (key: string, r: ClassifierResult) =>
+  `${key.slice(0, key.lastIndexOf("#"))}: ${r.status === "ok" ? Object.entries(r.outputs).map(([k, v]) => `${k}=${v}`).join(", ") || "ok" : r.status}`;
 
 /** Every call key that the policy files name, with the `defs` keys it resolves to; `advisory` when only advisory lists name it. */
 function namedCalls(policies: PolicyFile[], defs: Defs): Map<string, { refs: Set<string>; advisory: boolean }> {
@@ -173,19 +175,28 @@ export async function publishApprovals(i: {
     }
 
     const notes: string[] = [];
+    // the classifiers and the call keys that the selected rules name; only they apply tools and keep theirs
+    const lookup = defLookup(input.defs);
+    const selectedCalls = o.selected.flatMap(({ rule, dir }) => ruleCalls(rule).map(({ call }) => ({ call, def: lookup(call.kind, call.name, dir) })));
+    const live = new Set(selectedCalls.map(({ call }) => classifierOf(call)));
+    const liveKeys = new Set(selectedCalls.flatMap(({ call, def }) => (def ? [callKey(call, def)] : [])));
     if (Array.isArray(input.policies)) {
-      if (!isObserve(policies) && !pr.isFork) await applyTools(kept, pr, state, notes);
+      if (!isObserve(policies) && !pr.isFork) await applyTools(kept.filter((k) => liveKeys.has(k.key)), pr, state, notes);
       // these stop the evaluation before the rules are selected
-      if (!input.eval.changesRequested.length && input.eval.files.length <= MAX_FILES) await cleanUp(o.selected, state, notes);
+      if (!input.eval.changesRequested.length && input.eval.files.length <= MAX_FILES) await cleanUp(live, state, notes);
       notes.push(...overrideWarnings(policies));
       trim(state, named);
-    }
+    } else if (input.policies === null) await cleanUp(live, state, notes);
     for (const [ref, d] of Object.entries(input.defs)) if (!("error" in d)) notes.push(...d.warnings.map((w) => `${ref.replace(/@$/, "")}: ${w}`));
     // an early cap gives no answer at all
     if (result.status === "cap_reached" || result.approvals?.classifiers?.some((a) => a.capReached)) notes.push("The cost cap of the run was reached");
     const c: ClassifierNotes = {
       // costUsd of 1 call can be too high in a parallel round, so it is shown for each call and never summed
-      lines: kept.map(({ key, costUsd, result: r }) => `${key.slice(0, key.lastIndexOf("#"))}: ${r.status === "ok" ? Object.entries(r.outputs).map(([k, v]) => `${k}=${v}`).join(", ") || "ok" : r.status} ($${costUsd.toFixed(3)})`),
+      lines: [
+        ...kept.map(({ key, costUsd, result: r }) => `${resultLine(key, r)} ($${costUsd.toFixed(3)})`),
+        // the carried results of this evaluation, from an earlier run
+        ...Object.entries(input.classifiers).filter(([key]) => liveKeys.has(key) && !kept.some((k) => k.key === key)).map(([key, r]) => `${resultLine(key, r)} (earlier run)`),
+      ],
       notes,
     };
 
@@ -290,8 +301,7 @@ export async function publishApprovals(i: {
   }
 
   /** A classifier that no selected rule names any more loses its comment, its labels and its reviewers. */
-  async function cleanUp(selected: Outcome["selected"], state: ApprovalsState, notes: string[]) {
-    const live = new Set(selected.flatMap(({ rule }) => ruleCalls(rule).map(({ call }) => classifierOf(call))));
+  async function cleanUp(live: Set<string>, state: ApprovalsState, notes: string[]) {
     for (const [c, own] of Object.entries(state.tools)) {
       if (live.has(c)) continue;
       try {

@@ -225,8 +225,8 @@ test("a list with an observing root and an enforcing directory file saves mode e
 test("the classifier results and the tool records of the state are written again", async () => {
   const classifiers = { "repo/x()#abc": { status: "ok" as const, outputs: { x: "yes" }, at: "2026-12-16T11:00:00Z", fingerprint: "fp-now" } };
   const tools = { "repo/x": { commentId: 9, labels: ["docs"], reviewers: ["bob"] } };
-  // no policy file: no clean-up
-  const s = setup({ input: input({ policies: null }, { classifiers, tools }) });
+  // a broken policy file: no clean-up
+  const s = setup({ input: input({ policies: { errors: ["rules: missing"] } }, { classifiers, tools }) });
   await s.run();
   assert.deepEqual([s.state().classifiers, s.state().tools], [classifiers, tools]);
 });
@@ -356,4 +356,47 @@ test("the cap note shows for a run that stopped at the cap, also with no answer"
   const none = setup({ input: classified(), result: said({}) });
   await none.run();
   assert.doesNotMatch(none.checks().at(-1).summary, /cost cap/);
+});
+
+test("clean-up runs when the policy file is removed", async () => {
+  const tools = { "repo/docs_only": { commentId: 8, labels: ["docs"], reviewers: [] } };
+  const s = setup({ input: input({ policies: null }, { tools }), result: said({}) });
+  await s.run();
+  assert.deepEqual([calls(s, "deleteComment"), calls(s, "removeLabel")], [[[8]], [[7, "docs"]]]);
+  assert.deepEqual(s.state().tools, {});
+});
+
+test("an answer of a call that no selected rule names applies no tool", async () => {
+  // the rule is not selected: it covers only docs/**
+  const r = parsePolicy(`version: 1\nrules:\n  - purpose: "Docs"\n    paths: ["docs/**"]\n    verdict: { bot: comments, seats: 1 }\n    override:\n      - { if: "repo/docs_only = yes", verdict: { bot: comments, seats: 0 } }\n  - purpose: "Code"\n    paths: ["src/**"]\n    verdict: { bot: comments, seats: 1 }\n`, { classifier: parseLookup(DEFS, "") });
+  assert.ok(r.ok);
+  const s = setup({ input: classified({ policies: [{ path: POLICY_PATH, dir: "", kind: "repo", policy: r.policy }] }), result: said({ labels: { add: ["docs"], remove: [] }, comment: "c" }) });
+  await s.run();
+  assert.deepEqual(s.names().filter((n) => !["checkRun", "saveDecision"].includes(n)), []);
+});
+
+test("an upper-case or padded reserved label is refused", async () => {
+  const s = setup({ input: classified(), result: said({ labels: { add: ["PR-Agents-x", " approvals:x"], remove: [] } }) });
+  await s.run();
+  assert.deepEqual(calls(s, "addLabel"), []);
+  assert.deepEqual(calls(s, "repoLabels"), []);
+  assert.match(s.checks().at(-1).summary, /refused the labels PR-Agents-x, +approvals:x: a label cannot start/);
+});
+
+test("a failed GitHub tool call is 1 note line and the run goes on", async (t) => {
+  quiet(t);
+  const s = setup({ input: classified(), result: said({ labels: { add: ["docs"], remove: [] }, reviewers: { add: ["dan"], remove: [] } }), fail: "addLabel" });
+  const out = await s.run();
+  assert.equal(out.githubError, undefined);
+  assert.deepEqual(calls(s, "requestReviewers"), [[7, ["dan"]]]);
+  const summary = s.checks().at(-1).summary;
+  assert.equal(summary.match(/the tool labels failed: 403/g)?.length, 1);
+  assert.equal(s.checks().at(-1).conclusion, "success");
+});
+
+test("a carried result that the evaluation read gets a line without a cost", async () => {
+  const carried = { [DOCS]: { status: "ok" as const, outputs: { docs: "yes" }, at: "2026-12-16T11:00:00Z" } };
+  const s = setup({ input: classified({ classifiers: carried }), result: said() });
+  await s.run();
+  assert.match(s.checks().at(-1).summary, /docs=yes \(earlier run\)/);
 });

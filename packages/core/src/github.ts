@@ -196,7 +196,6 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
       await orNull(api.rest.issues.removeLabel({ owner, repo, issue_number: pr, name: label }));
     },
 
-    /** Uses the second token: an event from the App token would start no workflow. */
     /** The label names of the repo. */
     async repoLabels(): Promise<string[]> {
       return (await api.paginate(api.rest.issues.listLabelsForRepo, { owner, repo, per_page: 100 })).map((l) => l.name);
@@ -219,6 +218,7 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
       await orNull(api.rest.issues.deleteComment({ owner, repo, comment_id: id }));
     },
 
+    /** Uses the second token: an event from the App token would start no workflow. */
     async dispatch(eventType: string, payload: Record<string, unknown>): Promise<void> {
       if (!secondToken) throw new Error("dispatch needs the second token, and none was given");
       await new Octokit({ auth: secondToken, request: { fetch } }).rest.repos.createDispatchEvent({
