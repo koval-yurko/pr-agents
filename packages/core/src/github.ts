@@ -8,7 +8,7 @@ import { decodeState } from "./state.ts";
 import { AGENTS, type AgentName, THIN_WORKFLOW_NAME } from "./types.ts";
 import type { CommitInfo } from "../../approvals/src/people.ts";
 
-export type PrData = PrFacts & Pick<RunContext["pr"], "title" | "baseSha" | "baseRef" | "headRef" | "createdAt"> & { merged: boolean; labels: string[] };
+export type PrData = PrFacts & Pick<RunContext["pr"], "title" | "baseSha" | "baseRef" | "headRef" | "createdAt"> & { merged: boolean; labels: string[]; reviewers: string[] };
 type CheckRun = Awaited<ReturnType<Octokit["rest"]["checks"]["listForRef"]>>["data"]["check_runs"][number];
 export type GitHub = ReturnType<typeof openGitHub>;
 export interface ChangedFileData { path: string; previous: string | null; status: string; additions: number; deletions: number; patch: string | null; sha: string }
@@ -29,7 +29,7 @@ export const MERGEABLE_WAIT_MS = 5_000;
 /** What the list and the get of the API both give. */
 interface PullFields {
   number: number; state: string; draft?: boolean; title: string; body: string | null; created_at: string;
-  user: { login: string; type: string } | null; labels: { name: string }[];
+  user: { login: string; type: string } | null; labels: { name: string }[]; requested_reviewers?: { login: string }[] | null;
   head: { sha: string; ref: string; repo: { full_name: string } | null }; base: { sha: string; ref: string };
 }
 
@@ -50,6 +50,8 @@ function toPrData(data: PullFields, fullName: string, merged: boolean): PrData {
     merged,
     createdAt: data.created_at,
     labels: data.labels.map((l) => l.name),
+    // the requested people; a requested team is left out
+    reviewers: (data.requested_reviewers ?? []).map((r) => r.login),
   };
 }
 

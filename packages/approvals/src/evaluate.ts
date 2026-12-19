@@ -1,7 +1,7 @@
 import { type Account, inList, UNKNOWN } from "./people.ts";
 import { selectRules } from "./nested.ts";
 import { type Call, type ClassifierDef, callId, callKey } from "./classify/def.ts";
-import { type Cmp, type Cond, matchGlob, matchPaths, type PolicyFile, type Rule, type SeatSet, type Verdict } from "./policy.ts";
+import { callsOf, type Cmp, type Cond, matchGlob, matchPaths, type PolicyFile, type Rule, type SeatSet, type Verdict } from "./policy.ts";
 
 export interface ChangedFile {
   path: string;
@@ -64,6 +64,8 @@ export interface Outcome {
   questions: DiffQuestion[];
   /** the calls read with no result, without duplicates, in reading order */
   calls: { key: string; call: Call; dir: string }[];
+  /** calls with no result that the agent job asks in its first round: the advisory calls of the selected rules, and each call of the if and overrides of a selected rule with run: parallel */
+  upfront: { key: string; call: Call; dir: string }[];
   /** 1 line for each advisory call of the rules that apply */
   advisory: string[];
 }
@@ -125,9 +127,10 @@ export function evaluate(i: EvalInput): Outcome {
 function decide(i: EvalInput): Outcome {
   const questions = new Map<string, DiffQuestion>();
   const calls = new Map<string, Outcome["calls"][number]>();
+  const upfront = new Map<string, Outcome["calls"][number]>();
   let extra: Partial<Outcome> = {};
   const result = (conclusion: Outcome["conclusion"], title: string, lines: string[] = []): Outcome => ({
-    conclusion, title, lines, rules: [], seats: { asked: 0, filled: 0 }, advisory: [], ...extra, questions: [...questions.values()], calls: [...calls.values()],
+    conclusion, title, lines, rules: [], seats: { asked: 0, filled: 0 }, advisory: [], ...extra, questions: [...questions.values()], calls: [...calls.values()], upfront: [...upfront.values()],
   });
   /** the result of a call, and its key; no key when the definition is not found */
   const classifier = (call: Call, dir: string) => {
@@ -265,6 +268,10 @@ function decide(i: EvalInput): Outcome {
     // a rule that is not selected cannot change the verdict, so its calls are not asked
     for (const c of x.asked ?? []) if (!calls.has(c.key)) calls.set(c.key, c);
     x.asked = undefined;
+    for (const c of [...rule.advisory, ...(rule.run === "parallel" ? [rule.if, ...rule.override.map((o) => o.if)].flatMap(callsOf) : [])]) {
+      const { key, r } = classifier(c, x.dir);
+      if (key && !r && !upfront.has(key)) upfront.set(key, { key, call: { ...c, output: null }, dir: x.dir });
+    }
     if (own === "none") noResult.push(...x.noResult);
     if (own === "wait") waits = true;
     if (own !== true) continue;

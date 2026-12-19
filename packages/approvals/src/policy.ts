@@ -131,7 +131,7 @@ function quotedPathsErrors(doc: Document): string[] {
   return out;
 }
 
-const callsOf = (c: Cond | undefined): Call[] => (typeof c !== "object" ? [] : "join" in c ? c.items.flatMap(callsOf) : c.call ? [c.call] : []);
+export const callsOf = (c: Cond | undefined): Call[] => (typeof c !== "object" ? [] : "join" in c ? c.items.flatMap(callsOf) : c.call ? [c.call] : []);
 
 /** `classifier` finds a repo/ or org/ definition; without it a classifier fact is refused as not available yet. */
 export function parsePolicy(text: string, opts: { above?: Locals; account?: boolean; classifier?: ClassifierLookup } = {}): { ok: true; policy: Policy } | { ok: false; errors: string[] } {

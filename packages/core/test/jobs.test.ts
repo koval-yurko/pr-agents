@@ -30,7 +30,7 @@ function recorder() {
 }
 const prData = (over: Partial<PrData> = {}): PrData => ({
   number: 7, state: "open", isDraft: false, isFork: false, title: "T", body: "", author: { login: "ann", isBot: false },
-  headSha: "h", headRef: "feat", baseSha: "b", baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", labels: [], ...over,
+  headSha: "h", headRef: "feat", baseSha: "b", baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", labels: [], reviewers: [], ...over,
 });
 
 function setup(over: Partial<PrepareInput> = {}, gh: Partial<GitHub> = {}, store: Partial<Store> = {}) {
@@ -687,7 +687,7 @@ const approvalsRun = (over: Partial<RunContext> = {}) => sampleContext({
       files: [], authors: ["ann"], openedBy: "ann", openerCanWrite: true, canWrite: ["ann"], base: "main", visibility: "private", fingerprint: "f",
       approvals: [], changesRequested: [], reviewer: { state: "none", severity: null, at: null }, diffs: {},
     },
-    policies: null, headPolicyErrors: null, defs: {}, classifiers: {}, state: { v: 1, record: null, diffs: {}, commentId: null, classifiers: {}, tools: {} }, questions: [],
+    policies: null, headPolicyErrors: null, defs: {}, classifiers: {}, state: { v: 1, record: null, diffs: {}, commentId: null, classifiers: {}, tools: {} }, questions: [], pr: { diff: "", cut: false, reviewers: [] },
   },
   ...over,
 });

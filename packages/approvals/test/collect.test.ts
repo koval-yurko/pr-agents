@@ -48,7 +48,7 @@ function setup(over: Over = {}) {
   const gh = {
     pr: async (): Promise<PrData> => ({
       number: 7, state: "open", isDraft: false, isFork: false, title: "T", body: "", author: { login: "ann", isBot: false },
-      headSha: HEAD, headRef: "feat", baseSha: BASE, baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", labels: [], ...over.pr,
+      headSha: HEAD, headRef: "feat", baseSha: BASE, baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", labels: [], reviewers: [], ...over.pr,
     }),
     readState: async () => ("state" in over ? over.state : { v: 1, record: { head: HEAD, pushers: ["ann"], gap: false }, diffs: {}, commentId: null }),
     defaultBranchTree: async () => ({ paths: over.tree ?? (over.policy === null ? [] : [POLICY_PATH]), truncated: over.truncated ?? false }),
@@ -164,6 +164,14 @@ test("a question whose diff is over 40,000 characters gets different at once, wi
   const key = `${fingerprint(big)}:${input.eval.fingerprint}`;
   assert.equal(input.state.diffs[key]!.value, "different");
   assert.equal(input.eval.diffs[key]!.value, "different");
+});
+
+test("the input has the head diff, cut at 40,000 characters, and the requested reviewers", async () => {
+  const small = await setup({ files: [file("src/a.ts", { patch: "@@ -1 +1 @@\n+x" })], pr: { reviewers: ["cy"] } }).run();
+  assert.deepEqual(small.pr, { diff: "--- src/a.ts\n+++ src/a.ts\n@@ -1 +1 @@\n+x", cut: false, reviewers: ["cy"] });
+  const big = await setup({ files: [file("src/a.ts", { patch: `@@ -1 +1 @@\n+${"x".repeat(40_001)}` })] }).run();
+  assert.equal(big.pr.diff.length, 40_000);
+  assert.equal(big.pr.cut, true);
 });
 
 test("the Reviewer result", async () => {

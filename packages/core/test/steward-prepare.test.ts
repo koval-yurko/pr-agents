@@ -12,7 +12,7 @@ import type { Watch } from "../src/steward.ts";
 
 const prData = (over: Partial<PrData> = {}): PrData => ({
   number: 7, state: "open", isDraft: false, isFork: false, title: "T", body: "", author: { login: "ann", isBot: false },
-  headSha: "h", headRef: "feat", baseSha: "b", baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", labels: [], ...over,
+  headSha: "h", headRef: "feat", baseSha: "b", baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", labels: [], reviewers: [], ...over,
 });
 const row = (over: Partial<Watch> = {}): Watch => ({ status: "watching", by_person: false, person_at: "t", person_sha: "a", fix_at: "t", comment_id: null, instruction: null, instruction_id: null, ...over });
 const now = new Date("2026-12-14T10:00:00Z");

@@ -13,6 +13,7 @@ const input = (keys: string[]): ApprovalsInput => ({
   },
   policies: null, headPolicyErrors: null, defs: {}, classifiers: {}, state: { v: 1, record: null, diffs: {}, commentId: null, classifiers: {}, tools: {} },
   questions: keys.map((key) => ({ key, from: "a", to: "b", fromDiff: `old ${key}`, toDiff: `new ${key}` })),
+  pr: { diff: "", cut: false, reviewers: [] },
 });
 const context = (keys: string[]) => sampleContext({ agent: "approvals", trigger: "pr_pushed", command: null, commentText: "", commentId: null, input: input(keys) });
 const fake = (steps: (string | Error)[]) => {
@@ -68,5 +69,5 @@ test("the prompt says the diff is data", () => {
 test("the handler returns the answers in approvals", async () => {
   const { oc } = fake(["trivial"]);
   const out = await approvalsHandlers["approvals:pr_pushed"]!.run(context(["a"]), oc, "", "");
-  assert.deepEqual(out, { actions: [], approvals: { answers: [{ key: "a", value: "trivial" }] } });
+  assert.deepEqual(out, { actions: [], approvals: { answers: [{ key: "a", value: "trivial" }], classifiers: [] } });
 });

@@ -30,7 +30,7 @@ const input = (over: Partial<ApprovalsInput> = {}, state: Partial<ApprovalsState
     fingerprint: "fp-now", approvals: [], changesRequested: [], reviewer: { state: "none", severity: null, at: null }, diffs: {},
   },
   policies: policy(1), headPolicyErrors: null, defs: {}, classifiers: {},
-  state: { v: 1, record, diffs: {}, commentId: null, classifiers: {}, tools: {}, ...state }, questions: [], ...over,
+  state: { v: 1, record, diffs: {}, commentId: null, classifiers: {}, tools: {}, ...state }, questions: [], pr: { diff: "", cut: false, reviewers: [] }, ...over,
 });
 const answers = (...a: [string, string][]): AgentResult => sampleResult({ actions: [], approvals: { answers: a.map(([key, value]) => ({ key, value })) } });
 
@@ -47,7 +47,7 @@ function setup(o: { input?: ApprovalsInput | undefined; result?: AgentResult | n
     gh: {
       pr: async () => ({
         number: 7, state: "open", isDraft: false, isFork: false, title: "T", body: "B", author: { login: "ann", isBot: false }, headSha: HEAD, headRef: "feat",
-        baseSha: "b".repeat(40), baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", labels: [], ...o.pr,
+        baseSha: "b".repeat(40), baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", labels: [], reviewers: [], ...o.pr,
       }),
       checkRun: step("checkRun"), upsertComment: step("upsertComment", 55), readState: step("readState", null),
     },

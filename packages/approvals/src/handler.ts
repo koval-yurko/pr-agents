@@ -1,10 +1,24 @@
 import type { Handler } from "../../core/src/handlers.ts";
+import type { ApprovalsInput } from "../../core/src/approvals.ts";
 import { answerQuestions } from "./diff.ts";
+import type { DiffClass } from "./evaluate.ts";
+import { runClassifiers } from "./classify/run.ts";
 import { collectApprovals } from "./collect.ts";
 import { revertedPrs } from "./signals.ts";
 
-// The agent job answers the reviewer/diff questions of collect. No questions: no model call.
-const classify: Handler = { stage: "approvals.classify", collect: collectApprovals, run: async (context, oc) => ({ actions: [], approvals: await answerQuestions(context, oc) }) };
+// The agent job answers the reviewer/diff questions of collect, then runs the classifiers that the rules need. Nothing to ask: no model call.
+const classify: Handler = {
+  stage: "approvals.classify", collect: collectApprovals,
+  async run(context, oc) {
+    const now = new Date();
+    const { answers } = await answerQuestions(context, oc);
+    // the answers feed the classifier rounds, as publish reads them
+    const input = context.input as ApprovalsInput;
+    const diffs = Object.fromEntries(answers.map((a) => [a.key, { value: a.value as DiffClass, at: now.toISOString() }]));
+    const next = answers.length ? { ...context, input: { ...input, eval: { ...input.eval, diffs: { ...input.eval.diffs, ...diffs } } } } : context;
+    return { actions: [], approvals: { answers, classifiers: await runClassifiers(next, oc, now) } };
+  },
+};
 
 export const approvalsHandlers: Record<string, Handler> = {
   "approvals:pr_opened": classify,

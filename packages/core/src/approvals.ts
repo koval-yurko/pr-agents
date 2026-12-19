@@ -82,6 +82,8 @@ export const approvalsInputSchema = z.strictObject({
   classifiers: z.record(z.string(), classifierResultSchema),
   state: approvalsStateSchema,
   questions: z.array(z.strictObject({ key: z.string(), from: z.string(), to: z.string(), fromDiff: z.string().max(MAX_DIFF), toDiff: z.string().max(MAX_DIFF) })),
+  /** for the classifier prompts: the head diff (`cut` when it was longer than MAX_DIFF) and the requested reviewers; the agent job has no token */
+  pr: z.strictObject({ diff: z.string().max(MAX_DIFF), cut: z.boolean(), reviewers: z.array(z.string()) }),
 });
 export type ApprovalsInput = z.infer<typeof approvalsInputSchema>;
 
@@ -92,8 +94,17 @@ export const approvalsNoticeSchema = z.strictObject({
 });
 export type ApprovalsNotice = z.infer<typeof approvalsNoticeSchema>;
 
-/** What the agent job writes for Approvals: 1 answer for each question of collect. publish checks the keys and the words. */
+const text = z.string().max(5000);
+const change = z.strictObject({ add: z.array(text).max(64), remove: z.array(text).max(64) });
+/** 1 classifier answer of the agent job. Untrusted: publish checks it against the definition and the hard limits. `ref` is the `defs` key. */
+export const classifierAnswerSchema = z.strictObject({
+  key: text, ref: text, status: z.enum(["ok", "error", "incomplete"]), outputs: z.record(text, z.union([text, z.number()])),
+  comment: text.optional(), labels: change.optional(), reviewers: change.optional(), costUsd: z.number().min(0), capReached: z.boolean().optional(),
+});
+
+/** What the agent job writes for Approvals: 1 answer for each question of collect, and the classifier answers. publish checks the keys and the words. */
 export const approvalsResultSchema = z.strictObject({
   answers: z.array(z.strictObject({ key: z.string().max(200), value: z.string().max(50) })).max(20),
+  classifiers: z.array(classifierAnswerSchema).max(32).optional(),
 });
 export type ApprovalsResult = z.infer<typeof approvalsResultSchema>;

@@ -116,7 +116,7 @@ function fakeGh(o: { headSha?: string; baseSha?: string; mergeable?: boolean; ch
   const headSha = o.headSha ?? "1".repeat(40);
   const pr: PrData = {
     number: 7, state: "open", isDraft: false, isFork: false, title: "Fix", body: "", author: { login: "ann", isBot: false },
-    headSha, headRef: "feat", baseSha: o.baseSha ?? "2".repeat(40), baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", labels: [],
+    headSha, headRef: "feat", baseSha: o.baseSha ?? "2".repeat(40), baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", labels: [], reviewers: [],
   };
   const opened: [number, string][] = [];
   const gh = {

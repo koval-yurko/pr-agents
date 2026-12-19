@@ -47,10 +47,10 @@ test("prCommitMessages reads the commits of the PR only", async () => {
 });
 
 test("pr reads the facts, with an empty body for null", async () => {
-  const { gh } = fake({ "GET /repos/o/r/pulls/7": { body: pull() } });
+  const { gh } = fake({ "GET /repos/o/r/pulls/7": { body: pull({ requested_reviewers: [{ login: "cy" }] }) } });
   assert.deepEqual(await gh.pr(7), {
     number: 7, state: "open", isDraft: false, isFork: false, title: "T", body: "",
-    author: { login: "ann", isBot: false }, headSha: "h", headRef: "feat", baseSha: "b", baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", labels: ["bug"],
+    author: { login: "ann", isBot: false }, headSha: "h", headRef: "feat", baseSha: "b", baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", labels: ["bug"], reviewers: ["cy"],
   });
 });
 

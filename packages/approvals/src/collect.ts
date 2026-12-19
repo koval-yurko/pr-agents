@@ -295,6 +295,7 @@ export async function collectApprovals(context: RunContext, gh: GitHub, tools: C
       reviewer: reviewerResult(check, running), diffs: state.diffs,
     },
     policies, headPolicyErrors, defs, classifiers, state, questions: [],
+    pr: { diff: texts.get(headPrint)!.slice(0, MAX_DIFF), cut: texts.get(headPrint)!.length > MAX_DIFF, reviewers: pr.reviewers },
   };
   if (Array.isArray(policies)) {
     for (const q of evaluate({ ...input.eval, policies, canWrite: (a) => canWrite.includes(a), classifiers, defs: lookup, now }).questions) {
