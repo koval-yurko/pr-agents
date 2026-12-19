@@ -11,7 +11,7 @@ import { classifierPrompt, readAnswer } from "./prompt.ts";
 type Answer = NonNullable<ApprovalsResult["classifiers"]>[number];
 const MAX_ROUNDS = 8;
 const MAX_ANSWERS = 32;
-const DENY_ALL: PermissionRule[] = [{ action: "*", resource: "*", effect: "deny" }];
+export const DENY_ALL: PermissionRule[] = [{ action: "*", resource: "*", effect: "deny" }];
 const READ = ["read", "grep", "glob"];
 const HIDDEN = [".pr-agents/**", "**/.pr-agents/**", "CLAUDE.md", "**/CLAUDE.md", "AGENTS.md", "**/AGENTS.md"];
 /** The tool `code`: read-only in the PR checkout; the last matching rule wins. The hidden files are also deleted from the checkout first. */
