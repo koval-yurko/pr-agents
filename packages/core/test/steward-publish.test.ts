@@ -418,7 +418,7 @@ test("steering and skipped answers of a run that is not live are saved without a
 });
 
 test("steering given in this run makes a later skipped answer a skipped row of that instruction", async () => {
-  const s = setup({ problems: [instr(), check("a")], answers: [iSaid("steering"), answer("a", "skipped")], commits: [] });
+  const s = setup({ problems: [instr(), check("a")], answers: [iSaid("steering"), answer("a", "skipped")], commits: [], watch: { instruction_id: 9, instruction: "rename" } });
   await s.run();
   assert.deepEqual(rowsFull(s).map((r) => [r.result, r.instruction_id]), [["steering", 9], ["skipped", 9]]);
   assert.equal(s.comments().length, 1);
@@ -428,11 +428,22 @@ test("steering given in this run makes a later skipped answer a skipped row of t
 });
 
 test("the end-of-run status keeps the instruction files, the instruction and the skipped list", async () => {
-  const s = setup({ problems: [check("a")], answers: [answer("a", "skipped")], commits: [] });
+  const s = setup({ problems: [check("a")], answers: [answer("a", "skipped")], commits: [], watch: { instruction_id: 9, instruction: "only tests" } });
   Object.assign(s.input.plan, { steering: { id: 9, text: "only tests" }, stewardRules: "rules", rules: [{ path: "CLAUDE.md", text: "x" }], skipped: ["check `old`"] });
   await s.run();
   const status = (s.log.find((l) => l[0] === "upsertComment")![3] as string).replaceAll("\u200b", "");
   assert.match(status, /I follow these instruction files: `\.pr-agents\/steward\.md`, `CLAUDE\.md`\./);
   assert.match(status, /\*\*Instruction:\*\* only tests/);
   assert.match(status, /skipped by the instruction: check `old`, check `a`/);
+});
+
+test("the end-of-run status leaves out a steering that a new fix command replaced during the run", async () => {
+  for (const watch of [{ instruction_id: 12, instruction: "only lint" }, { instruction_id: null, instruction: null }]) {
+    const s = setup({ problems: [check("a")], answers: [answer("a", "skipped")], commits: [], watch });
+    s.input.plan.steering = { id: 9, text: "only tests" };
+    await s.run();
+    const status = s.log.find((l) => l[0] === "upsertComment")![3] as string;
+    assert.doesNotMatch(status, /Instruction:/);
+    assert.doesNotMatch(status, /only tests/);
+  }
 });

@@ -8,7 +8,7 @@ import { unwatchedWorkflows } from "../../core/src/stale-list.ts";
 import { THIN_WORKFLOW } from "../../core/src/steward-git.ts";
 import { guard, isAttempt } from "../../core/src/steward-guard.ts";
 import { followsOf, names, renderLimit, renderStatus, renderStopped, renderUpdateNever, withSkipped } from "../../core/src/steward-render.ts";
-import { type AttemptRow, LIMITS, type Problem, type SignalRow, STEWARD_RULES, type StewardPlan, type Watch, WATCH_LABEL, WORK_LABEL } from "../../core/src/steward.ts";
+import { type AttemptRow, cutStewardRules, LIMITS, type Problem, type SignalRow, STEWARD_RULES, type StewardPlan, type Watch, WATCH_LABEL, WORK_LABEL } from "../../core/src/steward.ts";
 import { runStart } from "../../core/src/store.ts";
 import { collectReview } from "../../reviewer/src/collect.ts";
 import { baseId } from "../../reviewer/src/group.ts";
@@ -161,7 +161,7 @@ export async function planSteward(
         .map((p): Problem => ({ ...p, earlier: earlier(p.key) })),
     ];
   }
-  skipped = problems.filter((p) => skippedKeys.has(p.key)).map((p) => p.label);
+  skipped = problems.filter((p) => skippedKeys.has(p.key)).map((p) => p.label).slice(0, LIMITS.skipped);
   problems = problems.filter((p) => !skippedKeys.has(p.key));
   if (!(await stillOn(headSha))) return null;
   if (waiting) return endWith(waiting);
@@ -235,8 +235,7 @@ export async function planSteward(
 async function loadRules(gh: GitHub, number: number) {
   const { rules, rulesLeftOut } = await readRules(gh, number, ["CLAUDE.md", "AGENTS.md"]);
   const file = await gh.defaultBranchFile(STEWARD_RULES);
-  // A cut in the middle of a character leaves a replacement character at the end.
-  const stewardRules = file === null ? null : Buffer.from(file).subarray(0, LIMITS.stewardRulesBytes).toString().replace(/\uFFFD$/, "");
+  const stewardRules = cutStewardRules(file);
   return { rules, rulesLeftOut, stewardRules, follows: followsOf({ stewardRules, rules }) };
 }
 

@@ -12,9 +12,19 @@ export const SKIP_CI = /\[(skip ci|ci skip|no ci|skip actions|actions skip)\]|sk
 /** A keyword and an issue (#12, o/r#12 or its URL): GitHub closes the issue when the commit reaches the default branch. Ends before the number. */
 export const CLOSES = /\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\b\s*:?\s*(([\w.-]+\/[\w.-]+)?#|https?:\/\/\S+\/issues\/)(?=\d)/gi;
 export const MAX_SUBJECT = 100;
-export const LIMITS = { attempts: 3, inRow: 5, inHour: 5, conflictRuns: 3, problems: 10, logBytes: 100 * 1024, commits: 20, bundleBytes: 10 * 1024 * 1024, commentFiles: 10, commentLines: 300, instructionChars: 1000, stewardRulesBytes: 20 * 1024 };
+export const LIMITS = { attempts: 3, inRow: 5, inHour: 5, conflictRuns: 3, problems: 10, logBytes: 100 * 1024, commits: 20, bundleBytes: 10 * 1024 * 1024, commentFiles: 10, commentLines: 300, instructionChars: 1000, stewardRulesBytes: 20 * 1024, skipped: 20 };
 /** The rules of the repo for the Steward, read from the default branch. */
 export const STEWARD_RULES = ".pr-agents/steward.md";
+
+/** STEWARD_RULES cut at LIMITS.stewardRulesBytes, never in the middle of a UTF-8 character. */
+export function cutStewardRules(file: string | null): string | null {
+  if (file === null) return null;
+  const buf = Buffer.from(file);
+  if (buf.length <= LIMITS.stewardRulesBytes) return file;
+  let end = LIMITS.stewardRulesBytes;
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) end--; // buf[end] is the first byte left out; a continuation byte means a cut character
+  return buf.subarray(0, end).toString();
+}
 
 export interface Watch {
   status: "watching" | "stopped" | "closed";
@@ -76,7 +86,7 @@ export const stewardPlanSchema = z.strictObject({
   /** The active steering instruction. */
   steering: z.strictObject({ id: z.int(), text: z.string() }).nullable().default(null),
   /** The labels of the problems that the instruction left out of this plan, for the status comment. */
-  skipped: z.array(z.string()).default([]),
+  skipped: z.array(z.string()).max(LIMITS.skipped).default([]),
 });
 /** The input type: the plans of the eval cases and old plans have no stewardRules and steering. */
 export type StewardPlan = z.input<typeof stewardPlanSchema>;

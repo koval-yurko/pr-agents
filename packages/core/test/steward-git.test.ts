@@ -399,10 +399,13 @@ test("a hook of the remote that refuses gives refused, and the reason has no tok
   }
 });
 
-test("an instruction fix of 11 files is refused", () => {
-  const s = scenario();
-  const many = Object.fromEntries(Array.from({ length: LIMITS.commentFiles + 1 }, (_, i) => [`f${i}.txt`, "x"]));
-  const c = make(s.work, { ...s.files, ...many }, [s.head]);
+test("an instruction fix of 10 files passes, and one of 11 files is refused", () => {
   const instruction: Problem = { kind: "instruction", key: "instruction:9", label: "your instruction", earlier: [], commentId: 9, text: "do it" };
-  assert.throws(() => checkBundle(s.job(c, [instruction], [fixed("instruction:9", c)])), (e: Error) => e instanceof InvalidResult && /11 files/.test(e.message));
+  const files = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`f${i}.txt`, "x"]));
+  const s = scenario();
+  const ten = make(s.work, { ...s.files, ...files(LIMITS.commentFiles) }, [s.head]);
+  assert.equal(checkBundle(s.job(ten, [instruction], [fixed("instruction:9", ten)])).length, 1);
+  const t = scenario();
+  const eleven = make(t.work, { ...t.files, ...files(LIMITS.commentFiles + 1) }, [t.head]);
+  assert.throws(() => checkBundle(t.job(eleven, [instruction], [fixed("instruction:9", eleven)])), (e: Error) => e instanceof InvalidResult && /11 files/.test(e.message));
 });
