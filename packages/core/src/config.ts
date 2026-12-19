@@ -33,6 +33,7 @@ export const configSchema = z.strictObject({
   monthlyCapUsd: usd,
   reviewer: z.strictObject({ mode: z.enum(["every_push", "once", "manual"]), tips: z.boolean(), level: z.enum(LEVELS) }),
   steward: z.strictObject({ mode: z.enum(["auto", "manual", "off"]), comments: z.boolean(), checks: z.boolean(), findings: z.boolean(), drafts: z.boolean(), update: z.enum(UPDATE_MODES), workflows: z.boolean() }),
+  approvals: z.strictObject({ account: z.string().regex(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+\/[A-Za-z0-9._/-]+$/).refine((s) => !s.split("/").includes("..")).nullable() }),
 });
 export type Config = z.infer<typeof configSchema>;
 export type ModelChoice = z.infer<typeof modelChoice>;
@@ -43,6 +44,7 @@ const overrideSchema = z.strictObject({
   monthlyCapUsd: usd.optional(),
   reviewer: configSchema.shape.reviewer.partial().optional(),
   steward: configSchema.shape.steward.partial().optional(),
+  approvals: configSchema.shape.approvals.partial().optional(),
 });
 
 const DEFAULTS: Config = {
@@ -59,6 +61,7 @@ const DEFAULTS: Config = {
   monthlyCapUsd: 40,
   reviewer: { mode: "every_push", tips: true, level: "standard" },
   steward: { mode: "auto", comments: true, checks: true, findings: true, drafts: false, update: "only_on_conflicts", workflows: false },
+  approvals: { account: null },
 };
 
 export class ConfigError extends Error {}
@@ -93,6 +96,7 @@ export function loadConfig(fileYaml: string | null, variableYaml: string | null)
     }
     Object.assign(config.reviewer, over.reviewer);
     Object.assign(config.steward, over.steward);
+    Object.assign(config.approvals, over.approvals);
     for (const agent of Object.keys(AGENTS) as AgentName[]) {
       const cap = over.capsUsd?.[agent];
       if (cap !== undefined) config.capsUsd[agent] = lower(`capsUsd.${agent}`, cap, DEFAULTS.capsUsd[agent]);
