@@ -61,7 +61,7 @@ test("stewardLocal works in a bare repo whose base exists only as a local branch
   const r = await stewardLocal({
     repoDir: bare, baseSha, baseRef: "main", headSha, problems: [checkProblem], modelApiKey: "k", withOpenCode: fake,
     inspect: async ({ dir, bundle, result }) => ({
-      bundle, answers: result.problems.map((p) => p.answer), remotes: git(dir, "remote"), base: git(dir, "rev-parse", "refs/remotes/origin/main"),
+      bundle, answers: result!.problems.map((p) => p.answer), remotes: git(dir, "remote"), base: git(dir, "rev-parse", "refs/remotes/origin/main"),
     }),
   });
   assert.equal(r.status, "done");
@@ -243,8 +243,6 @@ test("main fast-forwards the branch of the user with the local commits and pushe
   const { dir, baseSha, headSha } = userRepo();
   const lines = output(t);
   withKey(t);
-  // A stale ref of an earlier run is replaced.
-  git(dir, "branch", "steward/pr-7", baseSha);
   const { gh } = fakeGh({ headSha, baseSha, checks: raw(run("test", { id: 1 })) });
   assert.equal(await main(["--pr", "7"], { cwd: dir, gh, withOpenCode: fake }), 0);
   assert.equal(git(dir, "rev-parse", "HEAD~1"), headSha);
@@ -262,11 +260,6 @@ test("main keeps the commits on steward/pr-<n> and changes no branch when the br
   const { dir, baseSha, headSha } = userRepo();
   const lines = output(t);
   withKey(t);
-  // An earlier run left a ref that is not an ancestor of the new commits.
-  git(dir, "checkout", "-q", "-b", "old", baseSha);
-  write(dir, "b.ts", "old\n");
-  git(dir, "branch", "-f", "steward/pr-7", commit(dir));
-  git(dir, "checkout", "-q", "feat");
   const moving = (async (o, fn) => {
     // The developer goes to a stale main, an ancestor of the head commit.
     git(dir, "checkout", "-q", "main");
@@ -316,4 +309,72 @@ test("stewardLocal plans .pr-agents/steward.md of the base commit, null without 
   assert.equal(await run((d) => write(d, ".pr-agents/steward.md", "Never touch src/legacy.\n")), "Never touch src/legacy.\n");
   assert.equal(await run(() => {}), null);
   assert.equal((await run((d) => write(d, ".pr-agents/steward.md", "a".repeat(LIMITS.stewardRulesBytes + 50))))?.length, LIMITS.stewardRulesBytes);
+});
+
+const failing = (headSha: string, baseSha: string) => fakeGh({ headSha, baseSha, checks: raw(run("test", { id: 1 })) }).gh;
+
+test("main refuses a flag without a value", async (t) => {
+  const { dir, baseSha, headSha } = userRepo();
+  const lines = output(t);
+  const gh = failing(headSha, baseSha);
+  assert.equal(await main(["--pr", "7", "--only"], { cwd: dir, gh, withOpenCode: neverCalled }), 2);
+  assert.equal(await main(["--only", "--json"], { cwd: dir, gh, withOpenCode: neverCalled }), 2);
+  assert.equal(await main(["--pr"], { cwd: dir, gh, withOpenCode: neverCalled }), 2);
+  assert.deepEqual(lines, ["--only needs a value", "--only needs a value", "--pr needs a value"]);
+});
+
+test("main stops without a Git name and email, and does not commit as the bot", async (t) => {
+  const { dir, baseSha, headSha } = userRepo();
+  const lines = output(t);
+  withKey(t);
+  // No global config of the developer who runs the tests.
+  const global = process.env.GIT_CONFIG_GLOBAL;
+  process.env.GIT_CONFIG_GLOBAL = "/dev/null";
+  t.after(() => (global === undefined ? delete process.env.GIT_CONFIG_GLOBAL : (process.env.GIT_CONFIG_GLOBAL = global)));
+  git(dir, "config", "--unset", "user.email");
+  assert.equal(await main(["--pr", "7"], { cwd: dir, gh: failing(headSha, baseSha), withOpenCode: neverCalled }), 2);
+  assert.match(lines.join("\n"), /the commits need your name and email\. Run `git config user\.name "Your Name"` and `git config user\.email you@example\.com` first\./);
+  assert.equal(git(dir, "rev-parse", "HEAD"), headSha);
+});
+
+test("main stops when a branch steward exists", async (t) => {
+  const { dir, baseSha, headSha } = userRepo();
+  const lines = output(t);
+  withKey(t);
+  git(dir, "branch", "steward", baseSha);
+  assert.equal(await main(["--pr", "7"], { cwd: dir, gh: failing(headSha, baseSha), withOpenCode: neverCalled }), 2);
+  assert.match(lines.join("\n"), /a branch `steward` exists, so Git cannot make the branch `steward\/pr-7` for the commits\. Rename it first\./);
+});
+
+test("main keeps a leftover steward/pr-<n> and says how to delete it", async (t) => {
+  const { dir, baseSha, headSha } = userRepo();
+  const lines = output(t);
+  withKey(t);
+  git(dir, "branch", "steward/pr-7", baseSha);
+  assert.equal(await main(["--pr", "7"], { cwd: dir, gh: failing(headSha, baseSha), withOpenCode: neverCalled }), 2);
+  assert.match(lines.join("\n"), /the branch `steward\/pr-7` of an earlier run exists\. Look at its commits, then delete it with `git branch -D steward\/pr-7`\./);
+  assert.equal(git(dir, "rev-parse", "steward/pr-7"), baseSha);
+});
+
+test("main stops when steward/pr-<n> is checked out", async (t) => {
+  const { dir, baseSha, headSha } = userRepo();
+  const lines = output(t);
+  withKey(t);
+  git(dir, "checkout", "-q", "-b", "steward/pr-7");
+  assert.equal(await main(["--pr", "7"], { cwd: dir, gh: failing(headSha, baseSha), withOpenCode: neverCalled }), 2);
+  assert.match(lines.join("\n"), /you are on the branch `steward\/pr-7`, and local mode keeps its commits there\. Switch to the branch of the PR first\./);
+  assert.equal(git(dir, "rev-parse", "HEAD"), headSha);
+});
+
+test("main says that a run stopped at the cost cap before its result, and keeps its commits", async (t) => {
+  const { dir, baseSha, headSha } = userRepo();
+  const lines = output(t);
+  withKey(t);
+  // The fix is committed, then the cap ends the run without a result.
+  const capped = (async (o, fn) => ({ ...(await fake(o, fn)), value: null, status: "cap_reached" })) as typeof withOpenCode;
+  assert.equal(await main(["--pr", "7"], { cwd: dir, gh: failing(headSha, baseSha), withOpenCode: capped }), 0);
+  const text = lines.join("\n");
+  assert.match(text, /The Steward stopped at its cost cap before its result\. It has no answer for the problems, but it made the commits below\./);
+  assert.match(text, /Commits:\n\w+ fix: a/);
+  assert.equal(git(dir, "rev-parse", "HEAD~1"), headSha);
 });
