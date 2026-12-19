@@ -41,6 +41,7 @@ export function resolveModel(w: string): ModelChoice | null {
 }
 
 const name = z.string().regex(word, "use lower-case letters, digits and _ only");
+const key = z.string().regex(/^[a-z0-9][a-z0-9_]*$/, "a name has lower-case letters, digits and _, and does not start with _");
 const outWord = z
   .string()
   .regex(/^[a-z0-9][a-z0-9_]*$/, "a word has lower-case letters, digits and _, and does not start with _")
@@ -64,13 +65,14 @@ const defSchema = z.strictObject({
   model: z.string(),
   prompt: z.string().optional(),
   outputs: z
-    .record(z.string(), output)
-    .refine((o) => !Object.keys(o).some((k) => k === "severity" || k.startsWith("_")), { error: "the output names severity and names that start with _ are refused" })
+    .record(key, output)
+    .refine((o) => !Object.hasOwn(o, "severity"), { error: "the output name severity is refused" })
     .optional(),
-  inputs: z.record(name, input).optional(),
+  inputs: z.record(key, input).optional(),
   tools: z
     .array(z.string())
     .superRefine((t, ctx) => {
+      if (new Set(t).size !== t.length) ctx.addIssue({ code: "custom", message: "a tool is named twice" });
       for (const x of t) if (x === "findings") ctx.addIssue({ code: "custom", message: "findings is not available yet" });
       else if (!TOOLS.includes(x)) ctx.addIssue({ code: "custom", message: `unknown tool ${x}` });
     })
@@ -82,7 +84,7 @@ const where = (i: z.core.$ZodIssue) => [...i.path, i.message].join(": ");
 
 export function parseDef(o: { name: string; defYml: string; promptMd: string | null; refs: Record<string, string>; capUsd: number }): { ok: true; def: ClassifierDef } | { ok: false; errors: string[] } {
   const errors: string[] = [];
-  if (!name.safeParse(o.name).success || o.name.length === 0 || o.name.length > 64) errors.push(`name: ${o.name} must be 1 to 64 lower-case letters, digits and _`);
+  if (!name.safeParse(o.name).success || o.name.length > 64) errors.push(`name: ${o.name} must be 1 to 64 lower-case letters, digits and _`);
   if (Buffer.byteLength(o.defYml) > MAX_DEF) errors.push("def.yml is over 64 KiB");
   if (o.promptMd !== null && Buffer.byteLength(o.promptMd) > MAX_PROMPT) errors.push("prompt.md is over 512 KiB");
   if (errors.length) return { ok: false, errors };
@@ -99,11 +101,11 @@ export function parseDef(o: { name: string; defYml: string; promptMd: string | n
   if (!model) errors.push(`model: ${d.model} must be haiku, sonnet, opus or the ID of a model with a price in opencode.json`);
   if (d.prompt !== undefined && o.promptMd !== null) errors.push("prompt: give the prompt in def.yml or in prompt.md, not both");
   const prompt = d.prompt ?? o.promptMd;
-  if (prompt === null || prompt === undefined) errors.push("prompt: needed in def.yml or in prompt.md");
-  if (errors.length || !model || prompt == null) return { ok: false, errors };
+  if (!prompt?.trim()) errors.push("prompt: needed in def.yml or in prompt.md, and not empty");
+  if (errors.length || !model || !prompt) return { ok: false, errors };
   const warnings: string[] = [];
   let time = d.budget?.time ?? DEFAULT_TIME;
-  let cost = d.budget?.cost ?? DEFAULT_COST;
+  let cost = d.budget?.cost ?? Math.min(DEFAULT_COST, o.capUsd);
   if (time > MAX_TIME) (warnings.push(`budget.time ${time} was cut to ${MAX_TIME}`), (time = MAX_TIME));
   if (cost > o.capUsd) (warnings.push(`budget.cost ${cost} was cut to ${o.capUsd}, the cap of the run`), (cost = o.capUsd));
   return {

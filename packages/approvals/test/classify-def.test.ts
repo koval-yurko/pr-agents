@@ -44,6 +44,18 @@ test("inputs and numeric outputs", () => {
   assert.match(errs(`outputs: { x: { type: numeric, min: 5, max: 1 } }`), /min/);
 });
 
+test("names, tools, prompt and default cost", () => {
+  assert.match(errs(`outputs: { "Risk Level": { type: criteria, values: [a] } }`), /name/);
+  assert.match(errs(`outputs: { "a.b": { type: criteria, values: [a] } }`), /name/);
+  assert.match(errs(`outputs: { _x: { type: criteria, values: [a] } }`), /name/);
+  assert.match(errs(`inputs: { "A b": { values: [a], default: a } }`), /name/);
+  assert.ok(run(`outputs: { error: { type: criteria, values: [a] } }`).ok);
+  assert.match(errs(`tools: [code, code]`), /twice/);
+  assert.match(errs(``, { base: { ...BASE, prompt: "  " } }), /not empty/);
+  const r = parseDef({ name: "risk", defYml: RISK_YML, promptMd: null, refs: {}, capUsd: 0.1 });
+  assert.ok(r.ok && r.def.budget.cost === 0.1 && r.def.warnings.length === 0);
+});
+
 test("a budget over the cap is cut, with a warning", () => {
   const r = parseDef({ name: "risk", defYml: RISK_YML + "budget: { cost: 5, time: 9000 }\n", promptMd: null, refs: {}, capUsd: 1 });
   assert.ok(r.ok && r.def.budget.cost === 1 && r.def.budget.time === 3600 && r.def.warnings.length === 2);
