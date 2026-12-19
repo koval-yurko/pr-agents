@@ -8,7 +8,7 @@ import { type RawChecks, readChecks } from "../../core/src/checks.ts";
 import { loadConfig } from "../../core/src/config.ts";
 import { contextPr, type GitHub, openGitHub, type PrData } from "../../core/src/github.ts";
 import { withOpenCode as realWithOpenCode, type Usage } from "../../core/src/opencode.ts";
-import { LIMITS, type Problem, STEWARD_RULES, type StewardPlan, type StewardResult } from "../../core/src/steward.ts";
+import { cutStewardRules, LIMITS, type Problem, STEWARD_RULES, type StewardPlan, type StewardResult } from "../../core/src/steward.ts";
 import { AGENTS } from "../../core/src/types.ts";
 import { collectReview } from "../../reviewer/src/collect.ts";
 import { gitIn, localRules } from "../../reviewer/src/local.ts";
@@ -56,8 +56,7 @@ export async function stewardLocal<T = undefined>(opts: {
   // .pr-agents/steward.md comes from the base commit, as publish reads it from the default branch. Cut at the limit like collect.ts.
   let file: string | null = null;
   try { file = gitIn(repoDir)(["show", `${baseSha}:${STEWARD_RULES}`]); } catch { /* no such file */ }
-  const stewardRules = opts.stewardRules !== undefined ? opts.stewardRules
-    : file === null ? null : Buffer.from(file).subarray(0, LIMITS.stewardRulesBytes).toString().replace(/\uFFFD$/, "");
+  const stewardRules = opts.stewardRules !== undefined ? opts.stewardRules : cutStewardRules(file);
   const plan: StewardPlan = { problems: opts.problems, rules: rules.rules, stewardRules, steering: opts.steering ?? null, pushesInRow: 0, startedAt: new Date().toISOString() };
   const context = stewardContext({ repo: opts.repo ?? "local", baseSha, baseRef, headSha, title: opts.title ?? "Local run", body: opts.body ?? "", plan });
   if (opts.traceId) context.traceId = opts.traceId;

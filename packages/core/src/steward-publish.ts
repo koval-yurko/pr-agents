@@ -102,8 +102,7 @@ export async function publishSteward(i: StewardPublishInput): Promise<{ status: 
     const rows: AttemptRow[] = [];
     const explained: Parameters<typeof renderExplained>[0] = [];
     const reruns: number[] = [];
-    const replies: { p: Extract<Problem, { kind: "comment" }>; body: string | null; row: AttemptRow; fixed: boolean }[] = [];
-    const notes: { body: string; row: AttemptRow; fixed: boolean }[] = [];
+    const replies: { p: Extract<Problem, { kind: "comment" | "instruction" }>; body: string | null; row: AttemptRow; fixed: boolean }[] = [];
     for (const p of plan.problems) {
       const a = answers.get(p.key);
       if (!a) continue;
@@ -117,19 +116,17 @@ export async function publishSteward(i: StewardPublishInput): Promise<{ status: 
       // Without the live state, nothing that writes to the PR counts.
       if (!live) {
         rows.push(row(p, "dropped", commitOf.get(p.key)?.sha ?? null));
-      } else if (p.kind === "comment") {
-        // The answer goes to the thread, not to the PR. A fix is answered after its push.
+      } else if (p.kind === "comment" || p.kind === "instruction") {
+        // The answer goes to the thread or to the PR, not to the list of explained problems. A fix is answered after its push.
         const sha = commitOf.get(p.key)?.sha ?? "";
-        const r = a.answer === "fixed" ? row(p, "pushed", sha, commitOf.get(p.key)!.subject) : row(p, "explained", null, a.text);
+        const steers = p.kind === "instruction" && a.answer === "steering";
+        const r = a.answer === "fixed" ? row(p, "pushed", sha, commitOf.get(p.key)!.subject) : row(p, steers ? "steering" : "explained", null, a.text);
         rows.push(r);
-        const kind = a.answer as "fixed" | "too_large" | "no_change" | "cannot_fix";
-        replies.push({ p, row: r, fixed: kind === "fixed", body: renderCommentReply(kind === "fixed" ? { answer: kind, sha, text: a.text } : { answer: kind, text: a.text }) });
-      } else if (p.kind === "instruction") {
-        const sha = commitOf.get(p.key)?.sha ?? "";
-        const r = a.answer === "fixed" ? row(p, "pushed", sha, commitOf.get(p.key)!.subject) : row(p, a.answer === "steering" ? "steering" : "explained", null, a.text);
-        rows.push(r);
-        const kind = a.answer as "fixed" | "too_large" | "no_change" | "cannot_fix" | "steering";
-        notes.push({ row: r, fixed: kind === "fixed", body: renderInstructionReply(p.text, kind === "fixed" ? { answer: kind, sha, text: a.text } : { answer: kind, text: a.text }) });
+        const answer = a.answer === "fixed" ? { answer: "fixed" as const, sha, text: a.text }
+          : { answer: a.answer as "too_large" | "no_change" | "cannot_fix", text: a.text };
+        const body = p.kind === "comment" ? renderCommentReply(answer)
+          : renderInstructionReply(p.text, steers ? { answer: "steering", text: a.text } : answer);
+        replies.push({ p, row: r, fixed: a.answer === "fixed", body });
       } else if (a.answer === "fixed") {
         rows.push(row(p, "pushed", commitOf.get(p.key)!.sha, commitOf.get(p.key)!.subject));
       } else if (a.answer === "flaky" && p.kind === "check" && p.jobIds.length
@@ -182,12 +179,12 @@ export async function publishSteward(i: StewardPublishInput): Promise<{ status: 
       // A fix is answered and resolved only when its push worked, so a failed push is planned again.
       for (const { p, body, row: r, fixed } of replies) {
         if (fixed && r.result !== "pushed") continue;
+        if (p.kind === "instruction") {
+          await gh.comment(number, body!).catch((e) => log("The reply to the instruction", e));
+          continue;
+        }
         if (body) await gh.replyToComment(number, p.commentId, body).catch((e) => log("The reply in the thread", e));
         if (fixed) await gh.resolveThread(p.threadId).catch((e) => log("The resolve of the thread", e));
-      }
-      for (const { body, row: r, fixed } of notes) {
-        if (fixed && r.result !== "pushed") continue;
-        await gh.comment(number, body).catch((e) => log("The reply to the instruction", e));
       }
       for (const id of reruns) await gh.rerunJob(id);
     }
@@ -207,10 +204,13 @@ export async function publishSteward(i: StewardPublishInput): Promise<{ status: 
       const labelOf = (key: string) => plan.problems.find((p) => p.key === key)!.label;
       const skipped = [...plan.skipped ?? [], ...saved.filter((r) => r.result === "skipped").map((r) => labelOf(r.key))];
       const instruction = plan.problems.find((p) => p.kind === "instruction" && saved.some((r) => r.key === p.key && r.result === "steering"));
+      const ran = plan.steering ?? (instruction?.kind === "instruction" ? { id: instruction.commentId, text: instruction.text } : null);
+      // A new `@pr-agents fix` during the run replaces the steering, so the old text must not show.
+      const steering = ran && watch.instruction_id === ran.id ? ran.text : null;
       const body = renderStatus({
         now: watch.status === "watching" ? withSkipped(nowText, skipped) : "stopped", pushesInRow, unwatched: [],
         follows: followsOf({ stewardRules: plan.stewardRules ?? null, rules: plan.rules }),
-        steering: plan.steering?.text ?? (instruction?.kind === "instruction" ? instruction.text : null),
+        steering,
       });
       const id = await gh.upsertComment(number, watch.comment_id, body);
       if (id !== watch.comment_id) await store.saveWatch(repo, number, { comment_id: id });

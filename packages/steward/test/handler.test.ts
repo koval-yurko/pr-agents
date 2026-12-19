@@ -77,10 +77,10 @@ function fake(steps: Step[], dir: string) {
   return { oc, asked };
 }
 
-async function run(problems: Problem[], steps: Step[], o: { base?: (dir: string) => void; feat?: (dir: string) => void; now?: () => number; rules?: StewardPlan["rules"]; resultDir?: string; workflows?: boolean } = {}) {
+async function run(problems: Problem[], steps: Step[], o: { base?: (dir: string) => void; feat?: (dir: string) => void; now?: () => number; rules?: StewardPlan["rules"]; resultDir?: string; workflows?: boolean; steering?: StewardPlan["steering"] } = {}) {
   const { dir, head } = setup(o.base, o.feat);
   const resultDir = o.resultDir ?? temp();
-  const plan: StewardPlan = { problems, rules: o.rules ?? [], pushesInRow: 0, startedAt: "2026-12-15T11:00:00.000Z" };
+  const plan: StewardPlan = { problems, rules: o.rules ?? [], pushesInRow: 0, startedAt: "2026-12-15T11:00:00.000Z", steering: o.steering ?? null };
   const context = sampleContext({
     agent: "steward", trigger: "pr_pushed", command: null, commentText: "", commentId: null, input: plan,
     pr: { ...sampleContext().pr, title: "Add feat", body: "PR BODY", headSha: head, baseRef: "main" },
@@ -359,15 +359,7 @@ test("an instruction fixed over the limit gives too_large", async () => {
 });
 
 test("steering and skipped keep only where they are valid, and remove all changes", async () => {
-  const plan = (steering: StewardPlan["steering"]) => ({ steering });
-  const go = async (problems: Problem[], steps: Step[], steering: StewardPlan["steering"]) => {
-    const s = setup();
-    const resultDir = temp();
-    const p: StewardPlan = { problems, rules: [], pushesInRow: 0, startedAt: "2026-12-15T11:00:00.000Z", ...plan(steering) };
-    const context = sampleContext({ agent: "steward", trigger: "pr_pushed", command: null, commentText: "", commentId: null, input: p, pr: { ...sampleContext().pr, headSha: s.head, baseRef: "main" } });
-    const { oc } = fake(steps, s.dir);
-    return runSteward(context, oc, s.dir, resultDir);
-  };
+  const go = async (problems: Problem[], steps: Step[], steering: StewardPlan["steering"]) => (await run(problems, steps, { steering })).result;
   const dirty = (kind: string) => (d: string) => { write(d, "a.ts", "x\n"); return answer(kind, "", "t"); };
   const clean = (d: string) => { assert.equal(read(d, "a.ts"), "1\n2\n3\n"); return answer("no_change", "", "t"); };
   const r1 = await go([check("a")], [dirty("steering")], null);
@@ -383,11 +375,7 @@ test("steering and skipped keep only where they are valid, and remove all change
 });
 
 test("steering given in this run limits the later sessions of the same run", async () => {
-  const s = setup();
-  const p: StewardPlan = { problems: [instruction(), check("a")], rules: [], pushesInRow: 0, startedAt: "2026-12-15T11:00:00.000Z" };
-  const context = sampleContext({ agent: "steward", trigger: "pr_pushed", command: null, commentText: "", commentId: null, input: p, pr: { ...sampleContext().pr, headSha: s.head, baseRef: "main" } });
-  const { oc, asked } = fake([() => answer("steering", "", "ok"), () => answer("skipped", "", "outside")], s.dir);
-  const result = await runSteward(context, oc, s.dir, temp());
+  const { result, asked } = await run([instruction(), check("a")], [() => answer("steering", "", "ok"), () => answer("skipped", "", "outside")]);
   assert.deepEqual(result.problems.map((r) => r.answer), ["steering", "skipped"]);
   assert.match(asked[1]!.prompt, /<steering>\nonly lint\n<\/steering>/);
   assert.match(asked[1]!.prompt, /- "skipped":/);

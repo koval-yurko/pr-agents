@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { guard, isAttempt, type History } from "../src/steward-guard.ts";
-import { problemSchema, stewardPlanSchema, stewardResultSchema } from "../src/steward.ts";
+import { cutStewardRules, LIMITS, problemSchema, stewardPlanSchema, stewardResultSchema } from "../src/steward.ts";
 import { sampleAttempt, samplePlan, sampleWatch } from "./samples.ts";
 
 const T0 = Date.parse("2026-12-15T10:00:00Z");
@@ -121,6 +121,27 @@ test("the Steward result refuses a commit that is no SHA, and long texts", () =>
 test("the plan has 1 to 10 problems", () => {
   assert.ok(stewardPlanSchema.parse(samplePlan()));
   assert.throws(() => stewardPlanSchema.parse(samplePlan({ problems: [] })));
+});
+
+test("the skipped list of a plan has at most LIMITS.skipped labels", () => {
+  const labels = (n: number) => Array.from({ length: n }, (_, k) => `check \`${k}\``);
+  assert.ok(stewardPlanSchema.parse(samplePlan({ skipped: labels(LIMITS.skipped) })));
+  assert.throws(() => stewardPlanSchema.parse(samplePlan({ skipped: labels(LIMITS.skipped + 1) })));
+});
+
+test("cutStewardRules cuts at the byte limit, never inside a character, and keeps a real U+FFFD", () => {
+  const max = LIMITS.stewardRulesBytes;
+  assert.equal(cutStewardRules(null), null);
+  assert.equal(cutStewardRules("a".repeat(max + 5)), "a".repeat(max));
+  // "€" has 3 bytes: the limit falls after its first byte, so the whole character goes.
+  assert.equal(cutStewardRules(`${"a".repeat(max - 1)}€b`), "a".repeat(max - 1));
+  // The limit falls after its second byte.
+  assert.equal(cutStewardRules(`${"a".repeat(max - 2)}€b`), "a".repeat(max - 2));
+  // The limit falls just after the character: it stays.
+  assert.equal(cutStewardRules(`${"a".repeat(max - 3)}€b`), `${"a".repeat(max - 3)}€`);
+  // A file under the limit, and a cut file, keep a real U+FFFD at their end (3 bytes too).
+  assert.equal(cutStewardRules("rules \uFFFD"), "rules \uFFFD");
+  assert.equal(cutStewardRules(`${"a".repeat(max - 3)}\uFFFDb`), `${"a".repeat(max - 3)}\uFFFD`);
 });
 
 const commentProblem = {
