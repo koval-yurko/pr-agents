@@ -27,6 +27,7 @@ const CLASSIFIERS = ".pr-agents/classifiers/";
 /** `<dir>/.pr-agents/classifiers/<name>/<file>`; `dir` is "" at the root. */
 const CLASSIFIER_FILE = /^(?:(.*)\/)?\.pr-agents\/classifiers\/([^/]+)\/(.+)$/;
 const MAX_REFS = 20;
+const MAX_FOLDERS = 64;
 /** shortcut: no limit is given for a reference file, so it gets the one of prompt.md; change it if the spec gives one. */
 const MAX_REF = 512 * 1024;
 const severitySchema = z.object({ important: z.int().min(0), nit: z.int().min(0), pre_existing: z.int().min(0) });
@@ -76,8 +77,8 @@ async function readClassifier(name: string, files: string[], read: (file: string
   return r.ok ? r.def : { error: r.errors[0]! };
 }
 
-/** The classifier folders next to the policy files of the default branch, and the account folders. */
-async function readDefs(context: RunContext, gh: GitHub, treePaths: string[], dirs: string[]): Promise<Defs> {
+/** The classifier folders next to the policy files of the default branch, and the account folders. A string is the error of too many folders. */
+async function readDefs(context: RunContext, gh: GitHub, treePaths: string[], dirs: string[]): Promise<Defs | string> {
   const capUsd = context.config.capsUsd.approvals;
   const defs: Defs = {};
   const folders = new Map<string, string[]>();
@@ -88,6 +89,7 @@ async function readDefs(context: RunContext, gh: GitHub, treePaths: string[], di
     const key = `repo/${m[2]}@${dir}`;
     folders.set(key, [...(folders.get(key) ?? []), m[3]!]);
   }
+  if (folders.size > MAX_FOLDERS) return `${folders.size} classifier folders; the limit is ${MAX_FOLDERS}.`;
   await Promise.all([...folders].map(async ([key, files]) => {
     const [, name, dir] = /^repo\/(.+)@(.*)$/.exec(key)!;
     const base = `${dir ? `${dir}/` : ""}${CLASSIFIERS}${name}/`;
@@ -100,6 +102,7 @@ async function readDefs(context: RunContext, gh: GitHub, treePaths: string[], di
     const full = `${owner}/${repo}`;
     const base = `${folder.join("/")}/classifiers`;
     const names = (await gh.otherRepoDir(full, base)) ?? [];
+    if (names.length > MAX_FOLDERS) return `${names.length} account classifier folders; the limit is ${MAX_FOLDERS}.`;
     await Promise.all(names.map(async (name) => {
       const files = await gh.otherRepoDir(full, `${base}/${name}`);
       const def = files && (await readClassifier(name, files, (f) => gh.otherRepoFile(full, `${base}/${name}/${f}`), capUsd));
@@ -117,6 +120,8 @@ async function readPolicies(context: RunContext, gh: GitHub, files: ChangedFileD
   const tree = await gh.defaultBranchTree();
   const paths = tree.paths.filter(isPolicyPath).sort(byDepth);
   let defs: Defs = {};
+  /** the default-branch policy files that loaded, by path */
+  const loaded = new Map<string, string>();
   const localsByDir = new Map<string, Locals>();
   let accountLocals: Locals = {};
   const localsAbove = (dir: string): Locals => {
@@ -132,7 +137,9 @@ async function readPolicies(context: RunContext, gh: GitHub, files: ChangedFileD
     if (tree.truncated) return { title: TOO_MANY, errors: ["The tree of the default branch is cut."] };
     if (paths.length > MAX_POLICY_FILES) return { title: TOO_MANY, errors: [`${paths.length} policy files; the limit is ${MAX_POLICY_FILES}.`] };
     const list: PolicyFile[] = [];
-    defs = await readDefs(context, gh, tree.paths, paths.filter((p) => !policyPathError(p)).map(policyDir));
+    const read = await readDefs(context, gh, tree.paths, paths.filter((p) => !policyPathError(p)).map(policyDir));
+    if (typeof read === "string") return { title: "Too many classifier folders to read", errors: [read] };
+    defs = read;
     const account = context.config.approvals.account;
     if (account) {
       const [owner, repo, ...folder] = account.split("/");
@@ -158,6 +165,7 @@ async function readPolicies(context: RunContext, gh: GitHub, files: ChangedFileD
       const parsed = parsePolicy(text, { above: localsAbove(dir), classifier: parseLookup(defs, dir) });
       if (!parsed.ok) return void errors.push(...parsed.errors.map((e) => `${path}: ${e}`));
       localsByDir.set(dir, parsed.policy.locals);
+      loaded.set(path, text);
       // A local holds its scope, a circle that JSON cannot write: the locals stay in localsByDir.
       list.push({ path, dir, kind: "repo", policy: { ...parsed.policy, locals: {} } });
     });
@@ -201,6 +209,14 @@ async function readPolicies(context: RunContext, gh: GitHub, files: ChangedFileD
     const parsed = parsePolicy(text, { above: localsAbove(policyDir(path)), classifier: parseLookup(headDefs, policyDir(path)) });
     return parsed.ok ? [] : parsed.errors.map((e) => `${path}: ${e}`);
   }));
+  // A removed or broken classifier must not leave a default-branch rule that reads it after the merge.
+  if (folders.length) {
+    for (const [path, text] of loaded) {
+      if (changed.includes(path)) continue;
+      const parsed = parsePolicy(text, { above: localsAbove(policyDir(path)), classifier: parseLookup(headDefs, policyDir(path)) });
+      if (!parsed.ok) errors.push(...parsed.errors.map((e) => `${path}: ${e}`));
+    }
+  }
   return { policies, defs, headPolicyErrors: validated ? errors : null };
 }
 

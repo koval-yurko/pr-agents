@@ -10,7 +10,7 @@ import { evaluate } from "../src/evaluate.ts";
 import { fingerprint } from "../src/fingerprint.ts";
 import { ZERO_SHA } from "../src/people.ts";
 import { parsePolicy, POLICY_PATH, type PolicyFile } from "../src/policy.ts";
-import { callKey, type ClassifierDef } from "../src/classify/def.ts";
+import { callKey, type ClassifierDef, parseDef } from "../src/classify/def.ts";
 
 const HEAD = "1".repeat(40);
 const BASE = "2".repeat(40);
@@ -397,6 +397,10 @@ test("a classifier next to the root policy is read and offered to the parser", a
     texts: { [tree[1]!]: yml, [tree[2]!]: "Is it docs only?", [tree[3]!]: "the notes", [tree[4]!]: "PNG\u0000\u0001" },
   }).run();
   const def = input.defs["repo/docs_only@"] as ClassifierDef;
+  // run() reads the input back from JSON: the whole definition survives it
+  const want = parseDef({ name: "docs_only", defYml: yml, promptMd: "Is it docs only?", refs: { "notes.txt": "the notes" }, capUsd: sampleContext().config.capsUsd.approvals });
+  assert.ok(want.ok);
+  assert.deepEqual(def, want.def);
   assert.deepEqual(Object.keys(def.outputs), ["docs_only"]);
   assert.equal(def.prompt, "Is it docs only?");
   assert.deepEqual(def.refs, { "notes.txt": "the notes" });
@@ -478,4 +482,22 @@ test("a PR that adds a classifier and a rule that reads it validates both togeth
   const def = `${CLS}/x/def.yml`;
   const input = await setup({ files: [file(def), file(POLICY_PATH)], headTexts: { [def]: DEF("x"), [`${CLS}/x/prompt.md`]: null, [POLICY_PATH]: ruleIf("repo/x = yes") } }).run();
   assert.deepEqual(input.headPolicyErrors, []);
+});
+
+test("over 64 classifier folders, in the repo or the account, give 1 policy error", async () => {
+  const tree = [POLICY_PATH, ...Array.from({ length: 65 }, (_, i) => `${CLS}/c${i}/def.yml`)];
+  assert.deepEqual((await setup({ tree }).run()).policies, { title: "Too many classifier folders to read", errors: ["65 classifier folders; the limit is 64."] });
+  const s = setup({ account: POLICY.replace('"**"', '"org:*/**"'), accountDirs: { "account/classifiers": Array.from({ length: 65 }, (_, i) => `c${i}`) } });
+  assert.deepEqual((await s.run()).policies, { title: "Too many classifier folders to read", errors: ["65 account classifier folders; the limit is 64."] });
+  assert.equal(s.calls.filter((c) => c[0] === "otherRepoDir").length, 1);
+});
+
+test("a PR that removes or breaks a classifier that an unchanged rule reads gets a head policy error", async () => {
+  const def = `${CLS}/x/def.yml`;
+  const base = { tree: [POLICY_PATH, def], texts: { [def]: DEF("x") }, policy: ruleIf("repo/x = yes") };
+  const removed = await setup({ ...base, files: [file(def, { status: "removed" })], headTexts: { [def]: null, [`${CLS}/x/prompt.md`]: null } }).run();
+  assert.ok(Array.isArray(removed.policies));
+  assert.match(removed.headPolicyErrors!.join("\n"), new RegExp(`^${POLICY_PATH.replaceAll(".", "\\.")}: .*unknown classifier "repo/x"`, "m"));
+  const broken = await setup({ ...base, files: [file(def)], headTexts: { [def]: "version: 2\n", [`${CLS}/x/prompt.md`]: null } }).run();
+  assert.match(broken.headPolicyErrors!.join("\n"), /: .*classifier repo\/x: .*version/);
 });
