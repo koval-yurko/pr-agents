@@ -41,7 +41,7 @@ export function stewardContext(o: { repo: string; baseSha: string; baseRef: stri
 
 /**
  * Runs the Steward on a clone of repoDir, and never touches repoDir. inspect sees the clone and the bundle before they are deleted.
- * inspect is skipped when there is no result.
+ * inspect also runs without a result (a stop at the cost cap), so the commits of the run stay.
  */
 export async function stewardLocal<T = undefined>(opts: {
   repoDir: string; baseSha: string; baseRef: string; headSha: string; problems: Problem[];
@@ -49,7 +49,7 @@ export async function stewardLocal<T = undefined>(opts: {
   /** For the eval cases: the rules and the steering that local mode has no way to read. */
   stewardRules?: string | null; steering?: StewardPlan["steering"];
   withOpenCode?: typeof realWithOpenCode;
-  inspect?: (work: { dir: string; bundle: string | null; result: StewardResult }) => Promise<T>;
+  inspect?: (work: { dir: string; bundle: string | null; result: StewardResult | null }) => Promise<T>;
 }): Promise<{ status: "done" | "cap_reached"; result: StewardResult | null; usage: Usage; context: RunContext; inspected: T | null }> {
   const { repoDir, baseSha, baseRef, headSha } = opts;
   const rules = await localRules(gitIn(repoDir), baseSha, headSha, ["CLAUDE.md", "AGENTS.md"]);
@@ -78,7 +78,7 @@ export async function stewardLocal<T = undefined>(opts: {
     );
     const result = value ?? null;
     const bundle = join(resultDir, "commits.bundle");
-    const inspected = result && opts.inspect ? await opts.inspect({ dir, bundle: existsSync(bundle) ? bundle : null, result }) : null;
+    const inspected = opts.inspect ? await opts.inspect({ dir, bundle: existsSync(bundle) ? bundle : null, result }) : null;
     return { status, result, usage, context, inspected };
   } finally {
     rmSync(parent, { recursive: true, force: true });
@@ -137,6 +137,10 @@ function flag(argv: string[], name: string): string | undefined {
 
 /** /steward: fixes the PR of this branch in a temporary clone, then fast-forwards the branch. It never pushes and posts nothing. */
 export async function main(argv: string[], o: { cwd: string; gh?: GitHub; withOpenCode?: typeof realWithOpenCode }): Promise<number> {
+  for (const name of ["--only", "--pr"]) {
+    const i = argv.indexOf(name);
+    if (i >= 0 && (argv[i + 1] === undefined || argv[i + 1].startsWith("--"))) { console.error(`${name} needs a value`); return 2; }
+  }
   const only = flag(argv, "--only")?.split(",") ?? null;
   if (only?.some((k) => !ONLY.includes(k as Only))) { console.error(`--only takes ${ONLY.join(", ")}`); return 2; }
   const git = gitIn(o.cwd);
@@ -174,16 +178,32 @@ export async function main(argv: string[], o: { cwd: string; gh?: GitHub; withOp
     return 0;
   }
   const config = (name: string) => { try { return git(["config", name]).trim(); } catch { return ""; } };
-  const author = config("user.name") && config("user.email") ? { name: config("user.name"), email: config("user.email") } : undefined;
+  const author = { name: config("user.name"), email: config("user.email") };
+  if (!author.name || !author.email) {
+    console.error("Stopped: the commits need your name and email. Run `git config user.name \"Your Name\"` and `git config user.email you@example.com` first.");
+    return 2;
+  }
   const repoDir = git(["rev-parse", "--show-toplevel"]).trim();
   const saved = `steward/pr-${number}`;
+  const exists = (ref: string) => { try { git(["show-ref", "--verify", "-q", ref]); return true; } catch { return false; } };
+  if (exists("refs/heads/steward")) {
+    console.error(`Stopped: a branch \`steward\` exists, so Git cannot make the branch \`${saved}\` for the commits. Rename it first.`);
+    return 2;
+  }
+  if (exists(`refs/heads/${saved}`)) {
+    const on = git(["rev-parse", "--abbrev-ref", "HEAD"]).trim() === saved;
+    console.error(on
+      ? `Stopped: you are on the branch \`${saved}\`, and local mode keeps its commits there. Switch to the branch of the PR first.`
+      : `Stopped: the branch \`${saved}\` of an earlier run exists. Look at its commits, then delete it with \`git branch -D ${saved}\`.`);
+    return 2;
+  }
   const { status, result, usage, inspected } = await stewardLocal({
     repoDir, baseSha: pr.baseSha, baseRef: pr.baseRef, headSha: pr.headSha, problems, title: pr.title, body: pr.body,
     modelApiKey: key, author, withOpenCode: o.withOpenCode,
     inspect: async ({ bundle }) => {
       if (!bundle) return { commits: [], moved: false };
-      // A named ref first, so the commits stay when the branch moved during the run. Forced: an older run's ref is stale.
-      git(["fetch", "-q", bundle, `+refs/heads/steward:refs/heads/${saved}`]);
+      // A named ref first, so the commits stay when the branch moved during the run. main checked that the ref is new.
+      git(["fetch", "-q", bundle, `refs/heads/steward:refs/heads/${saved}`]);
       const commits = git(["log", "--reverse", "--format=%h %s", `${pr.headSha}..${saved}`]).split("\n").filter(Boolean);
       const moved = git(["rev-parse", "HEAD"]).trim() !== pr.headSha || git(["status", "--porcelain"]).trim() !== "";
       if (!moved) {
@@ -208,7 +228,11 @@ export async function main(argv: string[], o: { cwd: string; gh?: GitHub; withOp
     console.log(reply ? `Reply in the thread:\n${reply}\n` : "");
   }
   for (const n of notes) console.log(n);
-  if (status === "cap_reached") console.log("The Steward stopped at its cost cap.");
+  if (status === "cap_reached") {
+    console.log(result ? "The Steward stopped at its cost cap."
+      : inspected?.commits.length ? "The Steward stopped at its cost cap before its result. It has no answer for the problems, but it made the commits below."
+      : "The Steward stopped at its cost cap before its result, and it made no commits.");
+  }
   if (inspected?.commits.length) console.log(`Commits:\n${inspected.commits.join("\n")}\n${inspected.moved ? movedText : "Review the commits, then push them yourself."}`);
   console.log(`Cost: $${usage.costUsd.toFixed(4)}`);
   console.log("Nothing was posted.");
