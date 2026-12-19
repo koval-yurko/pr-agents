@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { type DiffClass } from "../../approvals/src/evaluate.ts";
 import { addPush, type PushRecord } from "../../approvals/src/people.ts";
-import type { Policy } from "../../approvals/src/policy.ts";
+import type { PolicyFile } from "../../approvals/src/policy.ts";
 
 /** The limit of each diff text that the model reads. A longer diff gets `different` without a model. */
 export const MAX_DIFF = 40_000;
@@ -53,7 +53,11 @@ export const approvalsInputSchema = z.strictObject({
     diffs: diffsSchema,
   }),
   // Not checked again: collect (trusted) wrote it with parsePolicy, and publish reads the artifact of collect.
-  policy: z.union([z.strictObject({ errors: z.array(z.string()) }), z.custom<Policy>((v) => typeof v === "object" && v !== null && Array.isArray((v as Policy).rules))]).nullable(),
+  // The account first, then the root file, then the directory files by depth: the order the evaluator trusts.
+  policies: z.union([
+    z.strictObject({ errors: z.array(z.string()), title: z.string().optional() }),
+    z.array(z.custom<PolicyFile>((v) => typeof v === "object" && v !== null && Array.isArray((v as PolicyFile).policy?.rules))),
+  ]).nullable(),
   headPolicyErrors: z.array(z.string()).nullable(),
   state: approvalsStateSchema,
   questions: z.array(z.strictObject({ key: z.string(), from: z.string(), to: z.string(), fromDiff: z.string().max(MAX_DIFF), toDiff: z.string().max(MAX_DIFF) })),

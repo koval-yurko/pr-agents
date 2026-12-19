@@ -131,10 +131,18 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
     }
   };
 
-  const fileAt = async (path: string, ref?: string): Promise<string | null> => {
-    const reply = await orNull(api.rest.repos.getContent({ owner, repo, path, ...(ref ? { ref } : {}) }));
+  const contentOf = async (at: { owner: string; repo: string; path: string; ref?: string }): Promise<string | null> => {
+    const reply = await orNull(api.rest.repos.getContent(at));
     if (!reply || Array.isArray(reply.data) || reply.data.type !== "file") return null;
     return Buffer.from(reply.data.content, "base64").toString("utf8");
+  };
+  const fileAt = (path: string, ref?: string) => contentOf({ owner, repo, path, ...(ref ? { ref } : {}) });
+
+  /** The blob paths of the recursive tree of the default branch. GitHub cuts a tree at about 100,000 entries, and says so in `truncated`. */
+  const defaultBranchTree = async (): Promise<{ paths: string[]; truncated: boolean }> => {
+    const { data: info } = await api.rest.repos.get({ owner, repo });
+    const { data } = await api.rest.git.getTree({ owner, repo, tree_sha: info.default_branch, recursive: "1" });
+    return { paths: data.tree.filter((t) => t.type === "blob").map((t) => t.path!), truncated: data.truncated };
   };
 
   const asInvalid = async (call: Promise<unknown>): Promise<void> => {
@@ -225,6 +233,12 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
 
     /** Sends no ref, so GitHub reads the default branch. A PR cannot change the answer. */
     defaultBranchFile: (path: string) => fileAt(path),
+
+    /** The file on the default branch of another repo ("owner/repo"); null when it is not there. The token reads a public repo without an installation. */
+    otherRepoFile: (otherRepo: string, path: string) => {
+      const [o, r] = otherRepo.split("/") as [string, string];
+      return contentOf({ owner: o, repo: r, path });
+    },
 
     /** Puts the file on a branch at the head of the default branch and opens a PR. Uses the second token, like dispatch. Returns the PR number. */
     async openFilePr(i: { branch: string; path: string; text: string; title: string; body: string }): Promise<number> {
@@ -525,12 +539,10 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
       return files.map((f) => f.filename);
     },
 
+    defaultBranchTree,
+
     /** shortcut: GitHub cuts a recursive tree at about 100,000 entries and we do not check it; upgrade for a larger repo. */
-    async defaultBranchPaths(): Promise<string[]> {
-      const { data: info } = await api.rest.repos.get({ owner, repo });
-      const { data } = await api.rest.git.getTree({ owner, repo, tree_sha: info.default_branch, recursive: "1" });
-      return data.tree.filter((t) => t.type === "blob").map((t) => t.path!);
-    },
+    defaultBranchPaths: async (): Promise<string[]> => (await defaultBranchTree()).paths,
 
     /** False when GitHub does not say: rules that skip findings then stay off, which is the safe side. */
     async defaultBranchProtected(): Promise<boolean> {

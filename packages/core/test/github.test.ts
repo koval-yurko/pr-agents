@@ -276,6 +276,17 @@ test("changedPaths and defaultBranchPaths list files", async () => {
   assert.deepEqual(await gh.defaultBranchPaths(), ["a.ts", "b/c.ts"]);
 });
 
+test("defaultBranchTree says when the tree is cut, and otherRepoFile reads another repo or gives null", async () => {
+  const { gh } = fake({
+    "GET /repos/o/r": { body: { default_branch: "main" } },
+    "GET /repos/o/r/git/trees/main?recursive=1": { body: { truncated: true, tree: [{ type: "blob", path: "a.ts" }, { type: "tree", path: "b" }] } },
+    "GET /repos/acme/policies/contents/account/approvals.yml": { body: { type: "file", content: Buffer.from("version: 1").toString("base64") } },
+  });
+  assert.deepEqual(await gh.defaultBranchTree(), { paths: ["a.ts"], truncated: true });
+  assert.equal(await gh.otherRepoFile("acme/policies", "account/approvals.yml"), "version: 1");
+  assert.equal(await gh.otherRepoFile("acme/policies", "nope.yml"), null);
+});
+
 test("openPrs lists the PRs of the branch, as base or as head of the same repo", async () => {
   const p = (number: number, base: string, head: string, repo = "o/r") => pull({ number, base: { sha: "b", ref: base }, head: { sha: "h", ref: head, repo: { full_name: repo } } });
   const { gh, calls } = fake({
