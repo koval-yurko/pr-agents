@@ -184,8 +184,8 @@ The check `PR Agents Approvals` is the merge gate of a repo. It reads `.pr-agent
 
 - **What wakes it:** a PR that opens, reopens or becomes ready for review, a push (also by a bot), an edit of the PR description, a review or a dismissal, and the completed check `PR Agents Review`. An event only wakes it: code reads the current PR and decides. Runs queue, so the last run posts the verdict of the newest state.
 - **Bot PRs:** it runs on PRs of bots from the same repo, for example Dependabot. It skips forks.
-- **The model:** only the classifier `reviewer/diff` uses a model (`approvals.classify`, Haiku 5.5). The run asks it only when a rule with `reuse` needs the answer, and it keeps each answer. The cap is $1 for each run.
-- **Commands:** `@pr-agents ping approvals` tests the set-up. `approve`, `rerun approvals` and `resolve` get the reply "not available yet".
+- **The model:** the classifier `reviewer/diff` and your custom classifiers (see [Custom classifiers](#custom-classifiers)) use a model. `reviewer/diff` runs on `approvals.classify` (Haiku 5.5). The run asks a model only when a rule needs the answer, and it keeps each answer. The cap is $1 for each run.
+- **Commands:** `@pr-agents ping approvals` tests the set-up. `rerun approvals` drops the kept classifier answers and asks every classifier again. `approve` and `resolve` get the reply "not available yet".
 
 ### The policy file
 
@@ -211,7 +211,7 @@ rules:
 - **Verdict:** `bot: approves | comments | blocks`, `seats` (0 to 16, or a list of up to 8 sets `{ count, from }`) and `max_age` (`1m` to `83d`). In this epic `approves` and `comments` have the same effect.
 - **Overrides:** at most 16 for each rule. The first true `if` wins, and its verdict fields replace the fields of the rule.
 - **Keep 1 rule on `"**"` with no `if`.** A file that no rule matches is not covered: nobody must review it. When no file of a PR is covered, the check is `neutral`, and GitHub accepts that as passed. The Dependabot example below is the only deliberate exception.
-- **Keys for later:** `findings` and custom classifiers (`repo/<name>` and `org/<name>` facts) get the error "not available yet". `advisory` and `run` are accepted and have no effect yet.
+- **Keys for later:** `findings` and the tool `findings` get the error "not available yet". The same holds for `.severity` on a custom classifier. `advisory` and `run` work with custom classifiers (see [Custom classifiers](#custom-classifiers)).
 
 The validator refuses the whole file for an unknown or a doubled key, a condition that does not parse, a rule without `verdict`, a pattern that is not a quoted string, a lock (a set whose `from` holds only logins, with a `count` higher than their number), and the limits. A broken file on the default branch makes each check `failure` ("The policy file cannot be used"). A PR that changes the policy file shows the errors of its version under "Policy files in this change". In enforce mode such errors also make the check `failure` ("This change breaks the policy file").
 
@@ -305,6 +305,74 @@ A condition is `true`, `false`, or 1 quoted string: a fact, an operator (`= != <
 **Approvals.** An approval is the latest review of a person with write access with the state `APPROVED`. A bot approval never counts. When the latest review of a person with write access requests changes, the check is `failure` ("Changes requested by <login>"). After a push, an approval counts for a rule only when the diff of the PR is the same as at the approved commit (a rebase with no other change keeps it), or when the rule has `reuse` and its condition is true. A push that changes a protected file drops every older approval.
 
 **Protected files** always need 1 person with write access, who can be the author: everything under `.pr-agents/`, the root `REVIEW.md`, `.gitmodules`, `.gitattributes`, `CODEOWNERS` (in the root, `.github/` or `docs/`), symlinks and submodule pointers. This holds also when no rule matches the file.
+
+### Custom classifiers
+
+A custom classifier is a question that a model answers about a PR. A rule reads the answer in a condition, like any other fact. The folder `<dir>/.pr-agents/classifiers/<name>/` holds it. At the root, `<dir>` is empty. Like the policy, only the default branch decides. A PR that changes a classifier is only validated, and never runs it.
+
+This classifier asks whether a PR changes only documentation. The files are `.pr-agents/classifiers/docs_only/def.yml` and the policy `.pr-agents/approvals.yml`:
+
+```yaml
+# .pr-agents/classifiers/docs_only/def.yml
+version: 1
+description: Whether a change touches only documentation.
+model: haiku
+prompt: |
+  Answer yes only if every change is documentation.
+  Answer no if any code, configuration or test changes.
+outputs:
+  docs_only:
+    type: criteria
+    values: [yes, no]
+```
+
+```yaml
+# .pr-agents/approvals.yml
+version: 1
+rules:
+  - purpose: "A person reviews each change."
+    paths: ["**"]
+    verdict: { bot: comments, seats: 1 }
+    override:
+      - { if: "repo/docs_only.docs_only = yes", verdict: { seats: 0 } }
+```
+
+**The folder.** `def.yml` is required (at most 64 KiB). The prompt is the key `prompt` in `def.yml`, or the file `prompt.md` (at most 512 KiB), never both. Up to 20 other text files in the folder are reference files, and the run reads them in the order of their names. A binary file or a file over the size limit is left out.
+
+| Key in `def.yml` | Meaning |
+| --- | --- |
+| `version` | Must be `1`. |
+| `description` | 1 line, at most 1,000 characters. |
+| `model` | `haiku`, `sonnet`, `opus` (the newest of that family), or the ID of a model that has a price in `opencode.json`. |
+| `prompt` | The question. Needed here or in `prompt.md`, and not empty. |
+| `outputs` | Optional. Each output is `type: criteria` or `ordinal` with `values`, or `type: numeric` with whole `min` and `max`. A `description` is optional. |
+| `inputs` | Optional. Each input has `values` and a `default` from them, or whole `min`, `max` and `default`. |
+| `tools` | Optional list: `code`, `comment`, `labels`, `reviewers`. See "The tools" below. |
+| `budget` | Optional: `time` in whole seconds and `cost` in dollars. |
+
+A name has lower-case letters, digits and `_`, at most 64 characters. An output or input name does not start with `_`. An output value has lower-case letters, digits and `_`, and does not start with `_`. The values `true`, `false`, `error`, `incomplete` and `complete` are refused. The output names `severity`, `comment`, `labels` and `reviewers` are refused. An unknown key refuses the folder.
+
+**Where a rule finds a classifier.**
+- `repo/<name>` is found in the folder of the policy file of the rule, or in the folder of a policy file above it. It is never found below.
+- `org/<name>` comes from the folder `account/classifiers/<name>/` of the account repo, next to the account policy (see [The account policy](#the-account-policy)).
+- A policy file has at most 16 different `repo/` and `org/` classifiers, and a repo has at most 64 classifier folders. A broken definition refuses each policy file that names it, with its first error.
+
+**In a condition.** Write `repo/<name>(input=value).output = value`. The inputs are optional, and a missing input takes its default. The output can be left out when the classifier has only 1. A local can hold a call (see [`locals` and `use`](#locals-and-use)). `advisory: ["repo/<name>"]` on a rule asks a classifier whose answer does not count toward the verdict. The comment lists these under "Advisory classifiers (not counted toward this verdict)". `run: parallel` on a rule asks all the calls of its `if` at once in the first round. The default `run: sequential` asks only the calls that the next step needs.
+
+**Missing answers.** A call can end with `error` (the model failed or its answer was wrong), with `incomplete` (the budget or the time ran out, or the diff was cut and the classifier has no `code` tool), or with no answer ("has not run"). All 3 are a missing result for every operator, also `!=`. So `repo/x.out != yes` is false when there is no result. Only `repo/x = error` and `repo/x = incomplete` read them. They take only `=`, and they are not allowed under `reuse`. When the own `if` of a selected rule has no result, the check is `failure`: "`repo/<name>` had no result".
+
+**The budget.** `time` defaults to 600 seconds and has a maximum of 3,600. `cost` defaults to $0.25 and has a maximum of the cap of the run (`capsUsd.approvals`, default $1). A larger value is cut to the maximum, with a warning in the comment. Zero or a negative number is refused. When a session passes its budget or its time, its answer is `incomplete`. The run asks in rounds, at most 8, and at most 32 answers. When the cap of the run is reached, the run stops asking and the comment says "The cost cap of the run was reached".
+
+**Results are kept.** A result stays while the diff fingerprint of the PR stays the same, so a push that changes nothing asks no model. A new diff asks again. `@pr-agents rerun approvals` drops all the kept results and asks again.
+
+**The tools.** A classifier asks for a tool in `def.yml`, and the model asks for an action in its answer. The run is untrusted: `publish` checks each request against the definition and the limits, and runs it with the Approvals App.
+- **`code`.** The model can read the PR checkout with `read`, `grep` and `glob`. It cannot edit, run a command or reach the web. `.pr-agents/`, `CLAUDE.md` and `AGENTS.md` are not in the checkout it sees. A classifier without `code` gets a cut diff only as the text, so it is `incomplete` on a cut diff.
+- **`comment`.** 1 comment for each classifier, at most 5,000 characters, under the heading "Classifier <name>". It is updated, not posted again.
+- **`labels`.** Add or remove labels, at most 8 for each classifier. A label that starts with `pr-agents` or `approvals:` is refused. A label that does not exist in the repo is refused. A classifier removes only labels that it added.
+- **`reviewers`.** Request or remove reviewers, at most 8 for each classifier. The author of the PR and of the head commit are refused. A classifier removes only reviewers that it requested.
+- **When they run.** Tools run only in enforce mode and not on a fork PR. A refused request is 1 note in the comment, and the run goes on. When no selected rule names a classifier any more, its comment, labels and reviewers are removed.
+
+**The score gate.** The workflow `.github/workflows/eval.yml` also replays the cases of `evals/approvals-cases.json` (`reviewer/diff` and the fixture classifiers `docs_only` and `risk`) when a change touches `packages/approvals/src/classify/**`, `packages/approvals/src/diff.ts`, `evals/approvals*` or the fixtures. The rule is the same as for the Reviewer: a PR fails when fewer cases pass than in the newest row of `master`. The row in `eval_runs` has `agent` set to `approvals`. To run it by hand: `node evals/replay.ts --agent approvals --out <file>`.
 
 ### The check and the comment
 
