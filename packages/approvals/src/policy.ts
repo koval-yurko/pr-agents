@@ -1,6 +1,6 @@
 import { type Document, isMap, isScalar, isSeq, parseAllDocuments } from "yaml";
 import { z } from "zod";
-import type { Locals } from "./locals.ts";
+import { expandLocals, type Locals, lookup, ruleName } from "./locals.ts";
 import { type Cond, parseCondition, PolicyError } from "./condition.ts";
 
 export { PolicyError, type Cmp, type Cond, parseCondition } from "./condition.ts";
@@ -124,8 +124,8 @@ function quotedPathsErrors(doc: Document): string[] {
   return out;
 }
 
-// opts.above and opts.account are used by later tasks
-export function parsePolicy(text: string, _opts: { above?: Locals; account?: boolean } = {}): { ok: true; policy: Policy } | { ok: false; errors: string[] } {
+// opts.account is used by a later task
+export function parsePolicy(text: string, opts: { above?: Locals; account?: boolean } = {}): { ok: true; policy: Policy } | { ok: false; errors: string[] } {
   const bad = (...errors: string[]) => ({ ok: false as const, errors });
   if (Buffer.byteLength(text) > MAX_BYTES) return bad("The policy file is over 448 KiB");
   const docs = parseAllDocuments(text);
@@ -136,25 +136,36 @@ export function parsePolicy(text: string, _opts: { above?: Locals; account?: boo
   const quoteErrors = quotedPathsErrors(doc);
   if (quoteErrors.length) return bad(...quoteErrors);
 
-  const raw = doc.toJS() as Record<string, unknown> | null;
+  let raw = doc.toJS() as Record<string, unknown> | null;
   const errors: string[] = [];
+  let locals: Locals = {};
+  let scopes: ReturnType<typeof expandLocals>["scopes"] = new WeakMap();
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const ex = expandLocals(raw, opts.above ?? {});
+    ({ raw, locals, scopes } = ex);
+    errors.push(...ex.errors);
+  }
+  const rawRules = raw && Array.isArray(raw.rules) ? (raw.rules as Record<string, unknown>[]) : [];
+  // a condition reads the locals of the file that wrote it, which differs for a key that use copied from a file above
+  const condLookup = (obj: unknown, key: string) => lookup((typeof obj === "object" && obj ? scopes.get(obj)?.[key] : undefined) ?? locals);
   const dropNotYet = (o: unknown, where: string) => {
     if (typeof o !== "object" || o === null) return;
     for (const k of NOT_YET) if (k in o) errors.push(`${where}${where ? ": " : ""}${k} is not available yet`);
     for (const k of NOT_YET) delete (o as Record<string, unknown>)[k];
   };
   dropNotYet(raw, "");
-  if (raw && Array.isArray(raw.rules)) raw.rules.forEach((r, i) => dropNotYet(r, `rule ${i + 1}`));
+  rawRules.forEach((r, i) => {
+    dropNotYet(r, `rule ${i + 1}`);
+    if (r && Array.isArray(r.override)) r.override.forEach((o, j) => dropNotYet(o, `rule ${i + 1}: override ${j + 1}`));
+  });
 
   const parsed = file.safeParse(raw);
-  const ruleName = (i: number, purpose?: unknown) => `rule ${i + 1}${typeof purpose === "string" ? ` ("${purpose.slice(0, 40)}")` : ""}`;
   if (!parsed.success) {
-    const rules = raw && Array.isArray(raw.rules) ? raw.rules : [];
     for (const issue of parsed.error.issues) {
       const [head, idx, ...rest] = issue.path;
       const extra = issue.code === "unrecognized_keys" ? `: ${issue.keys.join(", ")}` : "";
       const where = rest.length ? `${rest.join(".")}: ` : "";
-      errors.push(head === "rules" && typeof idx === "number" ? `${ruleName(idx, (rules[idx] as { purpose?: unknown } | undefined)?.purpose)}: ${where}${issue.message}${extra}` : `${issue.path.join(".") ? `${issue.path.join(".")}: ` : ""}${issue.message}${extra}`);
+      errors.push(head === "rules" && typeof idx === "number" ? `${ruleName(idx, (rawRules[idx] as { purpose?: unknown } | undefined)?.purpose)}: ${where}${issue.message}${extra}` : `${issue.path.join(".") ? `${issue.path.join(".")}: ` : ""}${issue.message}${extra}`);
     }
     return bad(...errors);
   }
@@ -189,16 +200,19 @@ export function parsePolicy(text: string, _opts: { above?: Locals; account?: boo
       if (v.max_age !== undefined) out.maxAgeMs = ageMs(v.max_age);
       return out;
     };
-    const toReuse = (x: z.infer<typeof reuse> | undefined, where: string) => (x === undefined ? undefined : tryParse(where, () => parseCondition(typeof x === "object" ? x.seats : x, true)));
+    const rawRule = rawRules[i];
+    const rawOverrides = (rawRule.override ?? []) as unknown[];
+    const toReuse = (x: z.infer<typeof reuse> | undefined, where: string, owner: unknown) =>
+      x === undefined ? undefined : tryParse(where, () => parseCondition(typeof x === "object" ? x.seats : x, true, condLookup(owner, "reuse")));
 
     const overrides = (r.override ?? []).map((o, j): Override => {
       const w = `override ${j + 1}`;
-      const out: Override = { if: tryParse(`${w} if`, () => parseCondition(o.if)) ?? true };
+      const out: Override = { if: tryParse(`${w} if`, () => parseCondition(o.if, false, condLookup(rawOverrides[j], "if"))) ?? true };
       if (o.verdict) {
         out.verdict = toVerdict(o.verdict, `${w} `);
         if (r.verdict.bot === "blocks" && o.verdict.bot && o.verdict.bot !== "blocks" && o.verdict.seats === undefined) errors.push(`${name}: ${w}: must write seats when the rule blocks`);
       }
-      const ru = toReuse(o.reuse, `${w} reuse`);
+      const ru = toReuse(o.reuse, `${w} reuse`, rawOverrides[j]);
       if (ru !== undefined) out.reuse = ru;
       return out;
     });
@@ -206,17 +220,17 @@ export function parsePolicy(text: string, _opts: { above?: Locals; account?: boo
     const out: Rule = {
       purpose: r.purpose,
       paths: r.paths,
-      if: r.if === undefined ? true : (tryParse("if", () => parseCondition(r.if as string | boolean)) ?? true),
+      if: r.if === undefined ? true : (tryParse("if", () => parseCondition(r.if as string | boolean, false, condLookup(rawRule, "if"))) ?? true),
       mode: r.mode ?? "enforce",
       verdict: toVerdict(r.verdict, ""),
       override: overrides,
       nested: r.nested ?? parsed.data.nested ?? "overwrite",
       run: r.run ?? parsed.data.run ?? "sequential",
     };
-    const ru = toReuse(r.reuse, "reuse");
+    const ru = toReuse(r.reuse, "reuse", rawRule);
     if (ru !== undefined) out.reuse = ru;
     return out;
   });
   if (total > 128) errors.push("A file can have at most 128 overrides");
-  return errors.length ? bad(...errors) : { ok: true, policy: { mode: parsed.data.mode ?? "enforce", rules, locals: {} } };
+  return errors.length ? bad(...errors) : { ok: true, policy: { mode: parsed.data.mode ?? "enforce", rules, locals } };
 }

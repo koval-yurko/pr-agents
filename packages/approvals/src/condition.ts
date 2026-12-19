@@ -1,3 +1,5 @@
+import type { LocalLookup } from "./locals.ts";
+
 export class PolicyError extends Error {}
 
 export type Cmp = "=" | "!=" | "<" | "<=" | ">" | ">=";
@@ -10,6 +12,7 @@ const MAX_CHARS = 4096;
 const MAX_DEPTH = 8;
 const ORDERED = ["reviewer/diff", "reviewer/code_review.severity"];
 const PEOPLE_WORDS = ["humans", "bots", "everyone", "nobody", "pr/authors", "pr/opened_by"];
+const LOCAL = /^@\^?[a-z_][a-z0-9_]*$/;
 
 type Kind = "number" | "authors" | "opened_by" | "approved_by" | "base" | string[];
 const FACTS: Record<string, Kind> = {
@@ -45,8 +48,8 @@ function tokenize(text: string): string[] {
   return out;
 }
 
-/** `inReuse` allows the fact reviewer/diff, which only a reuse condition may read. */
-export function parseCondition(text: string | boolean, inReuse = false): Cond {
+/** `inReuse` allows the fact reviewer/diff, which only a reuse condition may read. `local` finds "@name" (the ref is the name, with its ^). */
+export function parseCondition(text: string | boolean, inReuse = false, local?: LocalLookup): Cond {
   if (typeof text === "boolean") return text;
   if (text.length > MAX_CHARS) fail("A condition may have at most 4,096 characters");
   const toks = tokenize(text);
@@ -66,6 +69,17 @@ export function parseCondition(text: string | boolean, inReuse = false): Cond {
     if (PEOPLE_WORDS.includes(t) || /^bot:[A-Za-z0-9][A-Za-z0-9._-]*$/.test(t)) return t;
     return fail(`"${t}" is not a person: put a login in single quotes, or use humans, bots, everyone, nobody, pr/authors, pr/opened_by or bot:<name>`);
   };
+  const isLocal = () => LOCAL.test(peek() ?? "");
+  const fromLocal = () => {
+    const ref = next().slice(1);
+    return local?.(ref) ?? fail(`unknown local "${ref}"`);
+  };
+  // the items of a list local are plain YAML texts, so a login has no quotes
+  const localItems = (one: (s: string) => string): string[] => {
+    const items = [fromLocal().value].flat();
+    return items.length ? items.map((x) => (typeof x === "string" ? one(x) : fail("A list local in a condition must hold texts"))) : fail("A list in a condition cannot be empty");
+  };
+  const plainPerson = (s: string) => (/^!?[A-Za-z0-9][A-Za-z0-9-]*$/.test(s) && !PEOPLE_WORDS.includes(s) ? s : person(s));
   const list = (one: (t: string) => string): string[] => {
     if (peek() !== "[") return [one(next())];
     next();
@@ -79,7 +93,7 @@ export function parseCondition(text: string | boolean, inReuse = false): Cond {
     return items.length ? items : fail("A list in a condition cannot be empty");
   };
   const people = (): string[] => {
-    const items = list(person);
+    const items = isLocal() ? localItems(plainPerson) : list(person);
     if (items.includes("nobody") && items.length > 1) fail("nobody must stand alone");
     return items;
   };
@@ -97,14 +111,17 @@ export function parseCondition(text: string | boolean, inReuse = false): Cond {
     if (!["=", "!=", "<", "<=", ">", ">="].includes(cmp)) fail(`"${cmp}" is not an operator`);
     if (cmp !== "=" && cmp !== "!=" && kind !== "number" && !ORDERED.includes(fact)) fail(`${fact} takes only = and !=`);
     let value: number | string | string[];
-    if (kind === "number") {
+    if (kind === "number" && isLocal()) {
+      const v = fromLocal().value;
+      value = typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : fail(`${fact} needs a number`);
+    } else if (kind === "number") {
       const t = next();
       value = /^\d+$/.test(t) ? Number(t) : fail(`${fact} needs a number`);
     } else if (Array.isArray(kind)) {
       const t = next();
       value = kind.includes(t) ? t : fail(`${fact} must be one of ${kind.join(", ")}`);
     } else if (kind === "base") {
-      value = list((t) => (quoted(t) ? t.slice(1, -1) : fail("A branch pattern goes in single quotes")));
+      value = isLocal() ? localItems((s) => s) : list((t) => (quoted(t) ? t.slice(1, -1).replace(/^\\@/, "@") : fail("A branch pattern goes in single quotes")));
     } else if (kind === "approved_by" && !quant) {
       value = next() === "empty" ? "empty" : fail(`${fact} without ANY or ALL needs "empty"`);
     } else if (kind === "opened_by") {
@@ -114,6 +131,12 @@ export function parseCondition(text: string | boolean, inReuse = false): Cond {
   }
 
   function term(depth: number): Cond {
+    if (isLocal()) {
+      // a text local is read as a condition in parentheses, with the locals of its own file
+      const { value, local: own } = fromLocal();
+      if (typeof value === "boolean") return value;
+      return typeof value === "string" ? parseCondition(value, inReuse, own) : fail("A local used as a condition must hold a text, true or false");
+    }
     if (peek() !== "(") return comparison();
     if (depth >= MAX_DEPTH) fail("A condition may have at most 8 levels of parentheses");
     next();

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseCondition } from "../src/condition.ts";
+import { type Locals, lookup } from "../src/locals.ts";
 
 test("parses", () => {
   assert.deepEqual(parseCondition("pr/files_changed <= 20"), { fact: "pr/files_changed", quant: null, cmp: "<=", value: 20 });
@@ -42,4 +43,20 @@ test("refuses", () => {
   assert.ok(parseCondition("ANY pr/authors = nobody"));
   assert.throws(() => parseCondition("pr/files_changed = 'x"), /quote/);
   assert.throws(() => parseCondition("pr/files_changed = 1 junk"), /junk|unexpected/i);
+});
+
+test("locals in a condition: a number, a people list, branch patterns, a whole condition", () => {
+  const scope: Locals = {};
+  const put = (name: string, value: unknown) => (scope[name] = { value, scope });
+  put("n", 3);
+  put("team", ["ann", "bot:steward", "humans"]);
+  put("branches", ["main", "release/*"]);
+  put("small", "pr/files_changed < @n");
+  const local = lookup(scope);
+  assert.deepEqual(parseCondition("pr/files_changed > @n", false, local), { fact: "pr/files_changed", quant: null, cmp: ">", value: 3 });
+  assert.deepEqual(parseCondition("ANY pr/authors = @team", false, local), { fact: "pr/authors", quant: "ANY", cmp: "=", value: ["ann", "bot:steward", "humans"] });
+  assert.deepEqual(parseCondition("pr/base = @branches", false, local), { fact: "pr/base", quant: null, cmp: "=", value: ["main", "release/*"] });
+  assert.deepEqual(parseCondition("@small OR pr/diff_lines < 9", false, local), parseCondition("pr/files_changed < 3 OR pr/diff_lines < 9"));
+  assert.throws(() => parseCondition("pr/files_changed > @team", false, local), /needs a number/);
+  assert.throws(() => parseCondition("pr/files_changed > @n"), /unknown local "n"/);
 });
