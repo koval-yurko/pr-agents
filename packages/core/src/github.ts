@@ -197,6 +197,28 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
     },
 
     /** Uses the second token: an event from the App token would start no workflow. */
+    /** The label names of the repo. */
+    async repoLabels(): Promise<string[]> {
+      return (await api.paginate(api.rest.issues.listLabelsForRepo, { owner, repo, per_page: 100 })).map((l) => l.name);
+    },
+
+    async requestReviewers(pr: number, logins: string[]): Promise<void> {
+      await api.rest.pulls.requestReviewers({ owner, repo, pull_number: pr, reviewers: logins });
+    },
+
+    async removeReviewers(pr: number, logins: string[]): Promise<void> {
+      await orNull(api.rest.pulls.removeRequestedReviewers({ owner, repo, pull_number: pr, reviewers: logins }));
+    },
+
+    /** The login of the author of the commit; null when GitHub does not link its email to an account. */
+    async commitAuthor(sha: string): Promise<string | null> {
+      return (await api.rest.repos.getCommit({ owner, repo, ref: sha })).data.author?.login ?? null;
+    },
+
+    async deleteComment(id: number): Promise<void> {
+      await orNull(api.rest.issues.deleteComment({ owner, repo, comment_id: id }));
+    },
+
     async dispatch(eventType: string, payload: Record<string, unknown>): Promise<void> {
       if (!secondToken) throw new Error("dispatch needs the second token, and none was given");
       await new Octokit({ auth: secondToken, request: { fetch } }).rest.repos.createDispatchEvent({

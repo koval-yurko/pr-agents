@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Outcome } from "../../approvals/src/evaluate.ts";
+import { parsePolicy, POLICY_PATH } from "../../approvals/src/policy.ts";
+import { parseLookup } from "../../approvals/src/classify/lookup.ts";
+import { def } from "../../approvals/test/samples.ts";
 import type { ApprovalsState } from "../src/approvals.ts";
-import { renderCheck, renderComment } from "../src/approvals-render.ts";
+import { overrideWarnings, renderCheck, renderComment } from "../src/approvals-render.ts";
 import { decodeState } from "../src/state.ts";
 
 const state: ApprovalsState = { v: 1, record: { head: "a", pushers: ["ann"], gap: false }, diffs: {}, commentId: 5, classifiers: {}, tools: {} };
@@ -43,4 +46,29 @@ test("the comment has the reasons, the rules and the policy file in this change"
   assert.match(comment, /Policy files in this change[\s\S]*rules: missing/);
   assert.match(renderComment(outcome(), []), /Policy files in this change[\s\S]*valid/);
   assert.doesNotMatch(renderComment(outcome(), null), /Policy files in this change/);
+});
+
+test("the advisory section and the cap note are rendered", () => {
+  const notes = { lines: ["repo/x(): docs=yes ($0.010)"], notes: ["The cost cap of the run was reached"] };
+  const o = outcome({ advisory: ["repo/adv(): has not run"] });
+  for (const text of [renderComment(o, null, notes), renderCheck(o, null, state, notes).summary]) {
+    assert.match(text, /repo\/x\(\): docs=yes/);
+    assert.match(text, /Advisory classifiers \(not counted toward this verdict\)[\s\S]*repo\/adv\(\): has not run/);
+    assert.match(text, /The cost cap of the run was reached/);
+  }
+  assert.doesNotMatch(renderComment(outcome(), null), /Advisory/);
+});
+
+test("an override on = error that asks for less gets a warning", () => {
+  const defs = { "repo/x@": def("x", "outputs: { ok: { type: criteria, values: [yes, no] } }") };
+  const file = (override: string, verdict = "{ bot: comments, seats: 2 }") => {
+    const r = parsePolicy(`version: 1\nrules:\n  - purpose: "Any change"\n    paths: ["**"]\n    verdict: ${verdict}\n    override:\n      - ${override}\n`, { classifier: parseLookup(defs, "") });
+    assert.ok(r.ok, !r.ok ? r.errors.join() : "");
+    return [{ path: POLICY_PATH, dir: "", kind: "repo" as const, policy: r.policy }];
+  };
+  assert.equal(overrideWarnings(file('{ if: "repo/x = error", verdict: { bot: comments, seats: 1 } }')).length, 1);
+  assert.equal(overrideWarnings(file('{ if: "repo/x = incomplete AND repo/x = yes", verdict: { bot: comments, seats: 1 } }')).length, 1);
+  assert.match(overrideWarnings(file('{ if: "repo/x = error", verdict: { bot: comments, seats: 0 } }', "{ bot: blocks }"))[0]!, /Any change/);
+  assert.deepEqual(overrideWarnings(file('{ if: "repo/x = error", verdict: { bot: comments, seats: 3 } }')), []);
+  assert.deepEqual(overrideWarnings(file('{ if: "repo/x = yes", verdict: { bot: comments, seats: 0 } }')), []);
 });

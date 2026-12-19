@@ -446,7 +446,8 @@ const fakeGh = (add: ReturnType<typeof recorder>["add"]): PublishInput["gh"] => 
   appSlug: "app", reviewThreads: async () => [], comment: add("comment"), checkRun: add("checkRun"), createReview: add("createReview"),
   createReviewComment: add("createReviewComment"), replyToComment: add("replyToComment"), editReviewComment: add("editReviewComment"), resolveThread: add("resolveThread"),
   pr: async () => prData({ headSha: "a".repeat(40), labels: [WATCH_LABEL] }), removeLabel: add("removeLabel"), upsertComment: async () => 1, rerunJob: add("rerunJob"),
-  readState: add("readState"), dispatch: add("dispatch"),
+  readState: add("readState"), dispatch: add("dispatch"), addLabel: add("addLabel"), repoLabels: async () => [], requestReviewers: add("requestReviewers"),
+  removeReviewers: add("removeReviewers"), commitAuthor: async () => null, deleteComment: add("deleteComment"),
 });
 
 /** A store that records its rows. A name in `down` is a call that Supabase does not answer. */

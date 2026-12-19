@@ -70,7 +70,7 @@ export interface Outcome {
   advisory: string[];
 }
 
-const MAX_FILES = 2000;
+export const MAX_FILES = 2000;
 const ORDER: Record<string, string[]> = {
   "reviewer/code_review.severity": ["none", "minimal", "high"],
   "reviewer/diff": ["trivial", "same_intent", "different"],

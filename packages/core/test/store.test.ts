@@ -237,6 +237,7 @@ test("saveDecision writes 1 row for each run", async (t) => {
   const row: DecisionRow = {
     run_id: run.id, repo: "o/r", pr: 7, head_sha: "a", mode: "enforce", conclusion: "success", title: "Approved: 1 of 1 seats filled",
     rules: ["Any change"], seats_asked: 1, seats_filled: 1, reviewer: "pass",
+    classifiers: { "repo/x()#abc": { status: "ok", outputs: { docs: "yes" }, at: "2026-12-19T10:00:00Z" } },
   };
   assert.equal(await openStore(url, "key").saveDecision(row), true);
   assert.deepEqual(seen, [["/rest/v1/approvals_decisions", "run_id", "merge-duplicates", [row]]]);
