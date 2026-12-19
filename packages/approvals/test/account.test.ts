@@ -37,4 +37,14 @@ test("an account policy whose org: items all name other repos has no rules here"
 test("org: without a path part, or another wildcard in the repo part, refuses the file", () => {
   assert.match(accountErrors(`paths: ["org:web"]`), /rule 1 \("X"\): "org:web" needs a path after the repo name/);
   assert.match(accountErrors(`paths: ["org:web?/x"]`), /only wildcard/);
+  assert.match(accountErrors(`paths: ["org:/x"]`), /needs a repo name/);
+});
+
+test("org: paths in a repo file refuse the file, also with ! and through a local", () => {
+  for (const body of [`paths: ["org:web/**"]`, `paths: ["**", "!org:web/**"]`]) {
+    const r = parsePolicy(`version: 1\nrules:\n  - purpose: "X"\n    ${body}\n    verdict: { bot: comments, seats: 1 }\n`);
+    assert.ok(!r.ok && /"org:" paths work only in the account policy/.test(r.errors.join("\n")));
+  }
+  const r = parsePolicy(`version: 1\nlocals:\n  o: ["org:web/**"]\nrules:\n  - purpose: "X"\n    paths: ["@o"]\n    verdict: { bot: comments, seats: 1 }\n`);
+  assert.ok(!r.ok && /work only in the account policy/.test(r.errors.join("\n")));
 });

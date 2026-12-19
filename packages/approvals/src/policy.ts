@@ -228,14 +228,17 @@ export function parsePolicy(text: string, opts: { above?: Locals; account?: bool
     };
     const ru = toReuse(r.reuse, "reuse", rawRule);
     if (ru !== undefined) out.reuse = ru;
-    if (opts.account) {
-      for (const p of r.paths) {
-        const item = p.replace(/^!/, "");
-        if (!item.startsWith("org:")) continue;
-        const repo = item.slice(4).split("/")[0];
-        if (!item.includes("/", 4) || item.endsWith(`org:${repo}/`)) errors.push(`${name}: "${item}" needs a path after the repo name`);
-        else if (/[^A-Za-z0-9._*-]/.test(repo)) errors.push(`${name}: "${item}": * is the only wildcard allowed in the repo name`);
+    for (const p of r.paths) {
+      const item = p.replace(/^!/, "");
+      if (!item.startsWith("org:")) continue;
+      if (!opts.account) {
+        errors.push(`${name}: "org:" paths work only in the account policy`);
+        break;
       }
+      const repo = item.slice(4).split("/")[0];
+      if (!repo) errors.push(`${name}: "${item}" needs a repo name after "org:"`);
+      else if (!item.includes("/", 4) || item.endsWith(`org:${repo}/`)) errors.push(`${name}: "${item}" needs a path after the repo name`);
+      else if (/[^A-Za-z0-9._*-]/.test(repo)) errors.push(`${name}: "${item}": * is the only wildcard allowed in the repo name`);
     }
     return out;
   });
