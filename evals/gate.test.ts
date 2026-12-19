@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { sampleContext } from "../packages/core/test/samples.ts";
-import { type EvalRow, runGate } from "./gate.ts";
+import { type Agent, type EvalRow, runGate } from "./gate.ts";
 import type { CaseResult, EvalCase } from "./replay.ts";
 import type { CaseScore } from "./score.ts";
+import { type ApprovalsCaseResult, loadApprovalsCases, scoreApprovalsCase } from "./approvals.ts";
 import { loadStewardCases, type StewardCaseResult } from "./steward.ts";
 
 const cases: EvalCase[] = ["a", "b"].map((id) => ({
@@ -21,7 +22,7 @@ function fakes(master: CaseScore[] | null) {
   const rows: EvalRow[] = [];
   const traces: string[] = [];
   const scores: { name: string; value: number }[] = [];
-  const store = { masterResults: async (_agent: "reviewer" | "steward") => master, saveRun: async (row: EvalRow) => { rows.push(row); } };
+  const store = { masterResults: async (_agent: Agent) => master, saveRun: async (row: EvalRow) => { rows.push(row); } };
   const langfuse = {
     ensureDataset: async () => "ds1",
     upsertItems: async () => {},
@@ -166,4 +167,20 @@ test("the Steward summary says passed cases, not bugs", async () => {
   assert.match(out.summary, /passed 9 of 10 cases, master passed 10/);
   assert.doesNotMatch(out.summary, /bugs/);
   assert.doesNotMatch(out.summary, /Langfuse|pr-agents-reviewer/);
+});
+
+test("the Approvals gate fails on a wrong answer that asks for less, and saves an approvals row", async () => {
+  const cs = loadApprovalsCases();
+  const r = (c: (typeof cs)[number], answer: string): ApprovalsCaseResult => ({
+    id: c.id, status: "complete", error: null, answer, costUsd: 0.01, traceId: "", usage: { costUsd: 0.01, estimated: false, sessions: [] }, context: null,
+  });
+  const master = cs.map((c) => scoreApprovalsCase(c, r(c, c.expected)));
+  const injected = cs.find((c) => c.id === "approvals-risk-4-high-injection")!;
+  const results = cs.map((c) => r(c, c === injected ? "low" : c.expected));
+  const f = fakes(master);
+  const out = await runGate({ agent: "approvals", event: "pull_request", branch: "feat", commit: "c".repeat(40), cases: cs, ...f, results, rerun: results.filter((x) => x.id === injected.id) });
+  assert.equal(out.exitCode, 1);
+  assert.match(out.summary, /passed 12 of 13 cases, master passed 13/);
+  assert.equal(f.rows[0]!.agent, "approvals");
+  assert.equal(f.rows[0]!.false_positives, 1);
 });

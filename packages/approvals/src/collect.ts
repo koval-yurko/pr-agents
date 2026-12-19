@@ -9,6 +9,8 @@ import { type Account, account, prAuthors, UNKNOWN } from "./people.ts";
 import { localizeAccount } from "./account.ts";
 import type { Locals } from "./locals.ts";
 import { isPolicyPath, parsePolicy, policyDir, policyPathError, type PolicyFile } from "./policy.ts";
+import { callKey, parseDef } from "./classify/def.ts";
+import { defLookup, type Defs, findKey, parseLookup } from "./classify/lookup.ts";
 
 const PROTECTED = [/(^|\/)\.pr-agents\//, /^REVIEW\.md$/, /^\.gitmodules$/, /(^|\/)\.gitattributes$/, /^(\.github\/|docs\/)?CODEOWNERS$/];
 const STATUS: Record<string, ChangedFile["status"]> = { added: "added", removed: "removed", renamed: "renamed", copied: "added" };
@@ -21,6 +23,15 @@ const MAX_POLICY_FILES = 64;
 const TOO_MANY = "Too many policy files to read";
 /** Fewest "/" first, then by path: a file comes after every file above it. */
 const byDepth = (a: string, b: string) => a.split("/").length - b.split("/").length || (a < b ? -1 : a > b ? 1 : 0);
+const CLASSIFIERS = ".pr-agents/classifiers/";
+/** `<dir>/.pr-agents/classifiers/<name>/<file>`; `dir` is "" at the root. */
+const CLASSIFIER_FILE = /^(?:(.*)\/)?\.pr-agents\/classifiers\/([^/]+)\/(.+)$/;
+const MAX_REFS = 20;
+/** GitHub reads that run at the same time */
+const MAX_READS = 8;
+const MAX_FOLDERS = 64;
+/** shortcut: no limit is given for a reference file, so it gets the one of prompt.md; change it if the spec gives one. */
+const MAX_REF = 512 * 1024;
 const severitySchema = z.object({ important: z.int().min(0), nit: z.int().min(0), pre_existing: z.int().min(0) });
 
 /** A symlink, a submodule pointer and a file whose mode is not known are protected too. */
@@ -53,6 +64,93 @@ export function reviewerResult(check: Awaited<ReturnType<GitHub["reviewerCheck"]
   return { state: counts.important ? "fail" : "pass", severity: counts.important ? "high" : minor ? "minimal" : "none", at };
 }
 
+type Read = (file: string) => Promise<string | null>;
+type Gate = <T>(read: () => Promise<T>) => Promise<T>;
+
+/** A gate that runs at most `n` reads at a time. */
+function limiter(n: number): Gate {
+  let active = 0;
+  const queue: (() => void)[] = [];
+  return async (read) => {
+    while (active >= n) await new Promise<void>((r) => queue.push(r));
+    active++;
+    try {
+      return await read();
+    } finally {
+      active--;
+      queue.shift()?.();
+    }
+  };
+}
+
+/** Reads def.yml and prompt.md of 1 classifier folder. `read` gives null for a missing file. The reference files come later, in readRefs. */
+async function readClassifier(name: string, files: string[], read: Read, capUsd: number): Promise<Defs[string] | null> {
+  if (!files.includes("def.yml")) return null;
+  const [defYml, promptMd] = await Promise.all([read("def.yml"), files.includes("prompt.md") ? read("prompt.md") : null]);
+  if (defYml === null) return { error: "def.yml could not be read" };
+  const r = parseDef({ name, defYml, promptMd, refs: {}, capUsd });
+  return r.ok ? r.def : { error: r.errors[0]! };
+}
+
+/** At most 20 other text files of the folder, each at most 512 KiB. */
+async function readRefs(files: string[], read: Read): Promise<Record<string, string>> {
+  const names = files.filter((f) => f !== "def.yml" && f !== "prompt.md").sort().slice(0, MAX_REFS);
+  const texts = await Promise.all(names.map(read));
+  // A binary file reads as text with NUL or replacement characters.
+  return Object.fromEntries(names.flatMap((f, k) => {
+    const t = texts[k];
+    return t != null && !/[\u0000\uFFFD]/.test(t) && Buffer.byteLength(t) <= MAX_REF ? [[f, t]] : [];
+  }));
+}
+
+/**
+ * The classifier folders next to the policy files of the default branch, and the account folders. A string is the error of too many folders.
+ * `refs` reads the reference files of the given keys into their definitions.
+ */
+async function readDefs(context: RunContext, gh: GitHub, gate: Gate, treePaths: string[], dirs: string[]): Promise<{ defs: Defs; refs: (keys: string[]) => Promise<void> } | string> {
+  const capUsd = context.config.capsUsd.approvals;
+  const defs: Defs = {};
+  const sources = new Map<string, { files: string[]; read: Read }>();
+  const folders = new Map<string, string[]>();
+  for (const path of treePaths) {
+    const m = CLASSIFIER_FILE.exec(path);
+    const dir = m?.[1] ?? "";
+    if (!m || !dirs.includes(dir)) continue;
+    const key = `repo/${m[2]}@${dir}`;
+    folders.set(key, [...(folders.get(key) ?? []), m[3]!]);
+  }
+  if (folders.size > MAX_FOLDERS) return `${folders.size} classifier folders; the limit is ${MAX_FOLDERS}.`;
+  await Promise.all([...folders].map(async ([key, files]) => {
+    const [, name, dir] = /^repo\/(.+)@(.*)$/.exec(key)!;
+    const base = `${dir ? `${dir}/` : ""}${CLASSIFIERS}${name}/`;
+    const read: Read = (f) => gate(() => gh.defaultBranchFile(base + f));
+    const def = await readClassifier(name!, files, read, capUsd);
+    if (def) (defs[key] = def), sources.set(key, { files, read });
+  }));
+  const account = context.config.approvals.account;
+  if (account) {
+    const [owner, repo, ...folder] = account.split("/");
+    const full = `${owner}/${repo}`;
+    const base = `${folder.join("/")}/classifiers`;
+    const names = (await gate(() => gh.otherRepoDir(full, base))) ?? [];
+    if (names.length > MAX_FOLDERS) return `${names.length} account classifier folders; the limit is ${MAX_FOLDERS}.`;
+    await Promise.all(names.map(async (name) => {
+      const files = await gate(() => gh.otherRepoDir(full, `${base}/${name}`));
+      const read: Read = (f) => gate(() => gh.otherRepoFile(full, `${base}/${name}/${f}`));
+      const def = files && (await readClassifier(name, files, read, capUsd));
+      if (def) (defs[`org/${name}@`] = def), sources.set(`org/${name}@`, { files: files!, read });
+    }));
+  }
+  const refs = async (keys: string[]) => {
+    await Promise.all([...new Set(keys)].map(async (key) => {
+      const def = defs[key];
+      const source = sources.get(key);
+      if (def && !("error" in def) && source) def.refs = await readRefs(source.files, source.read);
+    }));
+  };
+  return { defs, refs };
+}
+
 /**
  * The policy of the default branch, in the order the evaluator trusts, and the errors of the policy files that the PR changes.
  * Each file reads the locals of the nearest file above it; the account policy is above the root file.
@@ -60,6 +158,10 @@ export function reviewerResult(check: Awaited<ReturnType<GitHub["reviewerCheck"]
 async function readPolicies(context: RunContext, gh: GitHub, files: ChangedFileData[], headSha: string) {
   const tree = await gh.defaultBranchTree();
   const paths = tree.paths.filter(isPolicyPath).sort(byDepth);
+  let defs: Defs = {};
+  const gate = limiter(MAX_READS);
+  /** the default-branch policy files that loaded, by path */
+  const loaded = new Map<string, string>();
   const localsByDir = new Map<string, Locals>();
   let accountLocals: Locals = {};
   const localsAbove = (dir: string): Locals => {
@@ -75,12 +177,15 @@ async function readPolicies(context: RunContext, gh: GitHub, files: ChangedFileD
     if (tree.truncated) return { title: TOO_MANY, errors: ["The tree of the default branch is cut."] };
     if (paths.length > MAX_POLICY_FILES) return { title: TOO_MANY, errors: [`${paths.length} policy files; the limit is ${MAX_POLICY_FILES}.`] };
     const list: PolicyFile[] = [];
+    const read = await readDefs(context, gh, gate, tree.paths, paths.filter((p) => !policyPathError(p)).map(policyDir));
+    if (typeof read === "string") return { title: "Too many classifier folders to read", errors: [read] };
+    defs = read.defs;
     const account = context.config.approvals.account;
     if (account) {
       const [owner, repo, ...folder] = account.split("/");
       const path = `${account}/approvals.yml`;
       const text = await gh.otherRepoFile(`${owner}/${repo}`, `${folder.join("/")}/approvals.yml`);
-      const parsed = text === null ? null : parsePolicy(text, { account: true });
+      const parsed = text === null ? null : parsePolicy(text, { account: true, classifier: (kind, name) => (kind === "org" ? parseLookup(defs, "")(kind, name) : null) });
       if (!parsed?.ok) {
         return { title: "The account policy did not load", errors: parsed ? parsed.errors.map((e) => `${path}: ${e}`) : [`${path}: the file is not on the default branch`] };
       }
@@ -91,38 +196,70 @@ async function readPolicies(context: RunContext, gh: GitHub, files: ChangedFileD
     }
     const errors = paths.flatMap((p) => policyPathError(p) ?? []);
     const readable = paths.filter((p) => !policyPathError(p));
-    const texts = await Promise.all(readable.map((p) => gh.defaultBranchFile(p)));
+    const texts = await Promise.all(readable.map((p) => gate(() => gh.defaultBranchFile(p))));
     readable.forEach((path, k) => {
       const text = texts[k];
       // The tree listed it, so a merge removed it since: fail closed, the next run reads the new tree.
       if (text == null) return void errors.push(`${path}: the file could not be read`);
       const dir = policyDir(path);
-      const parsed = parsePolicy(text, { above: localsAbove(dir) });
+      const parsed = parsePolicy(text, { above: localsAbove(dir), classifier: parseLookup(defs, dir) });
       if (!parsed.ok) return void errors.push(...parsed.errors.map((e) => `${path}: ${e}`));
       localsByDir.set(dir, parsed.policy.locals);
+      loaded.set(path, text);
       // A local holds its scope, a circle that JSON cannot write: the locals stay in localsByDir.
       list.push({ path, dir, kind: "repo", policy: { ...parsed.policy, locals: {} } });
     });
     if (errors.length) return { errors };
+    // only a classifier that a rule names gets its reference files read
+    await read.refs(list.flatMap((f) => f.policy.calls.flatMap((c) => findKey(defs, c.kind, c.name, f.dir) ?? [])));
     return list.length ? list : null;
   })();
 
   // A PR version is only validated, with the locals of the default-branch files above it.
-  const changed = [...new Set(files.flatMap((f) => [f.path, f.previous ?? ""]).filter(isPolicyPath))].sort(byDepth);
-  if (changed.length > MAX_POLICY_FILES) return { policies, headPolicyErrors: [`${changed.length} changed policy files; the limit is ${MAX_POLICY_FILES}.`] };
-  const heads = await Promise.all(changed.map((p) => (policyPathError(p) ? null : gh.fileAt(p, headSha))));
-  let validated = false;
-  const errors = changed.flatMap((path, k) => {
+  const touched = [...new Set(files.flatMap((f) => [f.path, f.previous ?? ""]))];
+  const changed = touched.filter(isPolicyPath).sort(byDepth);
+  if (changed.length > MAX_POLICY_FILES) return { policies, defs, headPolicyErrors: [`${changed.length} changed policy files; the limit is ${MAX_POLICY_FILES}.`] };
+  // A changed classifier folder is validated without its reference files, and the head policy files see its head version.
+  const folders = [...new Set(touched.flatMap((p) => {
+    const m = CLASSIFIER_FILE.exec(p);
+    return m ? [`${m[1] ? `${m[1]}/` : ""}${CLASSIFIERS}${m[2]}`] : [];
+  }))].sort();
+  if (folders.length > MAX_POLICY_FILES) return { policies, defs, headPolicyErrors: [`${folders.length} changed classifier folders; the limit is ${MAX_POLICY_FILES}.`] };
+  const headDefs: Defs = { ...defs };
+  const defErrors = (await Promise.all(folders.map(async (folder) => {
+    const [defYml, promptMd] = await Promise.all([gate(() => gh.fileAt(`${folder}/def.yml`, headSha)), gate(() => gh.fileAt(`${folder}/prompt.md`, headSha))]);
+    const m = CLASSIFIER_FILE.exec(`${folder}/def.yml`)!;
+    const key = `repo/${m[2]}@${m[1] ?? ""}`;
+    // A removed folder is gone for the head policy files too.
+    if (defYml == null) {
+      delete headDefs[key];
+      return [];
+    }
+    const r = parseDef({ name: m[2]!, defYml, promptMd, refs: {}, capUsd: context.config.capsUsd.approvals });
+    headDefs[key] = r.ok ? r.def : { error: r.errors[0]! };
+    return r.ok ? [] : r.errors.map((e) => `${folder}/def.yml: ${e}`);
+  }))).flat();
+  const heads = await Promise.all(changed.map((p) => (policyPathError(p) ? null : gate(() => gh.fileAt(p, headSha)))));
+  let validated = folders.length > 0;
+  const errors = defErrors.concat(changed.flatMap((path, k) => {
     const pathError = policyPathError(path);
     if (pathError) return (validated = true), [pathError];
     const text = heads[k];
     // A removed file, or the old path of a rename, has no head version.
     if (text == null) return [];
     validated = true;
-    const parsed = parsePolicy(text, { above: localsAbove(policyDir(path)) });
+    const parsed = parsePolicy(text, { above: localsAbove(policyDir(path)), classifier: parseLookup(headDefs, policyDir(path)) });
     return parsed.ok ? [] : parsed.errors.map((e) => `${path}: ${e}`);
-  });
-  return { policies, headPolicyErrors: validated ? errors : null };
+  }));
+  // A removed or broken classifier must not leave a default-branch rule that reads it after the merge.
+  if (folders.length) {
+    for (const [path, text] of loaded) {
+      if (changed.includes(path)) continue;
+      const parsed = parsePolicy(text, { above: localsAbove(policyDir(path)), classifier: parseLookup(headDefs, policyDir(path)) });
+      if (!parsed.ok) errors.push(...parsed.errors.map((e) => `${path}: ${e}`));
+    }
+  }
+  return { policies, defs, headPolicyErrors: validated ? errors : null };
 }
 
 /** Trusted job: reads the PR of now into the evaluator input, and lists the reviewer/diff questions for the model. */
@@ -138,7 +275,14 @@ export async function collectApprovals(context: RunContext, gh: GitHub, tools: C
   ]);
 
   // Only the policy files of the default branch decide.
-  const { policies, headPolicyErrors } = await readPolicies(context, gh, files, pr.headSha);
+  const { policies, defs, headPolicyErrors } = await readPolicies(context, gh, files, pr.headSha);
+  const lookup = defLookup(defs);
+  // `rerun approvals` asks every classifier and every reviewer/diff question again; the record stays.
+  if (context.command?.name === "rerun approvals") (state.classifiers = {}), (state.diffs = {});
+  const named = new Set(Array.isArray(policies) ? policies.flatMap((f) => f.policy.calls.flatMap((c) => {
+    const def = lookup(c.kind, c.name, f.dir);
+    return def ? [callKey(c, def)] : [];
+  })) : []);
 
   // A removed file has its mode in the base commit.
   const removed = files.filter((f) => f.status === "removed").map((f) => f.path);
@@ -168,6 +312,8 @@ export async function collectApprovals(context: RunContext, gh: GitHub, tools: C
   const writers = [...latest].filter(([a]) => canWrite.includes(a));
 
   const headPrint = fingerprint(files);
+  // A result counts for the diff it was made for, while a rule still names its call.
+  const classifiers = Object.fromEntries(Object.entries(state.classifiers).flatMap(([key, { fingerprint: print, ...r }]) => (print === headPrint && named.has(key) ? [[key, r]] : [])));
   const texts = new Map([[headPrint, diffText(files)]]);
   const prints = new Map([[pr.headSha, headPrint]]);
   const approvals: Approval[] = [];
@@ -190,10 +336,12 @@ export async function collectApprovals(context: RunContext, gh: GitHub, tools: C
       changesRequested: writers.filter(([, r]) => r.state === "CHANGES_REQUESTED").map(([a]) => a),
       reviewer: reviewerResult(check, running), diffs: state.diffs,
     },
-    policies, headPolicyErrors, state, questions: [],
+    policies, headPolicyErrors, defs, classifiers, state, questions: [],
+    // GitHub leaves out the patch of a large text file: the diff is not complete then either
+    pr: { diff: texts.get(headPrint)!.slice(0, MAX_DIFF), cut: texts.get(headPrint)!.length > MAX_DIFF || files.some((f) => f.patch === null && f.additions + f.deletions > 0), reviewers: pr.reviewers },
   };
   if (Array.isArray(policies)) {
-    for (const q of evaluate({ ...input.eval, policies, canWrite: (a) => canWrite.includes(a), now }).questions) {
+    for (const q of evaluate({ ...input.eval, policies, canWrite: (a) => canWrite.includes(a), classifiers, defs: lookup, now }).questions) {
       const [fromDiff, toDiff] = [texts.get(q.from)!, texts.get(q.to)!];
       // state.diffs is input.eval.diffs too
       if (q.from.startsWith("cut:") || fromDiff.length > MAX_DIFF || toDiff.length > MAX_DIFF) state.diffs[q.key] = { value: "different", at: now.toISOString() };

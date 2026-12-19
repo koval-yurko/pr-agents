@@ -1,9 +1,10 @@
 import { type Document, isMap, isScalar, isSeq, parseAllDocuments } from "yaml";
 import { z } from "zod";
+import { callId } from "./classify/def.ts";
 import { expandLocals, type Locals, lookup, ruleName } from "./locals.ts";
-import { type Cond, parseCondition, PolicyError } from "./condition.ts";
+import { type Call, type ClassifierLookup, type Cond, parseCall, parseCondition, PolicyError } from "./condition.ts";
 
-export { PolicyError, type Cmp, type Cond, parseCondition } from "./condition.ts";
+export { PolicyError, type Call, type Cmp, type Cond, parseCondition } from "./condition.ts";
 export { matchGlob, matchPaths } from "./glob.ts";
 
 export const POLICY_PATH = ".pr-agents/approvals.yml";
@@ -38,6 +39,7 @@ export interface Rule {
   verdict: Verdict;
   override: Override[];
   reuse?: Cond;
+  advisory: Call[];
   nested: Nested;
   run: RunOrder;
 }
@@ -45,6 +47,8 @@ export interface Policy {
   mode: "enforce" | "observe";
   rules: Rule[];
   locals: Locals;
+  /** Every different call (kind, name, inputs) that the file names, with output null. */
+  calls: Call[];
 }
 export interface PolicyFile {
   path: string;
@@ -54,6 +58,9 @@ export interface PolicyFile {
 }
 
 const MAX_BYTES = 448 * 1024;
+const MAX_CLASSIFIERS = 16;
+// reviewer/code_review always runs, so naming it under advisory adds no call
+const BUILT_IN = ["reviewer/code_review"];
 const NOT_YET = ["findings"];
 const UNITS: Record<string, number> = { m: 60_000, h: 3_600_000, d: 86_400_000 };
 const KEYWORDS = ["humans", "bots", "everyone", "nobody", "pr/authors", "pr/opened_by"];
@@ -124,7 +131,10 @@ function quotedPathsErrors(doc: Document): string[] {
   return out;
 }
 
-export function parsePolicy(text: string, opts: { above?: Locals; account?: boolean } = {}): { ok: true; policy: Policy } | { ok: false; errors: string[] } {
+export const callsOf = (c: Cond | undefined): Call[] => (typeof c !== "object" ? [] : "join" in c ? c.items.flatMap(callsOf) : c.call ? [c.call] : []);
+
+/** `classifier` finds a repo/ or org/ definition; without it a classifier fact is refused as not available yet. */
+export function parsePolicy(text: string, opts: { above?: Locals; account?: boolean; classifier?: ClassifierLookup } = {}): { ok: true; policy: Policy } | { ok: false; errors: string[] } {
   const bad = (...errors: string[]) => ({ ok: false as const, errors });
   if (Buffer.byteLength(text) > MAX_BYTES) return bad("The policy file is over 448 KiB");
   const docs = parseAllDocuments(text);
@@ -202,11 +212,11 @@ export function parsePolicy(text: string, opts: { above?: Locals; account?: bool
     const rawRule = rawRules[i];
     const rawOverrides = (rawRule.override ?? []) as unknown[];
     const toReuse = (x: z.infer<typeof reuse> | undefined, where: string, owner: unknown) =>
-      x === undefined ? undefined : tryParse(where, () => parseCondition(typeof x === "object" ? x.seats : x, true, condLookup(owner, "reuse")));
+      x === undefined ? undefined : tryParse(where, () => parseCondition(typeof x === "object" ? x.seats : x, true, condLookup(owner, "reuse"), opts.classifier));
 
     const overrides = (r.override ?? []).map((o, j): Override => {
       const w = `override ${j + 1}`;
-      const out: Override = { if: tryParse(`${w} if`, () => parseCondition(o.if, false, condLookup(rawOverrides[j], "if"))) ?? true };
+      const out: Override = { if: tryParse(`${w} if`, () => parseCondition(o.if, false, condLookup(rawOverrides[j], "if"), opts.classifier)) ?? true };
       if (o.verdict) {
         out.verdict = toVerdict(o.verdict, `${w} `);
         if (r.verdict.bot === "blocks" && o.verdict.bot && o.verdict.bot !== "blocks" && o.verdict.seats === undefined) errors.push(`${name}: ${w}: must write seats when the rule blocks`);
@@ -219,10 +229,11 @@ export function parsePolicy(text: string, opts: { above?: Locals; account?: bool
     const out: Rule = {
       purpose: r.purpose,
       paths: r.paths,
-      if: r.if === undefined ? true : (tryParse("if", () => parseCondition(r.if as string | boolean, false, condLookup(rawRule, "if"))) ?? true),
+      if: r.if === undefined ? true : (tryParse("if", () => parseCondition(r.if as string | boolean, false, condLookup(rawRule, "if"), opts.classifier)) ?? true),
       mode: r.mode ?? "enforce",
       verdict: toVerdict(r.verdict, ""),
       override: overrides,
+      advisory: (r.advisory ?? []).flatMap((a) => (BUILT_IN.includes(a.trim()) ? [] : (tryParse("advisory", () => parseCall(a, opts.classifier, condLookup(rawRule, "advisory"))) ?? []))),
       nested: r.nested ?? parsed.data.nested ?? "overwrite",
       run: r.run ?? parsed.data.run ?? "sequential",
     };
@@ -247,5 +258,12 @@ export function parsePolicy(text: string, opts: { above?: Locals; account?: bool
     return out;
   });
   if (total > 128) errors.push("A file can have at most 128 overrides");
-  return errors.length ? bad(...errors) : { ok: true, policy: { mode: parsed.data.mode ?? "enforce", rules, locals } };
+  const all = rules.flatMap((r) => [r.if, r.reuse, ...r.override.flatMap((o) => [o.if, o.reuse])].flatMap(callsOf).concat(r.advisory));
+  if (new Set(all.map((c) => `${c.kind}/${c.name}`)).size > MAX_CLASSIFIERS) errors.push(`A file can have at most ${MAX_CLASSIFIERS} repo/ and org/ classifiers`);
+  const calls = new Map<string, Call>();
+  for (const c of all) {
+    const key = callId(c);
+    if (!calls.has(key)) calls.set(key, { ...c, output: null });
+  }
+  return errors.length ? bad(...errors) : { ok: true, policy: { mode: parsed.data.mode ?? "enforce", rules, locals, calls: [...calls.values()] } };
 }

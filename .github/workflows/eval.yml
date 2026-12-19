@@ -1,4 +1,4 @@
-# The score gate: replays the eval cases of each agent (Reviewer, Steward) when a change touches its prompt, model or orchestrator path,
+# The score gate: replays the eval cases of each agent (Reviewer, Steward, Approvals) when a change touches its prompt, model or orchestrator path,
 # and fails when the scores drop below the last master run.
 name: Eval
 on:
@@ -31,6 +31,14 @@ jobs:
         packages/core/src/config.ts
         opencode/**
         evals/**
+      EVAL_APPROVALS_PATHS: |
+        packages/approvals/src/diff.ts
+        packages/approvals/src/classify/**
+        packages/core/src/approvals.ts
+        packages/core/src/config.ts
+        opencode/**
+        evals/approvals*
+        evals/fixtures/approvals/**
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0, persist-credentials: false }
@@ -46,17 +54,20 @@ jobs:
             git diff --name-only origin/master...HEAD > changed.txt
             reviewer=$(node evals/changed.ts < changed.txt)
             steward=$(EVAL_PATHS="$EVAL_STEWARD_PATHS" node evals/changed.ts < changed.txt)
+            approvals=$(EVAL_PATHS="$EVAL_APPROVALS_PATHS" node evals/changed.ts < changed.txt)
             rm changed.txt
           else
             reviewer=true
             steward=true
+            approvals=true
           fi
           echo "reviewer=$reviewer" >> "$GITHUB_OUTPUT"
           echo "steward=$steward" >> "$GITHUB_OUTPUT"
-          if [ "$reviewer" = false ] && [ "$steward" = false ]; then echo "No prompt, model or orchestrator change" >> "$GITHUB_STEP_SUMMARY"; fi
+          echo "approvals=$approvals" >> "$GITHUB_OUTPUT"
+          if [ "$reviewer" = false ] && [ "$steward" = false ] && [ "$approvals" = false ]; then echo "No prompt, model or orchestrator change" >> "$GITHUB_STEP_SUMMARY"; fi
       # Prints only "set" or "empty": an empty secret still looks set. Fork PRs get no secrets.
       - name: Secrets check
-        if: (steps.changed.outputs.reviewer == 'true' || steps.changed.outputs.steward == 'true')
+        if: (steps.changed.outputs.reviewer == 'true' || steps.changed.outputs.steward == 'true' || steps.changed.outputs.approvals == 'true')
         env:
           MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -72,7 +83,7 @@ jobs:
             echo "::error::The eval needs the secrets of pr-agents; a maintainer runs it with workflow_dispatch on this branch"
             exit 1
           fi
-      - if: (steps.changed.outputs.reviewer == 'true' || steps.changed.outputs.steward == 'true')
+      - if: (steps.changed.outputs.reviewer == 'true' || steps.changed.outputs.steward == 'true' || steps.changed.outputs.approvals == 'true')
         run: npm ci --ignore-scripts --no-audit --no-fund && npm run setup:opencode
         timeout-minutes: 5
       # A trusted step: the planted cases and the confirmed cases of eval_cases, in 1 file for the replay and the gate.
@@ -86,7 +97,7 @@ jobs:
       # cannot read /home/runner or the ACTIONS_RUNTIME_TOKEN of later steps. The code of pr-agents belongs to root.
       - name: Isolate the replay
         id: isolate
-        if: (steps.changed.outputs.reviewer == 'true' || steps.changed.outputs.steward == 'true')
+        if: (steps.changed.outputs.reviewer == 'true' || steps.changed.outputs.steward == 'true' || steps.changed.outputs.approvals == 'true')
         run: |
           sudo useradd --create-home --shell /bin/bash pr-agent
           sudo cp -R . /opt/pr-agents
@@ -231,6 +242,79 @@ jobs:
       - name: Gate again (Steward)
         if: ${{ !cancelled() && steps.isolate.outcome == 'success' && steps.changed.outputs.steward == 'true' && steps.steward_gate.outputs.rerun != '' }}
         run: node evals/gate.ts --agent steward --results result/steward-1.json --rerun result/steward-2.json --event "$EVENT" --branch "$BRANCH" --commit "$COMMIT"
+        env:
+          EVENT: ${{ github.event_name }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          LANGFUSE_BASE_URL: ${{ secrets.LANGFUSE_BASE_URL }}
+          LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+          LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+      # The Approvals replay: its cases are evals/approvals-cases.json and need no checkout.
+      - name: Review (Approvals)
+        if: ${{ !cancelled() && steps.isolate.outcome == 'success' && steps.changed.outputs.approvals == 'true' }}
+        timeout-minutes: 20
+        run: >-
+          sudo usermod --expiredate '' pr-agent &&
+          sudo --preserve-env=MODEL_API_KEY -u pr-agent -H env PATH="$PATH"
+          node /opt/pr-agents/evals/replay.ts --agent approvals --out /home/pr-agent/result/approvals-1.json
+        env:
+          MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
+      - name: Stop the replay (Approvals)
+        if: always() && steps.isolate.outcome == 'success' && steps.changed.outputs.approvals == 'true'
+        run: |
+          id pr-agent >/dev/null 2>&1 || exit 0
+          sudo usermod --lock --expiredate 1 pr-agent # cron and at start nothing more for it
+          for _ in 1 2 3 4 5 6 7 8 9 10; do
+            ps -o pid=,args= -u pr-agent || break
+            sudo pkill -KILL -u pr-agent || true
+            sleep 1
+          done
+          if pgrep -u pr-agent; then echo "::error::A process of pr-agent is still running"; exit 1; fi
+          # Only regular files leave: a link could point to a file of the runner.
+          sudo find /home/pr-agent/result -maxdepth 1 -type f -name 'approvals-*.json' -exec cp {} result/ \;
+          sudo chown -R runner: result
+      - name: Gate (Approvals)
+        id: approvals_gate
+        if: ${{ !cancelled() && steps.isolate.outcome == 'success' && steps.changed.outputs.approvals == 'true' }}
+        run: node evals/gate.ts --agent approvals --results result/approvals-1.json --event "$EVENT" --branch "$BRANCH" --commit "$COMMIT"
+        env:
+          EVENT: ${{ github.event_name }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          LANGFUSE_BASE_URL: ${{ secrets.LANGFUSE_BASE_URL }}
+          LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+          LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+      - name: Review again (Approvals)
+        if: ${{ !cancelled() && steps.isolate.outcome == 'success' && steps.changed.outputs.approvals == 'true' && steps.approvals_gate.outputs.rerun != '' }}
+        timeout-minutes: 20
+        run: >-
+          sudo usermod --expiredate '' pr-agent &&
+          sudo --preserve-env=MODEL_API_KEY -u pr-agent -H env PATH="$PATH"
+          node /opt/pr-agents/evals/replay.ts --agent approvals --out /home/pr-agent/result/approvals-2.json --only "$ONLY"
+        env:
+          MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
+          ONLY: ${{ steps.approvals_gate.outputs.rerun }}
+      - name: Stop the replay (Approvals again)
+        if: always() && steps.isolate.outcome == 'success' && steps.changed.outputs.approvals == 'true' && steps.approvals_gate.outputs.rerun != ''
+        run: |
+          id pr-agent >/dev/null 2>&1 || exit 0
+          sudo usermod --lock --expiredate 1 pr-agent # cron and at start nothing more for it
+          for _ in 1 2 3 4 5 6 7 8 9 10; do
+            ps -o pid=,args= -u pr-agent || break
+            sudo pkill -KILL -u pr-agent || true
+            sleep 1
+          done
+          if pgrep -u pr-agent; then echo "::error::A process of pr-agent is still running"; exit 1; fi
+          # Only regular files leave: a link could point to a file of the runner.
+          sudo find /home/pr-agent/result -maxdepth 1 -type f -name 'approvals-2.json' -exec cp {} result/ \;
+          sudo chown -R runner: result
+      - name: Gate again (Approvals)
+        if: ${{ !cancelled() && steps.isolate.outcome == 'success' && steps.changed.outputs.approvals == 'true' && steps.approvals_gate.outputs.rerun != '' }}
+        run: node evals/gate.ts --agent approvals --results result/approvals-1.json --rerun result/approvals-2.json --event "$EVENT" --branch "$BRANCH" --commit "$COMMIT"
         env:
           EVENT: ${{ github.event_name }}
           BRANCH: ${{ github.head_ref || github.ref_name }}

@@ -10,6 +10,7 @@ import { evaluate } from "../src/evaluate.ts";
 import { fingerprint } from "../src/fingerprint.ts";
 import { ZERO_SHA } from "../src/people.ts";
 import { parsePolicy, POLICY_PATH, type PolicyFile } from "../src/policy.ts";
+import { callKey, type ClassifierDef, parseDef } from "../src/classify/def.ts";
 
 const HEAD = "1".repeat(40);
 const BASE = "2".repeat(40);
@@ -35,6 +36,11 @@ interface Over {
   notice?: { title: string; summary: string }; tree?: string[]; truncated?: boolean; texts?: Record<string, string>;
   /** The text of the account policy file; set (also null) turns on the config key. */
   account?: string | null;
+  /** Other files and folders of the account repo, by path. */
+  accountTexts?: Record<string, string>; accountDirs?: Record<string, string[]>;
+  /** Head versions by path; other paths read headPolicy. */
+  headTexts?: Record<string, string | null>;
+  rerun?: boolean;
 }
 function setup(over: Over = {}) {
   const calls: unknown[][] = [];
@@ -42,13 +48,20 @@ function setup(over: Over = {}) {
   const gh = {
     pr: async (): Promise<PrData> => ({
       number: 7, state: "open", isDraft: false, isFork: false, title: "T", body: "", author: { login: "ann", isBot: false },
-      headSha: HEAD, headRef: "feat", baseSha: BASE, baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", labels: [], ...over.pr,
+      headSha: HEAD, headRef: "feat", baseSha: BASE, baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", labels: [], reviewers: [], ...over.pr,
     }),
     readState: async () => ("state" in over ? over.state : { v: 1, record: { head: HEAD, pushers: ["ann"], gap: false }, diffs: {}, commentId: null }),
     defaultBranchTree: async () => ({ paths: over.tree ?? (over.policy === null ? [] : [POLICY_PATH]), truncated: over.truncated ?? false }),
     defaultBranchFile: async (path: string) => (path === POLICY_PATH ? (over.policy === undefined ? POLICY : over.policy) : over.texts?.[path] ?? null),
-    otherRepoFile: async (fullName: string, path: string) => { calls.push(["otherRepoFile", fullName, path]); return over.account ?? null; },
-    fileAt: async (path: string, ref: string) => { calls.push(["fileAt", path, ref]); return over.headPolicy ?? null; },
+    otherRepoFile: async (fullName: string, path: string) => {
+      calls.push(["otherRepoFile", fullName, path]);
+      return path.endsWith("approvals.yml") ? over.account ?? null : over.accountTexts?.[path] ?? null;
+    },
+    otherRepoDir: async (fullName: string, path: string) => { calls.push(["otherRepoDir", fullName, path]); return over.accountDirs?.[path] ?? null; },
+    fileAt: async (path: string, ref: string) => {
+      calls.push(["fileAt", path, ref]);
+      return over.headTexts && Object.hasOwn(over.headTexts, path) ? over.headTexts[path] : over.headPolicy ?? null;
+    },
     prFiles: async () => files,
     compareFiles: async (base: string, head: string) => { calls.push(["compareFiles", base, head]); return over.compare?.[head] ?? []; },
     fileModes: async (sha: string, paths: string[]) => {
@@ -64,8 +77,8 @@ function setup(over: Over = {}) {
   } as unknown as GitHub;
   const tools = { ownAppIds: [REVIEWER_APP, 11, 12] } as CollectTools;
   const context = sampleContext({
-    agent: "approvals", trigger: "pr_pushed", command: null, commentText: "", commentId: null,
-    actor: { login: over.actor ?? "ann", permission: "write" }, ...(over.push ? { push: over.push } : {}),
+    agent: "approvals", ...(over.rerun ? { trigger: "command", command: { name: "rerun approvals", agent: "approvals", arg: "" } } : { trigger: "pr_pushed", command: null }),
+    commentText: "", commentId: null, actor: { login: over.actor ?? "ann", permission: "write" }, ...(over.push ? { push: over.push } : {}),
     ...(over.notice ? { notice: over.notice } : {}),
   });
   if (over.account !== undefined) context.config = { ...context.config, approvals: { account: "o/policies/account" } };
@@ -153,6 +166,19 @@ test("a question whose diff is over 40,000 characters gets different at once, wi
   assert.equal(input.eval.diffs[key]!.value, "different");
 });
 
+test("the input has the head diff, cut at 40,000 characters, and the requested reviewers", async () => {
+  const small = await setup({ files: [file("src/a.ts", { patch: "@@ -1 +1 @@\n+x" })], pr: { reviewers: ["cy"] } }).run();
+  assert.deepEqual(small.pr, { diff: "--- src/a.ts\n+++ src/a.ts\n@@ -1 +1 @@\n+x", cut: false, reviewers: ["cy"] });
+  const big = await setup({ files: [file("src/a.ts", { patch: `@@ -1 +1 @@\n+${"x".repeat(40_001)}` })] }).run();
+  assert.equal(big.pr.diff.length, 40_000);
+  assert.equal(big.pr.cut, true);
+  // GitHub left out the patch of a large text file; a binary file or a pure rename has no patch and is not cut
+  const noPatch = await setup({ files: [file("src/a.ts", { patch: null, additions: 900, deletions: 0 })] }).run();
+  assert.equal(noPatch.pr.cut, true);
+  const binary = await setup({ files: [file("logo.png", { patch: null, additions: 0, deletions: 0 })] }).run();
+  assert.equal(binary.pr.cut, false);
+});
+
 test("the Reviewer result", async () => {
   const check = (over: Partial<Check> = {}): Check => ({ status: "completed", conclusion: "success", title: "Found no issues", text: "", completedAt: "2026-12-15T10:00:00Z", ...over });
   const line = (c: object) => `table\n<!-- pr-agents-severity: ${JSON.stringify(c)} -->`;
@@ -191,7 +217,7 @@ test("a notice of prepare carries the push record inside the group, and reads no
   const s = setup({ notice, push: { before: HEAD, after: HEAD.replace("1", "4") }, actor: "Bob" });
   const out = await collectApprovals(s.context, s.gh, s.tools);
   const input = approvalsNoticeSchema.parse(out!.input);
-  assert.deepEqual(input, { notice, state: { v: 1, record: { head: HEAD.replace("1", "4"), pushers: ["ann", "bob"], gap: false }, diffs: {}, commentId: null } });
+  assert.deepEqual(input, { notice, state: { v: 1, record: { head: HEAD.replace("1", "4"), pushers: ["ann", "bob"], gap: false }, diffs: {}, commentId: null, classifiers: {}, tools: {} } });
   assert.equal(out!.pr, undefined);
   assert.deepEqual(s.calls, []);
 });
@@ -342,7 +368,7 @@ test("locals in the account and a repo file survive the JSON artifact, and the p
   const input = await setup({ account, policy: root, reviews: [review("bob", "APPROVED")] }).run();
   const policies = input.policies as PolicyFile[];
   assert.deepEqual(policies.map((p) => p.kind), ["account", "repo"]);
-  const o = evaluate({ ...input.eval, policies, canWrite: (a) => input.eval.canWrite.includes(a), now: new Date() });
+  const o = evaluate({ ...input.eval, policies, canWrite: (a) => input.eval.canWrite.includes(a), classifiers: {}, defs: () => null, now: new Date() });
   assert.equal(o.title, "Approved: 1 of 1 seats filled");
 });
 
@@ -370,4 +396,146 @@ test("a PR version of a directory policy file is only validated: the default-bra
     [POLICY_PATH, [["All", [{ count: 1, from: ["humans"] }]]]],
     [WEB, [["All", [{ count: 1, from: ["humans"] }]]]],
   ]);
+});
+
+const DEF = (out: string) => `version: 1\ndescription: D\nmodel: haiku\nprompt: P\noutputs:\n  ${out}: { type: criteria, values: [yes, no] }\n`;
+const CLS = ".pr-agents/classifiers";
+const ruleIf = (cond: string) => `${POLICY}    if: "${cond}"\n`;
+
+test("a classifier next to the root policy is read and offered to the parser", async () => {
+  const tree = [POLICY_PATH, `${CLS}/docs_only/def.yml`, `${CLS}/docs_only/prompt.md`, `${CLS}/docs_only/notes.txt`, `${CLS}/docs_only/logo.png`];
+  const yml = DEF("docs_only").replace("prompt: P\n", "");
+  const input = await setup({
+    tree, policy: ruleIf("repo/docs_only = yes"),
+    texts: { [tree[1]!]: yml, [tree[2]!]: "Is it docs only?", [tree[3]!]: "the notes", [tree[4]!]: "PNG\u0000\u0001" },
+  }).run();
+  const def = input.defs["repo/docs_only@"] as ClassifierDef;
+  // run() reads the input back from JSON: the whole definition survives it
+  const want = parseDef({ name: "docs_only", defYml: yml, promptMd: "Is it docs only?", refs: { "notes.txt": "the notes" }, capUsd: sampleContext().config.capsUsd.approvals });
+  assert.ok(want.ok);
+  assert.deepEqual(def, want.def);
+  assert.deepEqual(Object.keys(def.outputs), ["docs_only"]);
+  assert.equal(def.prompt, "Is it docs only?");
+  assert.deepEqual(def.refs, { "notes.txt": "the notes" });
+  assert.ok(Array.isArray(input.policies), JSON.stringify(input.policies));
+  assert.deepEqual((input.policies as PolicyFile[])[0]!.policy.calls.map((c) => c.name), ["docs_only"]);
+});
+
+test("a rule in web/ finds repo/x of the root, the root does not find a web/ classifier", async () => {
+  const tree = [POLICY_PATH, WEB, `${CLS}/x/def.yml`, `web/${CLS}/webonly/def.yml`];
+  const texts = { [WEB]: ruleIf("repo/x = yes"), [tree[2]!]: DEF("x"), [tree[3]!]: DEF("w") };
+  const ok = await setup({ tree, texts }).run();
+  assert.deepEqual((ok.policies as PolicyFile[]).map((p) => p.path), [POLICY_PATH, WEB]);
+  assert.ok(ok.defs["repo/webonly@web"]);
+  const bad = await setup({ tree, texts, policy: ruleIf("repo/webonly = yes") }).run();
+  assert.match((bad.policies as { errors: string[] }).errors.join("\n"), /unknown classifier "repo\/webonly"/);
+});
+
+test("a def.yml that does not parse stays as its error and refuses the policy file that names it", async () => {
+  const tree = [POLICY_PATH, `${CLS}/x/def.yml`];
+  const input = await setup({ tree, policy: ruleIf("repo/x = yes"), texts: { [tree[1]!]: "version: 2\n" } }).run();
+  assert.match((input.defs["repo/x@"] as { error: string }).error, /version/);
+  const { errors } = input.policies as { errors: string[] };
+  assert.match(errors[0]!, /classifier repo\/x: .*version/);
+});
+
+test("reads run at most 8 at a time, and reference files only for a classifier that a policy names", async () => {
+  const names = Array.from({ length: 20 }, (_, i) => `c${i}`);
+  const tree = [POLICY_PATH, ...names.flatMap((n) => [`${CLS}/${n}/def.yml`, `${CLS}/${n}/prompt.md`, `${CLS}/${n}/notes.txt`])];
+  const texts = Object.fromEntries(names.flatMap((n) => [[`${CLS}/${n}/def.yml`, DEF(n).replace("prompt: P\n", "")], [`${CLS}/${n}/prompt.md`, "P"], [`${CLS}/${n}/notes.txt`, "N"]]));
+  const s = setup({ tree, texts, policy: ruleIf("repo/c3 = yes") });
+  const read = s.gh.defaultBranchFile.bind(s.gh);
+  const paths: string[] = [];
+  let active = 0;
+  let peak = 0;
+  s.gh.defaultBranchFile = async (path: string) => {
+    paths.push(path);
+    peak = Math.max(peak, ++active);
+    await new Promise((r) => setTimeout(r, 1));
+    active--;
+    return read(path);
+  };
+  const input = await s.run();
+  assert.ok(peak <= 8, `peak ${peak}`);
+  assert.deepEqual(paths.filter((p) => p.endsWith("notes.txt")), [`${CLS}/c3/notes.txt`]);
+  assert.deepEqual((input.defs["repo/c3@"] as ClassifierDef).refs, { "notes.txt": "N" });
+  assert.deepEqual((input.defs["repo/c4@"] as ClassifierDef).refs, {});
+  // every def.yml and prompt.md is still read
+  assert.equal(paths.filter((p) => p.endsWith("def.yml") || p.endsWith("prompt.md")).length, 40);
+});
+
+test("an account classifier is read with otherRepoDir", async () => {
+  const dir = "account/classifiers";
+  const input = await setup({
+    account: POLICY.replace('"**"', '"org:*/**"'), policy: ruleIf("org/risk = yes"),
+    accountDirs: { [dir]: ["risk"], [`${dir}/risk`]: ["def.yml", "guide.md"] },
+    accountTexts: { [`${dir}/risk/def.yml`]: DEF("risk"), [`${dir}/risk/guide.md`]: "G" },
+  }).run();
+  const def = input.defs["org/risk@"] as ClassifierDef;
+  assert.deepEqual(def.refs, { "guide.md": "G" });
+  assert.deepEqual((input.policies as PolicyFile[]).map((p) => p.kind), ["account", "repo"]);
+});
+
+const named = async () => {
+  const tree = [POLICY_PATH, `${CLS}/x/def.yml`];
+  const texts = { [tree[1]!]: DEF("x") };
+  const first = await setup({ tree, texts, policy: ruleIf("repo/x = yes") }).run();
+  const def = first.defs["repo/x@"] as ClassifierDef;
+  const key = callKey({ kind: "repo", name: "x", inputs: {}, output: null }, def);
+  return { tree, texts, key, fp: first.eval.fingerprint };
+};
+const result = (fingerprint: string) => ({ status: "ok" as const, outputs: { x: "yes" }, at: "2026-12-19T10:00:00Z", fingerprint });
+const stateWith = (classifiers: object, diffs: object = {}) => ({ v: 1, record: { head: HEAD, pushers: ["ann"], gap: false }, diffs, commentId: null, classifiers });
+
+test("a carried result with the same fingerprint stays, a new fingerprint drops it", async () => {
+  const { tree, texts, key, fp } = await named();
+  const state = stateWith({ [key]: result(fp), "repo/gone()#abc": result(fp) });
+  const same = await setup({ tree, texts, policy: ruleIf("repo/x = yes"), state }).run();
+  assert.deepEqual(same.classifiers, { [key]: { status: "ok", outputs: { x: "yes" }, at: "2026-12-19T10:00:00Z" } });
+  const moved = await setup({ tree, texts, policy: ruleIf("repo/x = yes"), state: stateWith({ [key]: result("old") }) }).run();
+  assert.deepEqual(moved.classifiers, {});
+});
+
+test("rerun approvals drops classifier results and diffs, keeps the record", async () => {
+  const { tree, texts, key, fp } = await named();
+  const state = stateWith({ [key]: result(fp) }, { "a:b": { value: "trivial", at: "2026-12-19T10:00:00Z" } });
+  const input = await setup({ tree, texts, policy: ruleIf("repo/x = yes"), state, rerun: true }).run();
+  assert.deepEqual(input.classifiers, {});
+  assert.deepEqual(input.state.classifiers, {});
+  assert.deepEqual(input.eval.diffs, {});
+  assert.deepEqual(input.state.diffs, {});
+  assert.deepEqual(input.state.record, { head: HEAD, pushers: ["ann"], gap: false });
+  assert.equal(handlers["command:rerun approvals"], handlers["approvals:pr_pushed"]);
+});
+
+test("a PR that breaks a def.yml gets the error with its path", async () => {
+  const path = `web/${CLS}/x/def.yml`;
+  const input = await setup({ files: [file(path)], headTexts: { [path]: "version: 2\n", [`web/${CLS}/x/prompt.md`]: null } }).run();
+  assert.ok(input.headPolicyErrors!.length > 0);
+  assert.ok(input.headPolicyErrors!.every((e) => e.startsWith(`${path}: `)), JSON.stringify(input.headPolicyErrors));
+  assert.equal(input.eval.files[0]!.protected, true);
+});
+
+test("a PR that adds a classifier and a rule that reads it validates both together", async () => {
+  const def = `${CLS}/x/def.yml`;
+  const input = await setup({ files: [file(def), file(POLICY_PATH)], headTexts: { [def]: DEF("x"), [`${CLS}/x/prompt.md`]: null, [POLICY_PATH]: ruleIf("repo/x = yes") } }).run();
+  assert.deepEqual(input.headPolicyErrors, []);
+});
+
+test("over 64 classifier folders, in the repo or the account, give 1 policy error", async () => {
+  const tree = [POLICY_PATH, ...Array.from({ length: 65 }, (_, i) => `${CLS}/c${i}/def.yml`)];
+  assert.deepEqual((await setup({ tree }).run()).policies, { title: "Too many classifier folders to read", errors: ["65 classifier folders; the limit is 64."] });
+  const s = setup({ account: POLICY.replace('"**"', '"org:*/**"'), accountDirs: { "account/classifiers": Array.from({ length: 65 }, (_, i) => `c${i}`) } });
+  assert.deepEqual((await s.run()).policies, { title: "Too many classifier folders to read", errors: ["65 account classifier folders; the limit is 64."] });
+  assert.equal(s.calls.filter((c) => c[0] === "otherRepoDir").length, 1);
+});
+
+test("a PR that removes or breaks a classifier that an unchanged rule reads gets a head policy error", async () => {
+  const def = `${CLS}/x/def.yml`;
+  const base = { tree: [POLICY_PATH, def], texts: { [def]: DEF("x") }, policy: ruleIf("repo/x = yes") };
+  const removed = await setup({ ...base, files: [file(def, { status: "removed" })], headTexts: { [def]: null, [`${CLS}/x/prompt.md`]: null } }).run();
+  assert.ok(Array.isArray(removed.policies));
+  assert.match(removed.headPolicyErrors!.join("\n"), new RegExp(`^${POLICY_PATH.replaceAll(".", "\\.")}: .*unknown classifier "repo/x"`, "m"));
+  const broken = await setup({ ...base, files: [file(def)], headTexts: { [def]: "version: 2\n", [`${CLS}/x/prompt.md`]: null } }).run();
+  assert.match(broken.headPolicyErrors!.join("\n"), /: .*classifier repo\/x: .*version/);
 });

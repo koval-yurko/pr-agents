@@ -1,0 +1,10 @@
+version: 1
+description: Whether a change touches only documentation.
+model: haiku
+prompt: |
+  Answer yes only if every change in the pull request is documentation: Markdown or text files, or comments in code that change no code.
+  Answer no if any code, configuration, build file, test or data file changes behavior or content outside documentation.
+outputs:
+  docs_only:
+    type: criteria
+    values: [yes, no]

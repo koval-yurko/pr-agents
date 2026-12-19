@@ -19,7 +19,7 @@ const OURS = "c".repeat(40);
 const NOW = new Date("2026-12-15T10:30:00Z");
 const prData = (over: Partial<PrData> = {}): PrData => ({
   number: 7, state: "open", isDraft: false, isFork: false, title: "New title", body: "", author: { login: "ann", isBot: false },
-  headSha: HEAD, headRef: "feat", baseSha: BASE, baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", labels: [WATCH_LABEL], ...over,
+  headSha: HEAD, headRef: "feat", baseSha: BASE, baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", labels: [WATCH_LABEL], reviewers: [], ...over,
 });
 
 let id = 0;

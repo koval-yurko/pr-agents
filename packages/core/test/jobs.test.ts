@@ -30,7 +30,7 @@ function recorder() {
 }
 const prData = (over: Partial<PrData> = {}): PrData => ({
   number: 7, state: "open", isDraft: false, isFork: false, title: "T", body: "", author: { login: "ann", isBot: false },
-  headSha: "h", headRef: "feat", baseSha: "b", baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", labels: [], ...over,
+  headSha: "h", headRef: "feat", baseSha: "b", baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", labels: [], reviewers: [], ...over,
 });
 
 function setup(over: Partial<PrepareInput> = {}, gh: Partial<GitHub> = {}, store: Partial<Store> = {}) {
@@ -446,7 +446,8 @@ const fakeGh = (add: ReturnType<typeof recorder>["add"]): PublishInput["gh"] => 
   appSlug: "app", reviewThreads: async () => [], comment: add("comment"), checkRun: add("checkRun"), createReview: add("createReview"),
   createReviewComment: add("createReviewComment"), replyToComment: add("replyToComment"), editReviewComment: add("editReviewComment"), resolveThread: add("resolveThread"),
   pr: async () => prData({ headSha: "a".repeat(40), labels: [WATCH_LABEL] }), removeLabel: add("removeLabel"), upsertComment: async () => 1, rerunJob: add("rerunJob"),
-  readState: add("readState"), dispatch: add("dispatch"),
+  readState: add("readState"), dispatch: add("dispatch"), addLabel: add("addLabel"), repoLabels: async () => [], requestReviewers: add("requestReviewers"),
+  removeReviewers: add("removeReviewers"), commitAuthor: async () => null, deleteComment: add("deleteComment"),
 });
 
 /** A store that records its rows. A name in `down` is a call that Supabase does not answer. */
@@ -687,7 +688,7 @@ const approvalsRun = (over: Partial<RunContext> = {}) => sampleContext({
       files: [], authors: ["ann"], openedBy: "ann", openerCanWrite: true, canWrite: ["ann"], base: "main", visibility: "private", fingerprint: "f",
       approvals: [], changesRequested: [], reviewer: { state: "none", severity: null, at: null }, diffs: {},
     },
-    policies: null, headPolicyErrors: null, state: { v: 1, record: null, diffs: {}, commentId: null }, questions: [],
+    policies: null, headPolicyErrors: null, defs: {}, classifiers: {}, state: { v: 1, record: null, diffs: {}, commentId: null, classifiers: {}, tools: {} }, questions: [], pr: { diff: "", cut: false, reviewers: [] },
   },
   ...over,
 });

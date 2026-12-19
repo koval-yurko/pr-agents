@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { LOOKUP } from "./samples.ts";
 import { isPolicyPath, POLICY_PATH, parsePolicy, policyDir, policyPathError } from "../src/policy.ts";
 
 const rule = (extra = "", verdict = "{ bot: comments, seats: 1 }") =>
@@ -131,3 +132,49 @@ test("locals at the top passes the schema, findings is still not available", () 
 test("refuses a custom classifier", () => assert.match(errorsOf(file(rule('    if: "repo/risk = high"\n'))).join("\n"), /not available yet/));
 
 test("refuses a file over 448 KiB", () => assert.match(errorsOf(`${file(rule())}# ${"x".repeat(448 * 1024)}\n`).join("\n"), /448 KiB/));
+
+test("a policy that names a classifier that is not found, or 17 classifiers, is refused", () => {
+  const errs = (yaml: string) => {
+    const r = parsePolicy(yaml, { classifier: LOOKUP });
+    return r.ok ? [] : r.errors;
+  };
+  assert.match(errs(file(rule('    if: "repo/x = a"\n'))).join("\n"), /unknown classifier "repo\/x"/);
+  assert.match(errs(file(rule("    advisory: [repo/x]\n"))).join("\n"), /unknown classifier "repo\/x"/);
+  const many = Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`c${i}`, LOOKUP("repo", "risk")]));
+  const lookup17 = (_k: "repo" | "org", n: string) => many[n] ?? null;
+  const ifs = (n: number) => Array.from({ length: n }, (_, i) => `repo/c${i} = low`).join(" OR ");
+  const r16 = parsePolicy(file(rule(`    if: "${ifs(16)}"\n`)), { classifier: lookup17 });
+  assert.ok(r16.ok, r16.ok ? "" : r16.errors.join("\n"));
+  const r17 = parsePolicy(file(rule(`    if: "${ifs(17)}"\n`)), { classifier: lookup17 });
+  assert.match(r17.ok ? "" : r17.errors.join("\n"), /at most 16/);
+});
+
+test("advisory names calls, and Policy.calls lists each different call once", () => {
+  const r = parsePolicy(
+    file(rule('    if: "repo/risk(rigor=thorough).level >= medium"\n    override:\n      - { if: "repo/risk(rigor=quick) = low", verdict: { bot: approves } }\n    advisory: [repo/risk, "repo/two(n=4)", reviewer/code_review]\n')),
+    { classifier: LOOKUP },
+  );
+  assert.ok(r.ok, r.ok ? "" : r.errors.join("\n"));
+  if (!r.ok) return;
+  assert.deepEqual(r.policy.rules[0].advisory, [
+    { kind: "repo", name: "risk", inputs: { rigor: "quick" }, output: null },
+    { kind: "repo", name: "two", inputs: { n: 4 }, output: null },
+  ]);
+  assert.deepEqual(r.policy.calls, [
+    { kind: "repo", name: "risk", inputs: { rigor: "thorough" }, output: null },
+    { kind: "repo", name: "risk", inputs: { rigor: "quick" }, output: null },
+    { kind: "repo", name: "two", inputs: { n: 4 }, output: null },
+  ]);
+  assert.match(errorsOf(file(rule("    advisory: [repo/risk]\n"))).join(), /not available yet/);
+  const bad = parsePolicy(file(rule("    advisory: [repo/risk.level, pr/base]\n")), { classifier: LOOKUP });
+  assert.match(bad.ok ? "" : bad.errors.join("\n"), /without an output[\s\S]*pr\/base/);
+});
+
+test("advisory and conditions read a local that holds a call", () => {
+  const r = parsePolicy(file(rule('    if: "@risk.level >= medium"\n    advisory: ["@risk"]\n'), 'version: 1\nlocals: { risk: "repo/risk(rigor=thorough)" }\n'), { classifier: LOOKUP });
+  assert.ok(r.ok, r.ok ? "" : r.errors.join("\n"));
+  if (!r.ok) return;
+  const call = { kind: "repo", name: "risk", inputs: { rigor: "thorough" }, output: null };
+  assert.deepEqual(r.policy.rules[0].advisory, [call]);
+  assert.deepEqual(r.policy.calls, [call]);
+});

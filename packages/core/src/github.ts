@@ -8,7 +8,7 @@ import { decodeState } from "./state.ts";
 import { AGENTS, type AgentName, THIN_WORKFLOW_NAME } from "./types.ts";
 import type { CommitInfo } from "../../approvals/src/people.ts";
 
-export type PrData = PrFacts & Pick<RunContext["pr"], "title" | "baseSha" | "baseRef" | "headRef" | "createdAt"> & { merged: boolean; labels: string[] };
+export type PrData = PrFacts & Pick<RunContext["pr"], "title" | "baseSha" | "baseRef" | "headRef" | "createdAt"> & { merged: boolean; labels: string[]; reviewers: string[] };
 type CheckRun = Awaited<ReturnType<Octokit["rest"]["checks"]["listForRef"]>>["data"]["check_runs"][number];
 export type GitHub = ReturnType<typeof openGitHub>;
 export interface ChangedFileData { path: string; previous: string | null; status: string; additions: number; deletions: number; patch: string | null; sha: string }
@@ -29,7 +29,7 @@ export const MERGEABLE_WAIT_MS = 5_000;
 /** What the list and the get of the API both give. */
 interface PullFields {
   number: number; state: string; draft?: boolean; title: string; body: string | null; created_at: string;
-  user: { login: string; type: string } | null; labels: { name: string }[];
+  user: { login: string; type: string } | null; labels: { name: string }[]; requested_reviewers?: { login: string }[] | null;
   head: { sha: string; ref: string; repo: { full_name: string } | null }; base: { sha: string; ref: string };
 }
 
@@ -50,6 +50,8 @@ function toPrData(data: PullFields, fullName: string, merged: boolean): PrData {
     merged,
     createdAt: data.created_at,
     labels: data.labels.map((l) => l.name),
+    // the requested people; a requested team is left out
+    reviewers: (data.requested_reviewers ?? []).map((r) => r.login),
   };
 }
 
@@ -194,6 +196,28 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
       await orNull(api.rest.issues.removeLabel({ owner, repo, issue_number: pr, name: label }));
     },
 
+    /** The label names of the repo. */
+    async repoLabels(): Promise<string[]> {
+      return (await api.paginate(api.rest.issues.listLabelsForRepo, { owner, repo, per_page: 100 })).map((l) => l.name);
+    },
+
+    async requestReviewers(pr: number, logins: string[]): Promise<void> {
+      await api.rest.pulls.requestReviewers({ owner, repo, pull_number: pr, reviewers: logins });
+    },
+
+    async removeReviewers(pr: number, logins: string[]): Promise<void> {
+      await orNull(api.rest.pulls.removeRequestedReviewers({ owner, repo, pull_number: pr, reviewers: logins }));
+    },
+
+    /** The login of the author of the commit; null when GitHub does not link its email to an account. */
+    async commitAuthor(sha: string): Promise<string | null> {
+      return (await api.rest.repos.getCommit({ owner, repo, ref: sha })).data.author?.login ?? null;
+    },
+
+    async deleteComment(id: number): Promise<void> {
+      await orNull(api.rest.issues.deleteComment({ owner, repo, comment_id: id }));
+    },
+
     /** Uses the second token: an event from the App token would start no workflow. */
     async dispatch(eventType: string, payload: Record<string, unknown>): Promise<void> {
       if (!secondToken) throw new Error("dispatch needs the second token, and none was given");
@@ -238,6 +262,13 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
     otherRepoFile: (otherRepo: string, path: string) => {
       const [o, r] = otherRepo.split("/") as [string, string];
       return contentOf({ owner: o, repo: r, path });
+    },
+
+    /** The names in a folder on the default branch of another repo ("owner/repo"); null when it is not there. */
+    async otherRepoDir(otherRepo: string, path: string): Promise<string[] | null> {
+      const [o, r] = otherRepo.split("/") as [string, string];
+      const reply = await orNull(api.rest.repos.getContent({ owner: o, repo: r, path }));
+      return reply && Array.isArray(reply.data) ? reply.data.map((e) => e.name) : null;
     },
 
     /** Puts the file on a branch at the head of the default branch and opens a PR. Uses the second token, like dispatch. Returns the PR number. */

@@ -1,5 +1,5 @@
 // The gate step: scores the replay results, compares them with the last master run, writes eval_runs and a Langfuse experiment run.
-// node evals/gate.ts --results <file> [--rerun <file>] [--cases <file>] [--agent <reviewer|steward>] --event <push|pull_request|workflow_dispatch> --branch <name> --commit <sha>
+// node evals/gate.ts --results <file> [--rerun <file>] [--cases <file>] [--agent <reviewer|steward|approvals>] --event <push|pull_request|workflow_dispatch> --branch <name> --commit <sha>
 // Reads SUPABASE_URL, SUPABASE_SERVICE_KEY and the LANGFUSE_* keys. Exit 1: the gate failed or the replay is broken.
 import { appendFileSync, readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -8,9 +8,10 @@ import { sendTrace } from "../packages/core/src/traces.ts";
 import { DATASET, ensureDataset, runUrl, sendItemScores, upsertItems } from "./langfuse.ts";
 import { type CaseResult, type EvalCase, loadCases } from "./replay.ts";
 import { type CaseScore, gate, scoreCase, type Totals, totals } from "./score.ts";
+import { type ApprovalsCase, type ApprovalsCaseResult, loadApprovalsCases, scoreApprovalsCase } from "./approvals.ts";
 import { loadStewardCases, scoreStewardCase, type StewardCase, type StewardCaseResult } from "./steward.ts";
 
-export type Agent = "reviewer" | "steward";
+export type Agent = "reviewer" | "steward" | "approvals";
 
 export interface EvalRow {
   agent: Agent; commit_sha: string; branch: string; event: string; cases: number; expected: number; found: number; matched: number;
@@ -26,6 +27,7 @@ interface GateCommon { event: string; branch: string; commit: string; store: Gat
 export type GateInput = GateCommon & (
   | { agent: "reviewer"; results: CaseResult[]; rerun: CaseResult[] | null; cases: EvalCase[] }
   | { agent: "steward"; results: StewardCaseResult[]; rerun: StewardCaseResult[] | null; cases: StewardCase[] }
+  | { agent: "approvals"; results: ApprovalsCaseResult[]; rerun: ApprovalsCaseResult[] | null; cases: ApprovalsCase[] }
 );
 
 const missing = (id: string): CaseResult => ({
@@ -33,19 +35,22 @@ const missing = (id: string): CaseResult => ({
 });
 
 const missingSteward = (id: string): StewardCaseResult => ({ ...missing(id), answers: [], checks: [], changed: [] });
+const missingApprovals = (id: string): ApprovalsCaseResult => ({ ...missing(id), answer: null });
 
 export async function runGate(o: GateInput): Promise<{ exitCode: number; rerun: string[] | null; summary: string }> {
-  const merged = new Map<string, CaseResult | StewardCaseResult>(o.results.map((r) => [r.id, r]));
+  const merged = new Map<string, CaseResult | StewardCaseResult | ApprovalsCaseResult>(o.results.map((r) => [r.id, r]));
   for (const r of o.rerun ?? []) merged.set(r.id, r);
   // No result of a known case: the replay itself is broken.
   const broken = !o.cases.some((c) => merged.has(c.id));
   const scores = o.agent === "steward"
     ? o.cases.map((c) => scoreStewardCase(c, (merged.get(c.id) as StewardCaseResult | undefined) ?? missingSteward(c.id)))
+    : o.agent === "approvals"
+    ? o.cases.map((c) => scoreApprovalsCase(c, (merged.get(c.id) as ApprovalsCaseResult | undefined) ?? missingApprovals(c.id)))
     : o.cases.map((c) => scoreCase(c, (merged.get(c.id) as CaseResult | undefined) ?? missing(c.id)));
   const master = await o.store.masterResults(o.agent);
   const verdict = gate(scores, master);
-  // The Steward has 1 expected result for each case: the verdict counts passed cases, not bugs.
-  if (o.agent === "steward") verdict.reason = verdict.reason.replace(/found (\d+) of (\d+) known bugs, master found (\d+)/, "passed $1 of $2 cases, master passed $3");
+  // The Steward and Approvals have 1 expected result for each case: the verdict counts passed cases, not bugs.
+  if (o.agent !== "reviewer") verdict.reason = verdict.reason.replace(/found (\d+) of (\d+) known bugs, master found (\d+)/, "passed $1 of $2 cases, master passed $3");
   const name = `${o.commit} ${o.event}`;
   const push = o.event === "push";
   let url = "";
@@ -59,7 +64,7 @@ export async function runGate(o: GateInput): Promise<{ exitCode: number; rerun: 
     agent: o.agent, commit_sha: o.commit, branch: o.branch, event: o.event, cases: t.cases, expected: t.expected, found: t.found, matched: t.matched,
     false_positives: t.falsePositives, recall: t.recall, precision: t.precision, cost_usd: t.costUsd, results: scores, status: broken ? "error" : t.status,
   });
-  // The Steward cases have no review and no Langfuse experiment.
+  // The Steward and Approvals cases have no review and no Langfuse experiment.
   if (o.agent === "reviewer") url = await sendExperiment(o, merged as Map<string, CaseResult>, scores, name);
   if (broken) return { exitCode: 1, rerun: null, summary: text("Failed: the results have no case of the cases list (evals/cases.json and eval_cases), so the replay is broken.") };
   // An error case never passes, also on a push: the row is not a baseline.
@@ -102,7 +107,7 @@ const num = (n: number | null, digits = 2) => (n === null ? "-" : Number(n).toFi
 const line = (label: string, t: Totals) =>
   `| ${label} | ${t.cases} | ${t.found} / ${t.expected} | ${t.falsePositives} | ${num(t.recall)} | ${num(t.precision)} | $${num(t.costUsd)} |`;
 
-function summary(name: string, verdict: string, scores: CaseScore[], master: CaseScore[] | null, url: string, agent: "reviewer" | "steward"): string {
+function summary(name: string, verdict: string, scores: CaseScore[], master: CaseScore[] | null, url: string, agent: Agent): string {
   const before = new Map((master ?? []).map((s) => [s.id, s]));
   const changed = scores.flatMap((s) => {
     const m = before.get(s.id);
@@ -156,18 +161,20 @@ function readResults<T = CaseResult>(file: string): T[] {
 async function main(): Promise<number> {
   const [results, rerun, casesFile, event, branch, commit] = ["--results", "--rerun", "--cases", "--event", "--branch", "--commit"].map(arg);
   if (!results || !event || !["push", "pull_request", "workflow_dispatch"].includes(event) || !branch || !commit) {
-    console.error("usage: node evals/gate.ts --results <file> [--rerun <file>] [--cases <file>] [--agent <reviewer|steward>] --event <push|pull_request|workflow_dispatch> --branch <name> --commit <sha>");
+    console.error("usage: node evals/gate.ts --results <file> [--rerun <file>] [--cases <file>] [--agent <reviewer|steward|approvals>] --event <push|pull_request|workflow_dispatch> --branch <name> --commit <sha>");
     return 2;
   }
   const { SUPABASE_URL, SUPABASE_SERVICE_KEY, GITHUB_STEP_SUMMARY, GITHUB_OUTPUT } = process.env;
   if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) { console.error("SUPABASE_URL and SUPABASE_SERVICE_KEY must be set"); return 2; }
   const agent = arg("--agent") ?? "reviewer";
-  if (agent !== "reviewer" && agent !== "steward") { console.error("--agent must be reviewer or steward"); return 2; }
+  if (agent !== "reviewer" && agent !== "steward" && agent !== "approvals") { console.error("--agent must be reviewer, steward or approvals"); return 2; }
   const common = {
     event, branch, commit, store: supabaseStore(SUPABASE_URL, SUPABASE_SERVICE_KEY), langfuse: { ensureDataset, upsertItems, sendTrace, sendItemScores, runUrl },
   };
   const out = await runGate(agent === "steward"
     ? { ...common, agent, results: readResults<StewardCaseResult>(results), rerun: rerun ? readResults<StewardCaseResult>(rerun) : null, cases: loadStewardCases(casesFile) }
+    : agent === "approvals"
+    ? { ...common, agent, results: readResults<ApprovalsCaseResult>(results), rerun: rerun ? readResults<ApprovalsCaseResult>(rerun) : null, cases: loadApprovalsCases(casesFile) }
     : { ...common, agent, results: readResults(results), rerun: rerun ? readResults(rerun) : null, cases: loadCases(casesFile) });
   console.log(out.summary);
   if (GITHUB_STEP_SUMMARY) appendFileSync(GITHUB_STEP_SUMMARY, out.summary);

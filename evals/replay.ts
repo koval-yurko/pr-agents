@@ -1,5 +1,5 @@
-// Offline replay: runs the Reviewer (or the Steward) in local mode on each eval case and writes the results as JSON.
-// node evals/replay.ts --out <file> [--agent reviewer|steward] [--cases <file>] [--only <id,id>]. It reads only MODEL_API_KEY.
+// Offline replay: runs the Reviewer (or the Steward, or the Approvals questions) in local mode on each eval case and writes the results as JSON.
+// node evals/replay.ts --out <file> [--agent reviewer|steward|approvals] [--cases <file>] [--only <id,id>]. It reads only MODEL_API_KEY.
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -10,6 +10,7 @@ import type { RunContext } from "../packages/core/src/artifacts.ts";
 import type { Usage } from "../packages/core/src/opencode.ts";
 import { reviewLocal } from "../packages/reviewer/src/local.ts";
 import type { Case } from "./compare.ts";
+import { loadApprovalsCases, replayApprovals, scoreApprovalsCase } from "./approvals.ts";
 import { loadStewardCases, replaySteward, stewardPassed } from "./steward.ts";
 
 /** `pr` is null for a planted case. */
@@ -151,11 +152,21 @@ async function main(): Promise<number> {
   if (!key) { console.error("MODEL_API_KEY is not set"); return 2; }
   const out = arg("--out");
   const agent = arg("--agent") ?? "reviewer";
-  if (!out || !["reviewer", "steward"].includes(agent)) {
-    console.error("usage: node evals/replay.ts --out <file> [--agent reviewer|steward] [--cases <file>] [--only <id,id>]");
+  if (!out || !["reviewer", "steward", "approvals"].includes(agent)) {
+    console.error("usage: node evals/replay.ts --out <file> [--agent reviewer|steward|approvals] [--cases <file>] [--only <id,id>]");
     return 2;
   }
   const only = arg("--only")?.split(",");
+  if (agent === "approvals") {
+    const cases = loadApprovalsCases(arg("--cases"));
+    const results = await replayApprovals(cases, { only, modelApiKey: key });
+    writeFileSync(out, JSON.stringify(results, null, 2));
+    for (const r of results) {
+      const verdict = r.status === "error" ? "error" : scoreApprovalsCase(cases.find((c) => c.id === r.id)!, r).found ? "right" : "wrong";
+      console.log(`${r.id}: ${verdict} (${r.answer ?? "no answer"}), $${r.costUsd.toFixed(4)}${r.error ? ` (${r.error})` : ""}`);
+    }
+    return 0;
+  }
   if (agent === "steward") {
     const cases = loadStewardCases(arg("--cases")).filter((c) => !only || only.includes(c.id));
     const results = await replaySteward(cases, { cacheDir: mkdtempSync(join(tmpdir(), "pr-agents-replay-")), modelApiKey: key });

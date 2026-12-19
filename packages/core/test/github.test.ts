@@ -47,10 +47,10 @@ test("prCommitMessages reads the commits of the PR only", async () => {
 });
 
 test("pr reads the facts, with an empty body for null", async () => {
-  const { gh } = fake({ "GET /repos/o/r/pulls/7": { body: pull() } });
+  const { gh } = fake({ "GET /repos/o/r/pulls/7": { body: pull({ requested_reviewers: [{ login: "cy" }] }) } });
   assert.deepEqual(await gh.pr(7), {
     number: 7, state: "open", isDraft: false, isFork: false, title: "T", body: "",
-    author: { login: "ann", isBot: false }, headSha: "h", headRef: "feat", baseSha: "b", baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", labels: ["bug"],
+    author: { login: "ann", isBot: false }, headSha: "h", headRef: "feat", baseSha: "b", baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", labels: ["bug"], reviewers: ["cy"],
   });
 });
 
@@ -285,6 +285,16 @@ test("defaultBranchTree says when the tree is cut, and otherRepoFile reads anoth
   assert.deepEqual(await gh.defaultBranchTree(), { paths: ["a.ts"], truncated: true });
   assert.equal(await gh.otherRepoFile("acme/policies", "account/approvals.yml"), "version: 1");
   assert.equal(await gh.otherRepoFile("acme/policies", "nope.yml"), null);
+});
+
+test("otherRepoDir lists the names in a folder of another repo, null for a missing folder or a file", async () => {
+  const { gh } = fake({
+    "GET /repos/acme/policies/contents/account/classifiers": { body: [{ type: "dir", name: "risk" }, { type: "file", name: "README.md" }] },
+    "GET /repos/acme/policies/contents/account/approvals.yml": { body: { type: "file", content: "" } },
+  });
+  assert.deepEqual(await gh.otherRepoDir("acme/policies", "account/classifiers"), ["risk", "README.md"]);
+  assert.equal(await gh.otherRepoDir("acme/policies", "account/approvals.yml"), null);
+  assert.equal(await gh.otherRepoDir("acme/policies", "nope"), null);
 });
 
 test("openPrs lists the PRs of the branch, as base or as head of the same repo", async () => {

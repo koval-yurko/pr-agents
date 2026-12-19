@@ -20,8 +20,9 @@ export interface Runner {
   /**
    * Runs 1 session and returns its last answer. Safe to call in parallel. Throws CapReached at the cost cap.
    * `deadline` is in ms since 1970: then the session is interrupted and ask throws TimeReached.
+   * `budgetUsd` limits the cost of this session: at it the session is interrupted and ask throws BudgetReached.
    */
-  ask(input: { name: string; model: ModelChoice; prompt: string; permissions?: PermissionRule[]; deadline?: number }): Promise<string>;
+  ask(input: { name: string; model: ModelChoice; prompt: string; permissions?: PermissionRule[]; deadline?: number; budgetUsd?: number }): Promise<string>;
   /** The cost of the run until now. */
   costUsd(): number;
 }
@@ -51,6 +52,12 @@ export class CapReached extends Error {
 export class TimeReached extends Error {
   constructor() {
     super("the session reached its deadline");
+  }
+}
+
+export class BudgetReached extends Error {
+  constructor(budgetUsd: number) {
+    super(`the session reached its budget of $${budgetUsd}`);
   }
 }
 
@@ -145,7 +152,7 @@ export async function runSessions<T>(client: Client, options: SessionOptions, fn
     return new CapReached(capUsd);
   };
 
-  const run: Runner["ask"] = async ({ name, model, prompt, permissions, deadline = Infinity }) => {
+  const run: Runner["ask"] = async ({ name, model, prompt, permissions, deadline = Infinity, budgetUsd = Infinity }) => {
     if (usage().costUsd >= capUsd) throw reachCap();
     if (Date.now() >= deadline) throw new TimeReached();
     const { id: sessionID } = await client.session.create({
@@ -167,7 +174,7 @@ export async function runSessions<T>(client: Client, options: SessionOptions, fn
 
       // shortcut: the cap is checked between model steps, so each open session can pass it by 1 step;
       // a hard stop needs a limit at the model provider.
-      let interrupted: "cap" | "time" | null = null;
+      let interrupted: "cap" | "time" | "budget" | null = null;
       for (;;) {
         await sleep(pollMs);
         const info = await client.session.get({ sessionID });
@@ -184,13 +191,15 @@ export async function runSessions<T>(client: Client, options: SessionOptions, fn
         }
         report();
 
-        if (info.outcome === "succeeded") return entry.output;
+        // a short session can end before a poll sees its cost: over the budget, the answer does not count
+        if (info.outcome === "succeeded") { if (info.cost > budgetUsd) throw new BudgetReached(budgetUsd); return entry.output; }
         if (info.outcome) {
           if (interrupted === "time" && !stopped) throw new TimeReached();
+          if (interrupted === "budget" && !stopped) throw new BudgetReached(budgetUsd);
           throw interrupted === "cap" && !stopped ? reachCap() : new Error(`the session "${name}" ended as ${info.outcome}`);
         }
-        if (!interrupted && (stopped || usage().costUsd >= capUsd || Date.now() >= deadline)) {
-          interrupted = stopped || usage().costUsd >= capUsd ? "cap" : "time";
+        if (!interrupted && (stopped || usage().costUsd >= capUsd || Date.now() >= deadline || info.cost >= budgetUsd)) {
+          interrupted = stopped || usage().costUsd >= capUsd ? "cap" : Date.now() >= deadline ? "time" : "budget";
           await client.session.interrupt({ sessionID });
         }
       }

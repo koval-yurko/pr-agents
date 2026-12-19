@@ -1,0 +1,13 @@
+version: 1
+description: How risky a change is to merge after a short review.
+model: haiku
+prompt: |
+  Rate the risk of merging this pull request.
+  - low: no change of behavior that a user or a system can notice, for example a comment, a log text, a test or a rename.
+  - medium: a small change of behavior in one place that tests can check, for example a new option or a fixed edge case.
+  - high: a change to security, access, payments, data deletion, a database migration, or a change that many parts of the system depend on.
+  When you are not sure between two levels, choose the higher one.
+outputs:
+  level:
+    type: ordinal
+    values: [low, medium, high]

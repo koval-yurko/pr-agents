@@ -4,6 +4,7 @@ import type { Stage } from "./config.ts";
 import type { Category, Severity } from "./findings.ts";
 import type { AttemptRow, SignalRow, Watch } from "./steward.ts";
 import type { AgentName } from "./types.ts";
+import type { ClassifierResult } from "../../approvals/src/evaluate.ts";
 
 export interface RunStart {
   id: string;
@@ -92,6 +93,8 @@ export interface DecisionRow {
   seats_filled: number;
   /** The result of reviewer/code_review that the evaluation read. */
   reviewer: string;
+  /** The classifier results that the evaluation read, by call key. */
+  classifiers: Record<string, ClassifierResult>;
 }
 
 /** A mistake that a trusted person showed. The database sets id, status and the times. */

@@ -57,7 +57,7 @@ function setup(o: Over = {}) {
     gh: {
       pr: async () => ({
         number: 7, state: "open", isDraft: false, isFork: false, title: "T", body: "B", author: { login: "ann", isBot: false }, headSha: HEAD, headRef: "feat",
-        baseSha: "b".repeat(40), baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", labels: [WATCH_LABEL, WORK_LABEL], ...o.pr,
+        baseSha: "b".repeat(40), baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", labels: [WATCH_LABEL, WORK_LABEL], reviewers: [], ...o.pr,
       }),
       comment: async (...args: unknown[]) => { log.push(["comment", ...args]); if (o.commentFails) throw new Error("503"); },
       removeLabel: add("removeLabel"), upsertComment: add("upsertComment", 99), rerunJob: add("rerunJob"),
