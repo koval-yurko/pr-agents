@@ -29,7 +29,8 @@ const input = (over: Partial<ApprovalsInput> = {}, state: Partial<ApprovalsState
     authors: ["ann"], openedBy: "ann", openerCanWrite: true, canWrite: ["ann", "bob"], base: "main", visibility: "private",
     fingerprint: "fp-now", approvals: [], changesRequested: [], reviewer: { state: "none", severity: null, at: null }, diffs: {},
   },
-  policies: policy(1), headPolicyErrors: null, state: { v: 1, record, diffs: {}, commentId: null, ...state }, questions: [], ...over,
+  policies: policy(1), headPolicyErrors: null, defs: {}, classifiers: {},
+  state: { v: 1, record, diffs: {}, commentId: null, classifiers: {}, tools: {}, ...state }, questions: [], ...over,
 });
 const answers = (...a: [string, string][]): AgentResult => sampleResult({ actions: [], approvals: { answers: a.map(([key, value]) => ({ key, value })) } });
 
@@ -65,11 +66,11 @@ test("the head moved during the run: a blocking check on the old head keeps the 
   assert.deepEqual(s.names(), ["checkRun"]);
   assert.equal(s.log[0]![1], HEAD);
   assert.deepEqual([s.checks()[0].conclusion, s.checks()[0].title], ["action_required", "Superseded by a newer push"]);
-  assert.deepEqual(s.state(), { v: 1, record, diffs: {}, commentId: 55 });
+  assert.deepEqual(s.state(), { v: 1, record, diffs: {}, commentId: 55, classifiers: {}, tools: {} });
 });
 
 test("a notice of prepare writes its blocking check with the carried state, also when the agent job failed", async () => {
-  const state: ApprovalsState = { v: 1, record: { head: HEAD, pushers: ["ann", "bob"], gap: false }, diffs: {}, commentId: 55 };
+  const state: ApprovalsState = { v: 1, record: { head: HEAD, pushers: ["ann", "bob"], gap: false }, diffs: {}, commentId: 55, classifiers: {}, tools: {} };
   for (const result of [answers(), null]) {
     const s = setup({ input: { notice: { title: "Draft: not evaluated yet", summary: "S" }, state } as any, result });
     assert.equal((await s.run()).status, "skipped");
@@ -165,7 +166,7 @@ test("a failed agent job writes failure with the push record of the input state 
     const check = s.checks()[0];
     assert.deepEqual([check.conclusion, check.title], ["failure", "Approvals did not finish: the run failed"]);
     assert.match(check.summary, /https:\/\/run/);
-    assert.deepEqual(s.state(), { v: 1, record, diffs: {}, commentId: null });
+    assert.deepEqual(s.state(), { v: 1, record, diffs: {}, commentId: null, classifiers: {}, tools: {} });
   }
 });
 
@@ -214,4 +215,12 @@ test("a list with an observing root and an enforcing directory file saves mode e
   const s = setup({ input: input({ policies: [{ ...root, policy: { ...root.policy, mode: "observe" as const } }, dir] }) });
   await s.run();
   assert.equal(s.log.find((l) => l[0] === "saveDecision")![1].mode, "enforce");
+});
+
+test("the classifier results and the tool records of the state are written again", async () => {
+  const classifiers = { "repo/x()#abc": { status: "ok" as const, outputs: { x: "yes" }, at: "2026-12-16T11:00:00Z", fingerprint: "fp-now" } };
+  const tools = { "repo/x": { commentId: 9, labels: ["docs"], reviewers: ["bob"] } };
+  const s = setup({ input: input({}, { classifiers, tools }) });
+  await s.run();
+  assert.deepEqual([s.state().classifiers, s.state().tools], [classifiers, tools]);
 });

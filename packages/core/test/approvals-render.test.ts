@@ -5,7 +5,7 @@ import type { ApprovalsState } from "../src/approvals.ts";
 import { renderCheck, renderComment } from "../src/approvals-render.ts";
 import { decodeState } from "../src/state.ts";
 
-const state: ApprovalsState = { v: 1, record: { head: "a", pushers: ["ann"], gap: false }, diffs: {}, commentId: 5 };
+const state: ApprovalsState = { v: 1, record: { head: "a", pushers: ["ann"], gap: false }, diffs: {}, commentId: 5, classifiers: {}, tools: {} };
 const outcome = (over: Partial<Outcome> = {}): Outcome => ({
   conclusion: "failure", title: "No rule applies to src/a.ts", lines: ["No rule applies to src/a.ts"], rules: ["Any change"],
   seats: { asked: 0, filled: 0 }, questions: [], calls: [], advisory: [], ...over,

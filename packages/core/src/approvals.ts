@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { type DiffClass } from "../../approvals/src/evaluate.ts";
+import type { ClassifierDef } from "../../approvals/src/classify/def.ts";
+import { type ClassifierResult, type DiffClass } from "../../approvals/src/evaluate.ts";
 import { addPush, type PushRecord } from "../../approvals/src/people.ts";
 import type { PolicyFile } from "../../approvals/src/policy.ts";
 
@@ -11,19 +12,32 @@ export interface ApprovalsState {
   record: PushRecord | null;
   diffs: Record<string, { value: DiffClass; at: string }>;
   commentId: number | null;
+  /** by call key; `fingerprint` is the diff fingerprint the result was made for */
+  classifiers: Record<string, ClassifierResult & { fingerprint: string }>;
+  /** what each classifier ("<kind>/<name>") added to the PR, so it removes only its own */
+  tools: Record<string, { commentId: number | null; labels: string[]; reviewers: string[] }>;
 }
+
+const classifierResultSchema = z.strictObject({
+  status: z.enum(["ok", "error", "incomplete"]),
+  outputs: z.record(z.string(), z.union([z.string(), z.number()])),
+  at: z.string(),
+});
 
 export const approvalsStateSchema = z.strictObject({
   v: z.literal(1),
   record: z.strictObject({ head: z.string().nullable(), pushers: z.array(z.string()), gap: z.boolean() }).nullable(),
   diffs: z.record(z.string(), z.strictObject({ value: z.enum(["trivial", "same_intent", "different"]), at: z.string() })),
   commentId: z.number().nullable(),
+  // A marker of before the classifiers has neither.
+  classifiers: z.record(z.string(), classifierResultSchema.extend({ fingerprint: z.string() })).default({}),
+  tools: z.record(z.string(), z.strictObject({ commentId: z.number().nullable(), labels: z.array(z.string()), reviewers: z.array(z.string()) })).default({}),
 });
 
 /** The old state plus this push. A broken old state counts as none. */
 export function carryState(old: unknown, push: { before: string; after: string; by: string } | null): ApprovalsState {
   const parsed = approvalsStateSchema.safeParse(old);
-  const state: ApprovalsState = parsed.success ? parsed.data : { v: 1, record: null, diffs: {}, commentId: null };
+  const state: ApprovalsState = parsed.success ? parsed.data : { v: 1, record: null, diffs: {}, commentId: null, classifiers: {}, tools: {} };
   return push ? { ...state, record: addPush(state.record, push) } : state;
 }
 
@@ -59,6 +73,13 @@ export const approvalsInputSchema = z.strictObject({
     z.array(z.custom<PolicyFile>((v) => typeof v === "object" && v !== null && Array.isArray((v as PolicyFile).policy?.rules))),
   ]).nullable(),
   headPolicyErrors: z.array(z.string()).nullable(),
+  // Not checked again, as the policies: by "<kind>/<name>@<dir>", a definition of the default branch or the error of 1 that did not parse.
+  defs: z.record(z.string(), z.union([
+    z.strictObject({ error: z.string() }),
+    z.custom<ClassifierDef>((v) => typeof v === "object" && v !== null && typeof (v as ClassifierDef).hash === "string"),
+  ])),
+  /** the carried results, by call key */
+  classifiers: z.record(z.string(), classifierResultSchema),
   state: approvalsStateSchema,
   questions: z.array(z.strictObject({ key: z.string(), from: z.string(), to: z.string(), fromDiff: z.string().max(MAX_DIFF), toDiff: z.string().max(MAX_DIFF) })),
 });

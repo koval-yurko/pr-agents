@@ -287,6 +287,16 @@ test("defaultBranchTree says when the tree is cut, and otherRepoFile reads anoth
   assert.equal(await gh.otherRepoFile("acme/policies", "nope.yml"), null);
 });
 
+test("otherRepoDir lists the names in a folder of another repo, null for a missing folder or a file", async () => {
+  const { gh } = fake({
+    "GET /repos/acme/policies/contents/account/classifiers": { body: [{ type: "dir", name: "risk" }, { type: "file", name: "README.md" }] },
+    "GET /repos/acme/policies/contents/account/approvals.yml": { body: { type: "file", content: "" } },
+  });
+  assert.deepEqual(await gh.otherRepoDir("acme/policies", "account/classifiers"), ["risk", "README.md"]);
+  assert.equal(await gh.otherRepoDir("acme/policies", "account/approvals.yml"), null);
+  assert.equal(await gh.otherRepoDir("acme/policies", "nope"), null);
+});
+
 test("openPrs lists the PRs of the branch, as base or as head of the same repo", async () => {
   const p = (number: number, base: string, head: string, repo = "o/r") => pull({ number, base: { sha: "b", ref: base }, head: { sha: "h", ref: head, repo: { full_name: repo } } });
   const { gh, calls } = fake({

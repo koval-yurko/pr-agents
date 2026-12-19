@@ -240,6 +240,13 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
       return contentOf({ owner: o, repo: r, path });
     },
 
+    /** The names in a folder on the default branch of another repo ("owner/repo"); null when it is not there. */
+    async otherRepoDir(otherRepo: string, path: string): Promise<string[] | null> {
+      const [o, r] = otherRepo.split("/") as [string, string];
+      const reply = await orNull(api.rest.repos.getContent({ owner: o, repo: r, path }));
+      return reply && Array.isArray(reply.data) ? reply.data.map((e) => e.name) : null;
+    },
+
     /** Puts the file on a branch at the head of the default branch and opens a PR. Uses the second token, like dispatch. Returns the PR number. */
     async openFilePr(i: { branch: string; path: string; text: string; title: string; body: string }): Promise<number> {
       if (!secondToken) throw new Error("openFilePr needs the second token, and none was given");

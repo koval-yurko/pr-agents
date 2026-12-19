@@ -1,4 +1,5 @@
 import { type DiffClass, evaluate, isObserve, type Outcome } from "../../approvals/src/evaluate.ts";
+import { defLookup } from "../../approvals/src/classify/lookup.ts";
 import { type ApprovalsInput, approvalsInputSchema, approvalsNoticeSchema, type ApprovalsState, carryState } from "./approvals.ts";
 import { OPT_OUT_CHECK, renderCheck, renderComment } from "./approvals-render.ts";
 import type { AgentResult, RunContext } from "./artifacts.ts";
@@ -93,7 +94,7 @@ export async function publishApprovals(i: {
     if (!input.policies) o = outcome("neutral", "No policy file");
     else if (!Array.isArray(input.policies)) o = outcome("failure", input.policies.title ?? "The policy file cannot be used", input.policies.errors.slice(0, 1));
     else {
-      o = evaluate({ ...input.eval, policies, diffs: state.diffs, canWrite: (a) => input.eval.canWrite.includes(a), classifiers: {}, defs: () => null, now });
+      o = evaluate({ ...input.eval, policies, diffs: state.diffs, canWrite: (a) => input.eval.canWrite.includes(a), classifiers: input.classifiers, defs: defLookup(input.defs), now });
       if (headPolicyErrors?.length && !isObserve(policies) && o.conclusion === "success") o = { ...o, conclusion: "failure", title: "This change breaks the policy file" };
     }
 
