@@ -264,7 +264,7 @@ All 3 commands come from a person with write access, in a new comment on the PR.
 ## The approving review
 
 - The Approvals App posts a review with the event `APPROVE` only when the check is `success` in enforce mode and every rule that decides says `bot: approves`. A PR that changes a symlink, a submodule pointer or `.gitattributes` never gets it.
-- The review is information only. GitHub does not count it, and the required check stays the gate.
+- The review is information only for the policy: the required check stays the gate. **Correction after the live test of 20 Dec 2026:** GitHub does count it. A ruleset that requires 1 approval showed `reviewDecision: APPROVED` with only this review. With the recommended ruleset (0 required approvals) this changes nothing. The owner decided to keep the event `APPROVE` and to document it.
 - When the check stops being `success`, or a rule stops saying `approves`, Approvals dismisses its own review, with the reason in the dismissal message.
 - A person who dismisses the review of the Approvals App does not change the check. Approvals posts a new review only after a new commit, a new approval, a new result or a rerun.
 - **The signal.** When a person dismisses the approving review, the table `approvals_decisions` gets the time in a new column `dismissed_at` on the decision row that posted it. The MVP design promised this signal for this epic.
