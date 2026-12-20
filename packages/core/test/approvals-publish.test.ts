@@ -800,3 +800,37 @@ test("a person's dismissal sets dismissed_at and posts no new review on the same
     assert.equal(again.state().review!.heldKey, null, name);
   }
 });
+
+test("a notice of prepare dismisses the live review before its check", async () => {
+  const state: ApprovalsState = { v: 1, record, diffs: {}, commentId: null, classifiers: {}, tools: {}, findings: {}, closes: {}, seen: [], review: LIVE };
+  const s = setup({ input: { notice: { title: "Draft: not evaluated yet", summary: "S" }, state } as any });
+  await s.run();
+  assert.deepEqual(s.names(), ["dismissReview", "checkRun"]);
+  assert.deepEqual(calls(s, "dismissReview"), [[7, 900, "The check is now action_required: Draft: not evaluated yet."]]);
+  assert.equal(s.state().review, null);
+});
+
+test("a check that fails to write after the approving review: the failure path dismisses the new review", async (t) => {
+  quiet(t);
+  let first = true;
+  const s = setup({ input: input({ policies: APPROVES }), gh: { checkRun: async (...args: unknown[]) => {
+    s.log.push(["checkRun", ...args]);
+    if (first) {
+      first = false;
+      throw new Error("500");
+    }
+  } } });
+  assert.match(String((await s.run()).githubError), /500/);
+  assert.deepEqual(s.names().filter((n) => n !== "saveDecision"), ["approveReview", "checkRun", "dismissReview", "checkRun"]);
+  assert.deepEqual(calls(s, "dismissReview"), [[7, 900, "The check is now failure: Approvals did not finish: the run failed."]]);
+  assert.equal(s.state().review, null);
+});
+
+test("the review key does not change with the order of the approvals", async () => {
+  const a = [{ by: "bob", fingerprint: "fp-now" }, { by: "carl", fingerprint: "fp-now" }];
+  const s = setup({ input: input({ policies: APPROVES, reviewDismissed: true, eval: { ...input().eval, approvals: a } }, { review: LIVE }) });
+  await s.run();
+  const again = setup({ input: input({ policies: APPROVES, eval: { ...input().eval, approvals: [...a].reverse() } }, { review: s.state().review }) });
+  await again.run();
+  assert.deepEqual(calls(again, "approveReview"), []);
+});

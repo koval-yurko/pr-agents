@@ -39,8 +39,8 @@ const OPTED_OUT_REPLY = "Approvals is turned off in the PR description, so `@pr-
 const NOT_APPROVING = "A rule that decides no longer says `bot: approves`.";
 const dismissText = (conclusion: string, title: string) => `The check is now ${conclusion}: ${title}.`;
 /** What a person's dismissal holds: a new commit, a new approval, a new result or a rerun posts again. */
-const reviewKey = (headSha: string, approvals: unknown, read: Record<string, ClassifierResult>, reviewerAt: string | null) =>
-  JSON.stringify([headSha, approvals, Object.keys(read).sort().map((k) => [k, read[k]!.at]), reviewerAt]);
+const reviewKey = (headSha: string, approvals: { by: string; fingerprint: string }[], read: Record<string, ClassifierResult>, reviewerAt: string | null) =>
+  JSON.stringify([headSha, approvals.map((a) => [a.by, a.fingerprint]).sort(), Object.keys(read).sort().map((k) => [k, read[k]!.at]), reviewerAt]);
 
 /** Each call of a rule, and whether it is only advisory. */
 const ruleCalls = (r: Rule): { call: Call; advisory: boolean }[] => [
@@ -145,11 +145,16 @@ export async function publishApprovals(i: {
   let status: "done" | "invalid_result" = "done";
   let commentId = (input ?? notice)?.state.commentId ?? null;
   let githubError: unknown;
+  // the review as this run changed it; the failure path starts from it, so a review posted before a failed write is not lost
+  let review: ApprovalsState["review"] | undefined;
 
   try {
     // The notice of prepare needs no answer, so it does not wait for the agent job.
     if (notice) {
-      await gh.checkRun(headSha, { name: NAME, conclusion: "action_required", ...notice.notice, text: encodeState(notice.state) });
+      const state = structuredClone(notice.state);
+      await dismiss(state, dismissText("action_required", notice.notice.title));
+      review = state.review;
+      await gh.checkRun(headSha, { name: NAME, conclusion: "action_required", ...notice.notice, text: encodeState(state) });
       return { status: "skipped", githubError: undefined };
     }
     const usable = input && result && result.status !== "failed";
@@ -166,6 +171,7 @@ export async function publishApprovals(i: {
     const state = carried
       ? carryState(carried.state, null)
       : carryState(await gh.readState("approvals", number), context.push ? { ...context.push, by: context.actor.login } : null);
+    if (review !== undefined) state.review = review;
     const title = "Approvals did not finish: the run failed";
     await dismiss(state, dismissText("failure", title));
     await gh.checkRun(headSha, {
@@ -217,6 +223,7 @@ export async function publishApprovals(i: {
     }
     if (optedOut("approvals", pr.body)) {
       await dismiss(state, dismissText("action_required", OPT_OUT_CHECK.title));
+      review = state.review;
       await gh.checkRun(headSha, { name: NAME, ...OPT_OUT_CHECK, text: encodeState(state) });
       await reply(resolveReply(OPTED_OUT_REPLY));
       await reply(input.approve?.error ?? null);
@@ -290,7 +297,7 @@ export async function publishApprovals(i: {
     const mode = policies.length && isObserve(policies) ? "observe" : "enforce";
     // Before the check, so its state keeps the review.
     const key = reviewKey(headSha, input.eval.approvals, read, reviewer.at);
-    if (input.reviewDismissed && state.review) {
+    if (input.reviewDismissed && state.review?.id) {
       await i.store.markDismissed(state.review.runId, now.toISOString());
       state.review = { id: null, runId: state.review.runId, heldKey: key };
     }
@@ -303,6 +310,7 @@ export async function publishApprovals(i: {
         notes.push(`The approving review could not be posted: ${(e as Error).message.slice(0, 200)}`);
       }
     } else if (!want) await dismiss(state, o.conclusion === "success" ? NOT_APPROVING : dismissText(o.conclusion, titleText(o.title)), notes);
+    review = state.review;
     const check = renderCheck(o, headPolicyErrors, state, c);
     await gh.checkRun(headSha, { name: NAME, conclusion: o.conclusion, ...check });
     // only after the check and its state, so a later failure cannot leave a false "Closed"
