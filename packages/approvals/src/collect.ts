@@ -338,6 +338,7 @@ export async function collectApprovals(context: RunContext, gh: GitHub, tools: C
     return { input: { notice: context.notice, state } satisfies ApprovalsNotice };
   }
   const pr = await gh.pr(number);
+  const newHead = state.seen.at(-1)?.sha !== pr.headSha;
   see(pr.headSha);
   const [files, commits, reviews, comments, visibility, check, running, ownThreads] = await Promise.all([
     gh.prFiles(number), gh.prCommitInfo(number), gh.reviews(number), gh.issueComments(number), gh.visibility(),
@@ -393,7 +394,7 @@ export async function collectApprovals(context: RunContext, gh: GitHub, tools: C
   // An approve comment is an APPROVED review on the newest head seen at or before it; older than every entry, it binds to nothing.
   const bind = (at: string) => state.seen.findLast((e) => time(e.at) <= time(at))?.sha ?? null;
   // leading whitespace never starts a run, so it must not count either
-  const exact = (body: string) => /^@pr-agents\s+approve\s*$/i.test(body);
+  const exact = (body: string) => /^@pr-agents[ \t]+approve\s*$/i.test(body);
   const entries = [
     ...reviews.filter((r) => !r.isBot && DECIDES.includes(r.state)).map((r) => ({ by: account(r.login), state: r.state, commitId: r.commitId, at: r.submittedAt })),
     ...comments.flatMap((c) => {
@@ -438,9 +439,10 @@ export async function collectApprovals(context: RunContext, gh: GitHub, tools: C
     return { by, error: counts ? null : STALE_APPROVE };
   })();
   const kept = state.review?.id != null ? reviews.find((r) => r.id === state.review!.id) : undefined;
-  // GitHub dismisses the review of an older commit on a push (stale approvals); only a dismissal on the head is a person's
-  if (kept?.state === "DISMISSED" && kept.commitId !== pr.headSha) state.review = null;
-  const reviewDismissed = kept?.state === "DISMISSED" && kept.commitId === pr.headSha;
+  // GitHub dismisses the review of an older commit at a push (stale approvals); any other dismissal is a person's
+  const auto = kept?.state === "DISMISSED" && newHead && kept.commitId !== pr.headSha;
+  if (auto) state.review = null;
+  const reviewDismissed = kept?.state === "DISMISSED" && !auto;
   const input: ApprovalsInput = {
     eval: {
       files: changed, authors, openedBy, openerCanWrite: !pr.author.isBot && canWrite.includes(openedBy), canWrite,

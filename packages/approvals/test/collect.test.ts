@@ -701,7 +701,7 @@ test("an edited approve comment does not count", async () => {
 });
 
 test("an approve comment with more text does not count", async () => {
-  const input = await setup({ seen: [{ sha: HEAD, at: T(9) }], comments: [comment("bob", T(10), `${APPROVE} please`), comment("cat", T(10), "@PR-Agents Approve \n"), comment("dan", T(10), "  @pr-agents approve")] }).run();
+  const input = await setup({ seen: [{ sha: HEAD, at: T(9) }], comments: [comment("bob", T(10), `${APPROVE} please`), comment("cat", T(10), "@PR-Agents Approve \n"), comment("dan", T(10), "  @pr-agents approve"), comment("eve", T(10), "@pr-agents\napprove")] }).run();
   assert.deepEqual(input.eval.approvals.map((a) => a.by), ["cat"]);
 });
 
@@ -767,6 +767,11 @@ test("a dismissal on an older commit is automatic: no signal, the review is drop
   const old = await setup({ state: kept, reviews: [ours("2".repeat(40))] }).run();
   assert.equal(old.reviewDismissed, false);
   assert.equal(old.state.review, null);
+  // the review stayed live through a push that this PR already saw: a person dismissed it
+  const kept2 = { ...kept, seen: [{ sha: HEAD, at: T(1) }] };
+  const later = await setup({ state: kept2, reviews: [ours("2".repeat(40))] }).run();
+  assert.equal(later.reviewDismissed, true);
+  assert.equal(later.state.review?.id, 5);
 });
 
 test("a notice run appends the head of the run to seen, trimmed to 50", async () => {
