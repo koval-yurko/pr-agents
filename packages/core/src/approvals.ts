@@ -63,6 +63,8 @@ export const approvalsInputSchema = z.strictObject({
       state: z.enum(["pass", "fail", "incomplete", "error", "none", "wait"]),
       severity: z.enum(["none", "minimal", "high"]).nullable(),
       at: z.string().nullable(),
+      // absent reads as false: an artifact of before the findings has none
+      findings: z.boolean().optional(),
     }),
     diffs: diffsSchema,
   }),

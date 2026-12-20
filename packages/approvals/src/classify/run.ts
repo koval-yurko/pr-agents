@@ -84,7 +84,7 @@ export async function runClassifiers(context: RunContext, oc: Runner, now: Date,
   };
 
   for (let round = 0; round < MAX_ROUNDS && !capped && Date.now() < deadline; round++) {
-    const o = evaluate({ ...ev, policies, canWrite: (a) => ev.canWrite.includes(a), classifiers: results, defs: lookup, now });
+    const o = evaluate({ ...ev, policies, canWrite: (a) => ev.canWrite.includes(a), classifiers: results, defs: lookup, now, findings: {}, closes: {}, resolve: null });
     selected = o.selected;
     // round 1 also asks the advisory calls and every call of a rule with run: parallel
     const upfront = round > 0 ? [] : selected.flatMap(({ rule, dir: d }) =>

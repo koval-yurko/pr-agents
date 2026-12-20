@@ -368,7 +368,7 @@ test("locals in the account and a repo file survive the JSON artifact, and the p
   const input = await setup({ account, policy: root, reviews: [review("bob", "APPROVED")] }).run();
   const policies = input.policies as PolicyFile[];
   assert.deepEqual(policies.map((p) => p.kind), ["account", "repo"]);
-  const o = evaluate({ ...input.eval, policies, canWrite: (a) => input.eval.canWrite.includes(a), classifiers: {}, defs: () => null, now: new Date() });
+  const o = evaluate({ ...input.eval, policies, canWrite: (a) => input.eval.canWrite.includes(a), classifiers: {}, defs: () => null, now: new Date(), findings: {}, closes: {}, resolve: null });
   assert.equal(o.title, "Approved: 1 of 1 seats filled");
 });
 

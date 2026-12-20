@@ -11,7 +11,7 @@ import { decodeState } from "../src/state.ts";
 const state: ApprovalsState = { v: 1, record: { head: "a", pushers: ["ann"], gap: false }, diffs: {}, commentId: 5, classifiers: {}, tools: {} };
 const outcome = (over: Partial<Outcome> = {}): Outcome => ({
   conclusion: "failure", title: "No rule applies to src/a.ts", lines: ["No rule applies to src/a.ts"], rules: ["Any change"],
-  seats: { asked: 0, filled: 0 }, questions: [], calls: [], selected: [], advisory: [], ...over,
+  seats: { asked: 0, filled: 0 }, questions: [], calls: [], selected: [], advisory: [], closes: [], refused: [], ...over,
 });
 
 test("the check text stays under the limit with 2,000 file names and keeps the state", () => {

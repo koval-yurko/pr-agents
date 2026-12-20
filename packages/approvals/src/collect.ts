@@ -341,7 +341,7 @@ export async function collectApprovals(context: RunContext, gh: GitHub, tools: C
     pr: { diff: texts.get(headPrint)!.slice(0, MAX_DIFF), cut: texts.get(headPrint)!.length > MAX_DIFF || files.some((f) => f.patch === null && f.additions + f.deletions > 0), reviewers: pr.reviewers },
   };
   if (Array.isArray(policies)) {
-    for (const q of evaluate({ ...input.eval, policies, canWrite: (a) => canWrite.includes(a), classifiers, defs: lookup, now }).questions) {
+    for (const q of evaluate({ ...input.eval, policies, canWrite: (a) => canWrite.includes(a), classifiers, defs: lookup, now, findings: {}, closes: {}, resolve: null }).questions) {
       const [fromDiff, toDiff] = [texts.get(q.from)!, texts.get(q.to)!];
       // state.diffs is input.eval.diffs too
       if (q.from.startsWith("cut:") || fromDiff.length > MAX_DIFF || toDiff.length > MAX_DIFF) state.diffs[q.key] = { value: "different", at: now.toISOString() };
