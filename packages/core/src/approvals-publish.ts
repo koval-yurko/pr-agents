@@ -83,7 +83,10 @@ function checkAnswer(a: Answer, named: ReturnType<typeof namedCalls>, defs: Defs
   return { status, outputs, requests: { ...asked, comment: asked.comment === undefined ? undefined : [asked.comment] }, asked: { findings: found, close: own } };
 }
 
-/** Drops until the state marker fits: the closed findings first, then the results of advisory and unnamed calls, then the oldest. */
+/**
+ * Drops until the state marker fits: the closed findings, then the results of advisory and unnamed calls, then the stored texts of open findings
+ * (the comment then shows the title only), then the oldest results, and last the open findings without a thread. Oldest first in each step.
+ */
 function trim(state: ApprovalsState, named: ReturnType<typeof namedCalls>) {
   const fits = () => {
     try {
@@ -92,18 +95,25 @@ function trim(state: ApprovalsState, named: ReturnType<typeof namedCalls>) {
       return false;
     }
   };
-  if (!fits()) {
-    for (const [c, list] of Object.entries(state.findings)) {
-      const open = list.filter((f) => f.open);
-      if (open.length) state.findings[c] = open;
-      else delete state.findings[c];
-    }
+  if (fits()) return;
+  for (const [c, list] of Object.entries(state.findings)) {
+    const open = list.filter((f) => f.open);
+    if (open.length) state.findings[c] = open;
+    else delete state.findings[c];
   }
-  const rank = (k: string) => (named.get(k)?.advisory === false ? 1 : 0);
-  const order = Object.entries(state.classifiers).sort(([ka, a], [kb, b]) => rank(ka) - rank(kb) || Date.parse(a.at) - Date.parse(b.at));
-  for (const [k] of order) {
+  // a classifier appends its findings, so a lower place in its list is older
+  const byAge = () => Object.entries(state.findings).flatMap(([c, list]) => list.map((f, k) => ({ c, f, k }))).sort((a, b) => a.k - b.k);
+  const results = (advisory: boolean) => Object.entries(state.classifiers)
+    .filter(([k]) => (named.get(k)?.advisory !== false) === advisory).sort(([, a], [, b]) => Date.parse(a.at) - Date.parse(b.at)).map(([k]) => () => delete state.classifiers[k]);
+  const steps = [
+    ...results(true),
+    ...byAge().filter(({ f }) => f.text !== null).map(({ f }) => () => (f.text = null)),
+    ...results(false),
+    ...byAge().filter(({ f }) => !f.threadId).map(({ c, f }) => () => (state.findings[c] = state.findings[c]!.filter((x) => x !== f))),
+  ];
+  for (const step of steps) {
     if (fits()) return;
-    delete state.classifiers[k];
+    step();
   }
 }
 
@@ -237,14 +247,6 @@ export async function publishApprovals(i: {
     if (threads) await writeThreads(notes);
     keep();
     trim(state, named);
-    const reply = resolveReply(o);
-    if (reply) {
-      try {
-        await gh.comment(number, reply);
-      } catch (e) {
-        notes.push(`The reply to \`@pr-agents resolve\` failed: ${(e as Error).message.slice(0, 200)}`);
-      }
-    }
     // budget warnings only for the classifiers that a selected rule names
     const liveRefs = new Set(o.selected.flatMap(({ rule, dir }) => ruleCalls(rule).flatMap(({ call }) => findKey(input.defs, call.kind, call.name, dir) ?? [])));
     for (const [ref, d] of Object.entries(input.defs)) if (liveRefs.has(ref) && !("error" in d)) notes.push(...d.warnings.map((w) => `${ref.replace(/@$/, "")}: ${w}`));
@@ -273,6 +275,15 @@ export async function publishApprovals(i: {
     }
     const check = renderCheck(o, headPolicyErrors, state, c);
     await gh.checkRun(headSha, { name: NAME, conclusion: o.conclusion, ...check });
+    // only after the check and its state, so a later failure cannot leave a false "Closed"
+    const reply = resolveReply(o);
+    if (reply) {
+      try {
+        await gh.comment(number, reply);
+      } catch (e) {
+        console.log(`::warning::The reply to @pr-agents resolve failed: ${(e as Error).message.slice(0, 200).replaceAll("\n", " ")}`);
+      }
+    }
 
     const { reviewer } = input.eval;
     // Without Supabase the check still counts.

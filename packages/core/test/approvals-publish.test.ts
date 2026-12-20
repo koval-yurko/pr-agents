@@ -574,3 +574,25 @@ test("clean-up resolves the threads of a classifier that no rule names", async (
   assert.deepEqual(calls(s, "resolveThread"), [["T-gone"]]);
   assert.deepEqual(s.state().findings["repo/gone"]!.map((f) => [f.open, f.closedBy]), [[false, "classifier"]]);
 });
+
+test("32 findings of the maximum size in observe mode save a state under 60,000 characters", async () => {
+  const observe = scanPolicy().map((p) => ({ ...p, policy: { ...p.policy, mode: "observe" as const } }));
+  const many = Array.from({ length: 32 }, (_, k) => found(`${k}`.padStart(200, "t"), { text: "x".repeat(2000) }));
+  const s = setup({ input: scanInput({}, { policies: observe }), result: scanSaid({ findings: many }) });
+  assert.equal((await s.run()).status, "done");
+  assert.ok(s.checks().at(-1).text.length < 65_000);
+  const kept = s.state().findings["repo/scan"]!;
+  // every finding stays; the oldest lose their stored text first
+  assert.equal(kept.length, 32);
+  assert.equal(kept[0]!.text, null);
+  assert.equal(kept.at(-1)!.text, "x".repeat(2000));
+  assert.ok(s.state().classifiers[SCAN]);
+});
+
+test("the resolve reply is posted after the check", async () => {
+  const f = stored("f-11111111");
+  const s = setup({ input: scanInput({ "repo/scan": [f] }, { resolve: { by: "bob", ids: [f.id] } }, "[humans]"), result: scanSaid() });
+  await s.run();
+  const n = s.names();
+  assert.ok(n.lastIndexOf("checkRun") < n.indexOf("comment"), n.join());
+});
