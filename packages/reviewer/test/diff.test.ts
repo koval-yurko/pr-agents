@@ -1,32 +1,17 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { after, test } from "node:test";
+import { rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
 import type { ReviewState } from "../../core/src/findings.ts";
+import { commit, git, tempDir, write } from "../../core/test/git.ts";
 import { changesSince, lineText, readDiff } from "../src/diff.ts";
 
-const dirs: string[] = [];
-after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
-
-// No user git config, so the tests give the same result on every machine.
-const ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
-const git = (dir: string, ...args: string[]) =>
-  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "core.quotepath=false", ...args],
-    { cwd: dir, env: ENV, encoding: "utf8" }).trim();
-const write = (dir: string, path: string, text: string) => {
-  mkdirSync(dirname(join(dir, path)), { recursive: true });
-  writeFileSync(join(dir, path), text);
-};
-const commit = (dir: string, message = "c") => { git(dir, "add", "-A"); git(dir, "commit", "-q", "--allow-empty", "-m", message); return git(dir, "rev-parse", "HEAD"); };
 const lines = (n: number) => Array.from({ length: n }, (_, i) => `l${i + 1}`);
 const text = (rows: string[]) => rows.join("\n") + "\n";
 
 /** A repo on main with a.ts of 20 lines. origin/main follows main when `setBase` runs. */
 function repo() {
-  const dir = mkdtempSync(join(tmpdir(), "diff-test-"));
-  dirs.push(dir);
+  const dir = tempDir("diff-test-");
   git(dir, "init", "-q", "-b", "main");
   write(dir, "a.ts", text(lines(20)));
   const root = commit(dir, "root");

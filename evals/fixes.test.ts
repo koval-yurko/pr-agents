@@ -1,36 +1,26 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { after, test } from "node:test";
+import { test } from "node:test";
 import { createTraceId } from "@langfuse/tracing";
 import type { FailedCaseRow } from "../packages/core/src/store.ts";
+import { git, tempDir } from "../packages/core/test/git.ts";
 import { fixCandidates, type FixPr, isFixPr, missedFixes, removedLines, type ReviewedPr } from "./fixes.ts";
-
-const dirs: string[] = [];
-after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
-
-const ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
-const run = (dir: string, ...args: string[]) =>
-  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args],
-    { cwd: dir, env: ENV, encoding: "utf8" });
 
 /** A base, a reviewed commit that adds 3 lines, and a fix commit that changes 1 of them. */
 function repo(name = "a.js") {
-  const dir = mkdtempSync(join(tmpdir(), "fixes-test-"));
-  dirs.push(dir);
+  const dir = tempDir("fixes-test-");
   const commit = (text: string) => {
     writeFileSync(join(dir, name), text);
-    run(dir, "add", "-A");
-    run(dir, "commit", "-q", "-m", "c");
-    return run(dir, "rev-parse", "HEAD").trim();
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "c");
+    return git(dir, "rev-parse", "HEAD");
   };
-  run(dir, "init", "-q", "-b", "main");
+  git(dir, "init", "-q", "-b", "main");
   const base = commit("1\n2\n");
   const reviewed = commit("1\nx\ny\nz\n2\n");
   const fix = commit("1\nx\nY\nz\n2\n");
-  return { dir, base, reviewed, fix, git: (args: string[]) => run(dir, ...args) };
+  return { dir, base, reviewed, fix, git: (args: string[]) => git(dir, ...args) };
 }
 
 const day = 86_400_000;

@@ -1,31 +1,19 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { after, test, type TestContext } from "node:test";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
 import { ACTIONS_APP_ID, type RawChecks } from "../../core/src/checks.ts";
 import { encodeFindingMarker } from "../../core/src/findings.ts";
 import type { GitHub, PrData } from "../../core/src/github.ts";
 import type { Runner, withOpenCode } from "../../core/src/opencode.ts";
 import { LIMITS, type Problem, type StewardPlan, stewardPlanSchema } from "../../core/src/steward.ts";
+import { commit, git, tempDir, write } from "../../core/test/git.ts";
 import { sampleState } from "../../core/test/samples.ts";
 import { LOCAL_ENV, localProblems, main, ownAppIds, stewardContext, stewardLocal } from "../src/local.ts";
 
-const dirs: string[] = [];
-after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
-const ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
-const git = (dir: string, ...args: string[]) =>
-  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: dir, env: ENV, encoding: "utf8" }).trim();
-const write = (dir: string, path: string, text: string) => {
-  mkdirSync(dirname(join(dir, path)), { recursive: true });
-  writeFileSync(join(dir, path), text);
-};
-const commit = (dir: string) => { git(dir, "add", "-A"); git(dir, "commit", "-q", "-m", "c"); return git(dir, "rev-parse", "HEAD"); };
 
 function repo() {
-  const dir = mkdtempSync(join(tmpdir(), "steward-local-"));
-  dirs.push(dir);
+  const dir = tempDir("steward-local-");
   git(dir, "init", "-q", "-b", "main");
   write(dir, "a.ts", "1\n");
   write(dir, "CLAUDE.md", "base rule\n");
@@ -55,8 +43,7 @@ const fake = (async (o: { directory: string }, fn: (oc: Runner) => Promise<unkno
 
 test("stewardLocal works in a bare repo whose base exists only as a local branch", async () => {
   const { dir, baseSha, headSha } = repo();
-  const bare = join(mkdtempSync(join(tmpdir(), "steward-bare-")), "bare.git");
-  dirs.push(dirname(bare));
+  const bare = join(tempDir("steward-bare-"), "bare.git");
   git(dir, "clone", "-q", "--bare", dir, bare);
   const r = await stewardLocal({
     repoDir: bare, baseSha, baseRef: "main", headSha, problems: [checkProblem], modelApiKey: "k", withOpenCode: fake,

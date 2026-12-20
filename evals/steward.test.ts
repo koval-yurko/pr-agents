@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { execFileSync } from "node:child_process";
 import type { stewardLocal } from "../packages/steward/src/local.ts";
+import { git, tempDir } from "../packages/core/test/git.ts";
 import { loadStewardCases, replaySteward, scoreStewardCase, type StewardCaseResult, stewardPassed } from "./steward.ts";
 
 test("the Steward cases load and are valid", () => {
@@ -57,17 +57,13 @@ test("scoreStewardCase maps a pass to found 1 of expected 1", () => {
   assert.deepEqual(scoreStewardCase(c, result({ changed: ["test/x.js"] })), { id: c.id, status: "complete", expected: 1, found: 0, matched: 0, falsePositives: 0, costUsd: passing.costUsd });
 });
 
-const ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
-const git = (dir: string, ...args: string[]) =>
-  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: dir, env: ENV, encoding: "utf8" }).trim();
 const usage = { costUsd: 0.5, estimated: false, sessions: [] };
 
 /** A replay of 1 case with a fake stewardLocal: its work clone stays at head, and its bundle adds fixed.txt. */
 async function replayFixed(t: { after: (fn: () => void) => void }, checks: string[]) {
-  const tmp = mkdtempSync(join(tmpdir(), "steward-replay-"));
-  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const tmp = tempDir("steward-replay-");
   const src = join(tmp, "src");
-  execFileSync("git", ["init", "-q", "-b", "main", src], { env: ENV });
+  git(tmp, "init", "-q", "-b", "main", src);
   writeFileSync(join(src, "a.txt"), "one\n");
   git(src, "add", "."); git(src, "commit", "-qm", "one");
   // As on GitHub: a partial clone would get no blobs.
@@ -117,10 +113,9 @@ test("the checks get no key of the replay and a fresh HOME", async (t) => {
 });
 
 test("replaySteward gives an error after 2 failed tries", async (t) => {
-  const tmp = mkdtempSync(join(tmpdir(), "steward-replay-"));
-  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const tmp = tempDir("steward-replay-");
   const src = join(tmp, "src");
-  execFileSync("git", ["init", "-q", "-b", "main", src], { env: ENV });
+  git(tmp, "init", "-q", "-b", "main", src);
   writeFileSync(join(src, "a.txt"), "one\n");
   git(src, "add", "."); git(src, "commit", "-qm", "one");
   let calls = 0;

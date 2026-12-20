@@ -1,24 +1,18 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { after, test } from "node:test";
+import { test } from "node:test";
+import { GIT_ENV, tempDir } from "./git.ts";
 import { InvalidResult } from "../src/publish-validate.ts";
 import { AUTHOR, LIMITS, type Problem, type StewardResult } from "../src/steward.ts";
 import { checkBundle, foreignWorkflows, isProtectedWorkflow, type PushJob, pushHead, git as safeGit } from "../src/steward-git.ts";
 
-const dirs: string[] = [];
-after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
-
-// No user git config, so the tests give the same result on every machine.
-const ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 const git = (dir: string, args: string[], input = "", env: Record<string, string> = {}) =>
-  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: dir, env: { ...ENV, ...env }, input, encoding: "utf8" }).trim();
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: dir, env: { ...GIT_ENV, ...env }, input, encoding: "utf8" }).trim();
 
 function repo(): string {
-  const dir = mkdtempSync(join(tmpdir(), "steward-git-test-"));
-  dirs.push(dir);
+  const dir = tempDir("steward-git-test-");
   git(dir, ["init", "-q", "-b", "main"]);
   return dir;
 }
@@ -137,7 +131,7 @@ const CONFLICT: Problem = { kind: "conflict", key: "conflict", label: "conflict"
 const fixed = (key: string, commit: string | null): StewardResult["problems"][number] => ({ key, answer: "fixed", commit, subject: "s", text: "" });
 
 /** A remote with the base branch main and the PR branch, and a repo of the agent with the same commits. */
-function scenario(headRef = "feat") {
+function build(headRef: string) {
   const work = repo();
   const remote = repo();
   git(remote, ["init", "-q", "--bare", "remote.git"]);
@@ -149,20 +143,32 @@ function scenario(headRef = "feat") {
   const pr = make(work, { ...files, "a.txt": "2" }, [root], "feat: pr", {});
   const head = make(work, { ...files, "a.txt": "2" }, [pr], "feat: head", {});
   git(work, ["push", "-q", url, `${base}:refs/heads/main`, `${head}:refs/heads/${headRef}`]);
+  return { work, url, root, old, base, pr, head, files: { ...files, "a.txt": "2" } as Files };
+}
+const built = new Map<string, ReturnType<typeof build>>();
+
+/** Its own copy of the repos of `build`: real Git makes them 1 time for each branch name, because that needs about 40 Git calls. */
+function scenario(headRef = "feat") {
+  const made = built.get(headRef) ?? build(headRef);
+  built.set(headRef, made);
+  const { head, base } = made;
+  const dir = tempDir("steward-git-copy-");
+  const [work, url] = [join(dir, "work"), join(dir, "remote.git")];
+  cpSync(made.work, work, { recursive: true });
+  cpSync(made.url, url, { recursive: true });
   const bundle = join(work, "commits.bundle");
   const job = (tip: string | null, problems: Problem[], answers: StewardResult["problems"], refs = ["refs/heads/steward"]): PushJob => {
     if (tip) {
       for (const ref of refs) git(work, ["update-ref", ref, tip]);
       git(work, ["bundle", "create", "-q", bundle, ...refs, `^${head}`, `^${base}`]);
     }
-    const workDir = mkdtempSync(join(tmpdir(), "steward-push-"));
-    dirs.push(workDir);
+    const workDir = tempDir("steward-push-");
     return {
       workDir, bundle: tip ? bundle : join(work, "missing.bundle"), remote: { url, token: null }, headRef, headSha: head, baseRef: "main",
       plan: { problems, rules: [], pushesInRow: 0, startedAt: "2026-12-15T11:00:00.000Z" }, result: { problems: answers }, workflows: false,
     };
   };
-  return { work, url, root, old, base, pr, head, files: { ...files, "a.txt": "2" } as Files, job };
+  return { ...made, work, url, job };
 }
 const remoteHead = (url: string, ref: string) => git(url, ["rev-parse", `refs/heads/${ref}`]);
 

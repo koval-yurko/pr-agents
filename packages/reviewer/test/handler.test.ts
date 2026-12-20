@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { after, test } from "node:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
 import type { RunContext } from "../../core/src/artifacts.ts";
 import { type KnownFinding, type ReviewInput, type ReviewResult, reviewResultSchema, type ReviewState } from "../../core/src/findings.ts";
@@ -11,6 +9,7 @@ import { openGitHub } from "../../core/src/github.ts";
 import { handlers } from "../../core/src/handlers.ts";
 import { CapReached, type Runner } from "../../core/src/opencode.ts";
 import { publishReview } from "../../core/src/review-publish.ts";
+import { commit as commitAll, git, tempDir, write } from "../../core/test/git.ts";
 import { sampleContext } from "../../core/test/samples.ts";
 import { Stop } from "../src/ask.ts";
 import { collectReview } from "../src/collect.ts";
@@ -18,27 +17,15 @@ import { readDiff } from "../src/diff.ts";
 import { findingId, limited, reviewerHandlers, runFinal, runReview } from "../src/handler.ts";
 import { fakeRunner, sampleCandidate, sampleInput, sampleKnown } from "./samples.ts";
 
-const dirs: string[] = [];
-after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
-
-const ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
-const git = (dir: string, ...args: string[]) =>
-  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: dir, env: ENV, encoding: "utf8" }).trim();
-function commit(dir: string, files: Record<string, string>): string {
-  for (const [path, text] of Object.entries(files)) {
-    mkdirSync(dirname(join(dir, path)), { recursive: true });
-    writeFileSync(join(dir, path), text);
-  }
-  git(dir, "add", "-A");
-  git(dir, "commit", "-q", "--allow-empty", "-m", "c");
-  return git(dir, "rev-parse", "HEAD");
-}
+const commit = (dir: string, files: Record<string, string>): string => {
+  for (const [path, text] of Object.entries(files)) write(dir, path, text);
+  return commitAll(dir);
+};
 const code = (...changed: number[]) => Array.from({ length: 40 }, (_, i) => `line ${i + 1}${changed.includes(i + 1) ? " changed" : ""}\n`).join("");
 
 /** A PR that changes these files. Without files it changes line 11 of src/a.ts. */
 function pr(files: Record<string, string> = { "src/a.ts": code(11) }) {
-  const dir = mkdtempSync(join(tmpdir(), "handler-test-"));
-  dirs.push(dir);
+  const dir = tempDir("handler-test-");
   git(dir, "init", "-q", "-b", "main");
   const baseSha = commit(dir, { "src/a.ts": code() });
   git(dir, "update-ref", "refs/remotes/origin/main", baseSha);
