@@ -21,7 +21,7 @@ Sources: the requirement names come from the [PRD](PRD-opencode-pr-agents.md). T
 | Steward MVP | Reviewer MVP | done on 15 Dec 2026; the live tests are in README "Proven mechanics" |
 | Steward complete | Steward MVP | done on 19 Dec 2026; the live tests are in README "Proven mechanics" |
 | Approvals MVP | Reviewer MVP | done on 16 Dec 2026; the live tests are in README "Proven mechanics", and the sandbox requires the check |
-| Approvals complete | Approvals MVP | not started |
+| Approvals complete | Approvals MVP | done on 20 Dec 2026; the live tests are in README "Proven mechanics" (the phase 1 to phase 4 rows of the Approvals complete epic) |
 
 Epics Reviewer complete, Steward MVP and Approvals MVP can run in parallel after epic Reviewer MVP.
 
