@@ -328,11 +328,18 @@ async function readPolicies(context: RunContext, gh: GitHub, files: ChangedFileD
 export async function collectApprovals(context: RunContext, gh: GitHub, tools: CollectTools): Promise<Collected> {
   const number = context.pr.number;
   const state = carryState(await gh.readState("approvals", number), context.push ? { ...context.push, by: context.actor.login } : null);
-  // A draft, the opt-out marker or no budget: only the push record goes on, inside the run group.
-  if (context.notice) return { input: { notice: context.notice, state } satisfies ApprovalsNotice };
-  const pr = await gh.pr(number);
   const now = new Date();
-  if (state.seen.at(-1)?.sha !== pr.headSha) state.seen = [...state.seen, { sha: pr.headSha, at: now.toISOString() }].slice(-MAX_SEEN);
+  // A draft run records its head too, or a comment of that time binds to an older head.
+  const see = (sha: string) => {
+    if (state.seen.at(-1)?.sha !== sha) state.seen = [...state.seen, { sha, at: now.toISOString() }].slice(-MAX_SEEN);
+  };
+  // A draft, the opt-out marker or no budget: only the push record and the seen head go on, inside the run group.
+  if (context.notice) {
+    see(context.pr.headSha);
+    return { input: { notice: context.notice, state } satisfies ApprovalsNotice };
+  }
+  const pr = await gh.pr(number);
+  see(pr.headSha);
   const [files, commits, reviews, comments, visibility, check, running, ownThreads] = await Promise.all([
     gh.prFiles(number), gh.prCommitInfo(number), gh.reviews(number), gh.issueComments(number), gh.visibility(),
     gh.reviewerCheck(pr.headSha, tools.ownAppIds[0]!), gh.reviewerRunning(pr.headSha),

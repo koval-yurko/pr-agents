@@ -247,7 +247,7 @@ test("a notice of prepare carries the push record inside the group, and reads no
   const s = setup({ notice, push: { before: HEAD, after: HEAD.replace("1", "4") }, actor: "Bob" });
   const out = await collectApprovals(s.context, s.gh, s.tools);
   const input = approvalsNoticeSchema.parse(out!.input);
-  assert.deepEqual(input, { notice, state: { v: 1, record: { head: HEAD.replace("1", "4"), pushers: ["ann", "bob"], gap: false }, diffs: {}, commentId: null, classifiers: {}, tools: {}, findings: {}, closes: {}, seen: [], review: null } });
+  assert.deepEqual(input, { notice, state: { v: 1, record: { head: HEAD.replace("1", "4"), pushers: ["ann", "bob"], gap: false }, diffs: {}, commentId: null, classifiers: {}, tools: {}, findings: {}, closes: {}, seen: [{ sha: s.context.pr.headSha, at: input.state.seen[0]!.at }], review: null } });
   assert.equal(out!.pr, undefined);
   assert.deepEqual(s.calls, []);
 });
@@ -755,4 +755,12 @@ test("reviewDismissed is true when the kept review is DISMISSED", async () => {
   assert.equal((await setup({ state: kept(5), reviews: [ours("APPROVED")] }).run()).reviewDismissed, false);
   assert.equal((await setup({ state: kept(5), reviews: [] }).run()).reviewDismissed, false);
   assert.equal((await setup({ state: kept(null), reviews: [{ ...ours("DISMISSED"), id: 0 }] }).run()).reviewDismissed, false);
+});
+
+test("a notice run appends the head of the run to seen, trimmed to 50", async () => {
+  const fifty = Array.from({ length: 50 }, (_, k) => ({ sha: `s${k}`, at: T(1) }));
+  const s = setup({ notice: { title: "Draft: not evaluated yet", summary: "S" }, seen: fifty });
+  const { seen } = approvalsNoticeSchema.parse((await collectApprovals(s.context, s.gh, s.tools))!.input).state;
+  assert.deepEqual(seen.map((e) => e.sha), [...fifty.slice(1).map((e) => e.sha), s.context.pr.headSha]);
+  assert.ok(Date.parse(seen.at(-1)!.at) <= Date.now());
 });
