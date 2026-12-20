@@ -422,3 +422,21 @@ test(".severity is missing when the call has no ok result", () => {
   assert.equal(runWith({ [SCAN]: ok({}) }, own).title, DONE);
   assert.match(runWith({ [SCAN]: ok({}) }, own, { findings: { "repo/scan": [finding("f-1")] } }).title, /No rule applies/);
 });
+const STOPPED = "Approvals stopped early in this run, so `@pr-agents resolve` closes nothing. Write it again later.";
+test("changes requested: the resolve request is refused for each ID, and nothing closes", () => {
+  const o = scanRun("[humans]", [finding("f-1", { resolvedBy: "bob" })], { changesRequested: ["carol"], resolve: { by: "bob", ids: ["f-1", "f-2"] } });
+  assert.equal(o.title, "Changes requested by carol");
+  assert.deepEqual(o.closes, []);
+  assert.deepEqual(o.refused, [{ id: "f-1", by: "bob", text: STOPPED }, { id: "f-2", by: "bob", text: STOPPED }]);
+});
+test("a change too large: the resolve request is refused, and nothing closes", () => {
+  const files = Array.from({ length: 2001 }, (_, k) => file(`src/${k}.ts`));
+  const o = scanRun("[humans]", [finding("f-1")], { files, resolve: { by: "bob", ids: ["f-1"] } });
+  assert.equal(o.title, "Change too large to evaluate");
+  assert.deepEqual([o.closes, o.refused], [[], [{ id: "f-1", by: "bob", text: STOPPED }]]);
+});
+test("a thread resolved by unknown (a deleted account) is skipped like a bot's", () => {
+  const o = scanRun("[everyone]", [finding("f-1", { resolvedBy: "unknown" })]);
+  assert.equal(o.title, WAIT2);
+  assert.deepEqual([o.closes, o.refused], [[], []]);
+});

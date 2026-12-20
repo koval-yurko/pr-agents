@@ -143,6 +143,7 @@ export function evaluate(i: EvalInput): Outcome {
 }
 
 const OBSERVE_RESOLVE = "Approvals is in observe mode, so `@pr-agents resolve` closes nothing.";
+const STOPPED = "Approvals stopped early in this run, so `@pr-agents resolve` closes nothing. Write it again later.";
 const HIGH = SEVERITIES.indexOf("high");
 
 /** `closed` holds the person closes of this run; null in pass 1, which decides them. */
@@ -160,9 +161,11 @@ function decide(i: EvalInput, closed: Set<string> | null): Outcome {
     return { def, key, r: key && Object.hasOwn(i.classifiers, key) ? i.classifiers[key] : undefined };
   };
 
-  if (i.files.length > MAX_FILES) return result("failure", "Change too large to evaluate", [`${i.files.length} files changed; the limit is ${MAX_FILES}.`]);
+  // an early stop decides no close; a resolve request gets an answer, a thread resolve is read again in the next run
+  const stopped = (o: Outcome): Outcome => ({ ...o, refused: [...new Set(i.resolve?.ids ?? [])].map((id) => ({ id, by: (i.resolve as { by: Account }).by, text: STOPPED })) });
+  if (i.files.length > MAX_FILES) return stopped( result("failure", "Change too large to evaluate", [`${i.files.length} files changed; the limit is ${MAX_FILES}.`]));
   const blockers = [...new Set(i.changesRequested)];
-  if (blockers.length) return result("failure", `Changes requested by ${blockers.join(", ")}`);
+  if (blockers.length) return stopped(result("failure", `Changes requested by ${blockers.join(", ")}`));
 
   // openerCanWrite is the trusted answer for the opener, who may not be in the reviewer permission list
   const canWrite = (a: Account) => (a === i.openedBy ? i.openerCanWrite : i.canWrite(a));
@@ -362,8 +365,8 @@ function decide(i: EvalInput, closed: Set<string> | null): Outcome {
     };
     const all = Object.keys(i.findings).flatMap((c) => open(c).map((f) => ({ f, c })));
     for (const { f, c } of all) {
-      // a thread that a bot resolved closes nothing
-      if (f.resolvedBy && !f.resolvedBy.startsWith("bot:")) ask(f, c, f.resolvedBy, `Resolved by ${f.resolvedBy}, who is not on the list of this rule`);
+      // a thread that a bot or a deleted account (unknown) resolved closes nothing
+      if (f.resolvedBy && f.resolvedBy !== UNKNOWN && !f.resolvedBy.startsWith("bot:")) ask(f, c, f.resolvedBy, `Resolved by ${f.resolvedBy}, who is not on the list of this rule`);
     }
     if (i.resolve && isObserve(i.policies)) refused.push({ id: i.resolve.ids.join(" "), by: i.resolve.by, text: OBSERVE_RESOLVE });
     else if (i.resolve) {
