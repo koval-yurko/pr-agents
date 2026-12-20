@@ -1,0 +1,6 @@
+version: 1
+description: Security bugs of a change, as findings.
+model: haiku
+prompt: |
+  Report each security bug as 1 finding with the severity high. Report nothing else.
+tools: [findings]
