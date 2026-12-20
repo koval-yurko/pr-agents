@@ -247,3 +247,11 @@ test("use copies findings from a local rule", () => {
   assert.ok(r.ok, r.ok ? "" : r.errors.join("\n"));
   if (r.ok) assert.deepEqual(r.policy.rules[0].findings?.all, [{ if: true, from: ["humans"] }]);
 });
+
+test("a classifier call in a resolution set's if is refused", () => {
+  assert.match(refused('[{ if: "repo/risk.level = high", from: [humans] }]'), /rule 1 \("Docs"\): findings.resolution if: a classifier cannot be read in findings.resolution/);
+});
+
+test("!nobody does not stand alone with another item", () => {
+  assert.match(refused('[humans, "!nobody"]'), /nobody must stand alone/);
+});

@@ -229,9 +229,11 @@ export function parsePolicy(text: string, opts: { above?: Locals; account?: bool
           const e = personError(f);
           if (e) errors.push(`${name}: ${where}: ${e}`);
         }
-        if (from.includes("nobody") && from.length > 1) errors.push(`${name}: ${where}: nobody must stand alone`);
+        if (from.some((f) => f.replace(/^!/, "") === "nobody") && from.length > 1) errors.push(`${name}: ${where}: nobody must stand alone`);
         if (p.data.if === undefined && k < items.length - 1) errors.push(`${name}: ${where}: a set without if must be the last one`);
         const c = p.data.if === undefined ? true : (tryParse(`${where} if`, () => parseCondition(p.data.if as string | boolean, false, condLookup(owner, "findings"), opts.classifier, { resolution: true })) ?? true);
+        // Policy.calls is built from rule and override conditions only, so a call here would never run
+        if (callsOf(c).length) errors.push(`${name}: ${where} if: a classifier cannot be read in findings.resolution`);
         return [{ if: c, from }];
       });
     };
