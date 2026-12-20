@@ -2,21 +2,23 @@ import { type ClassifierResult, type DiffClass, evaluate, isObserve, MAX_FILES, 
 import { type Call, callKey } from "../../approvals/src/classify/def.ts";
 import { defLookup, type Defs, findKey } from "../../approvals/src/classify/lookup.ts";
 import { readAnswer } from "../../approvals/src/classify/prompt.ts";
+import { type Finding, findingId } from "../../approvals/src/findings.ts";
 import { callsOf, type PolicyFile, type Rule } from "../../approvals/src/policy.ts";
 import { type ApprovalsInput, approvalsInputSchema, approvalsNoticeSchema, type ApprovalsResult, type ApprovalsState, carryState } from "./approvals.ts";
 import { type ClassifierNotes, OPT_OUT_CHECK, overrideWarnings, renderCheck, renderComment } from "./approvals-render.ts";
 import type { AgentResult, RunContext } from "./artifacts.ts";
-import type { GitHub, PrData } from "./github.ts";
-import { safeText } from "./review-render.ts";
+import { type GitHub, InvalidReviewComment, type PrData } from "./github.ts";
+import { plainText, safeText } from "./review-render.ts";
 import { optedOut } from "./route.ts";
 import { encodeState } from "./state.ts";
 import type { Store } from "./store.ts";
 import { AGENTS } from "./types.ts";
 
 export type ApprovalsPublishGitHub = Pick<GitHub, "pr" | "checkRun" | "upsertComment" | "readState" | "addLabel" | "removeLabel" | "repoLabels"
-  | "deleteComment" | "requestReviewers" | "removeReviewers" | "commitAuthor">;
+  | "deleteComment" | "requestReviewers" | "removeReviewers" | "commitAuthor" | "createReviewComment" | "resolveThread" | "comment">;
 type Answer = NonNullable<ApprovalsResult["classifiers"]>[number];
 type Requests = { comment: string[]; labels: { add: string[]; remove: string[] }; reviewers: { add: string[]; remove: string[] } };
+type Asked = Pick<Answer, "findings" | "close">;
 
 const NAME = AGENTS.approvals.checkName!;
 const WORDS: string[] = ["trivial", "same_intent", "different"] satisfies DiffClass[];
@@ -28,6 +30,11 @@ const MAX_LABELS = 8;
 const MAX_REVIEWERS = 8;
 const MAX_COMMENT = 5000;
 const RESERVED_LABEL = /^(pr-agents|approvals:)/i;
+const MAX_THREADS = 16;
+const REVIEWER = "reviewer/code_review";
+/** createReviewComment gives no thread ID; collect reads the real one by the marker, and only needs to know that a thread exists. */
+const NEW_THREAD = "new";
+const THREAD_REFUSAL = "Resolved by ";
 
 /** Each call of a rule, and whether it is only advisory. */
 const ruleCalls = (r: Rule): { call: Call; advisory: boolean }[] => [
@@ -35,6 +42,13 @@ const ruleCalls = (r: Rule): { call: Call; advisory: boolean }[] => [
   ...r.advisory.map((call) => ({ call, advisory: true })),
 ];
 const classifierOf = (c: Call) => `${c.kind}/${c.name}`;
+/** "<kind>/<name>" of a call key */
+const classifierOfKey = (key: string) => key.slice(0, key.indexOf("("));
+/** The model text is untrusted: the title is plain text, the text safe Markdown. collect finds the thread by the marker. */
+const threadBody = (c: string, f: Finding) => [
+  `**[${f.severity}] ${plainText(f.title)}**`, "", safeText(f.text ?? ""), "", `${c} · ${f.id}`, "",
+  `<!-- pr-agents-approvals-finding:v1 ${JSON.stringify({ id: f.id, classifier: c })} -->`,
+].join("\n");
 const resultLine = (key: string, r: ClassifierResult) =>
   `${key.slice(0, key.lastIndexOf("#"))}: ${r.status === "ok" ? Object.entries(r.outputs).map(([k, v]) => `${k}=${v}`).join(", ") || "ok" : r.status}`;
 
@@ -52,18 +66,24 @@ function namedCalls(policies: PolicyFile[], defs: Defs): Map<string, { refs: Set
   return out;
 }
 
-/** The answer checked again, since the agent job is untrusted: a ref or a key that does not fit, a word or a tool the definition does not have is incomplete. */
-function checkAnswer(a: Answer, named: ReturnType<typeof namedCalls>, defs: Defs): { status: ClassifierResult["status"]; outputs: ClassifierResult["outputs"]; requests?: Partial<Requests> } {
+/**
+ * The answer checked again, since the agent job is untrusted: a ref or a key that does not fit, a word or a tool the definition does not have,
+ * or a finding on a file outside the PR is incomplete. A close of an ID that is not its own is dropped later, so it does not spoil the answer.
+ */
+function checkAnswer(a: Answer, named: ReturnType<typeof namedCalls>, defs: Defs, files: string[]): { status: ClassifierResult["status"]; outputs: ClassifierResult["outputs"]; requests?: Partial<Requests>; asked?: Asked } {
   const def = Object.hasOwn(defs, a.ref) ? defs[a.ref] : undefined;
   if (!named.get(a.key)?.refs.has(a.ref) || !def || "error" in def) return { status: "incomplete", outputs: {} };
   if (a.status !== "ok") return { status: a.status, outputs: {} };
-  const { comment, labels, reviewers } = a;
-  const r = readAnswer(JSON.stringify({ ...a.outputs, comment, labels, reviewers }), def);
-  const { status, outputs, ...asked } = r;
-  return { status, outputs, requests: { ...asked, comment: asked.comment === undefined ? undefined : [asked.comment] } };
+  const { comment, labels, reviewers, findings } = a;
+  const r = readAnswer(JSON.stringify({ ...a.outputs, comment, labels, reviewers, findings }), def, files);
+  if (r.status !== "ok") return { status: r.status, outputs: {} };
+  const { status, outputs, findings: found, close, ...asked } = r;
+  // readAnswer saw no close; the definition must still have the tool findings
+  const own = def.tools.includes("findings") ? a.close : undefined;
+  return { status, outputs, requests: { ...asked, comment: asked.comment === undefined ? undefined : [asked.comment] }, asked: { findings: found, close: own } };
 }
 
-/** Drops results until the state marker fits: advisory and unnamed calls first, then the oldest. */
+/** Drops until the state marker fits: the closed findings first, then the results of advisory and unnamed calls, then the oldest. */
 function trim(state: ApprovalsState, named: ReturnType<typeof namedCalls>) {
   const fits = () => {
     try {
@@ -72,6 +92,13 @@ function trim(state: ApprovalsState, named: ReturnType<typeof namedCalls>) {
       return false;
     }
   };
+  if (!fits()) {
+    for (const [c, list] of Object.entries(state.findings)) {
+      const open = list.filter((f) => f.open);
+      if (open.length) state.findings[c] = open;
+      else delete state.findings[c];
+    }
+  }
   const rank = (k: string) => (named.get(k)?.advisory === false ? 1 : 0);
   const order = Object.entries(state.classifiers).sort(([ka, a], [kb, b]) => rank(ka) - rank(kb) || Date.parse(a.at) - Date.parse(b.at));
   for (const [k] of order) {
@@ -143,15 +170,25 @@ export async function publishApprovals(i: {
     const named = namedCalls(policies, input.defs);
     const read: Record<string, ClassifierResult> = { ...input.classifiers };
     const kept: { key: string; costUsd: number; result: ClassifierResult; requests?: Partial<Requests> }[] = [];
+    // the findings with the threads read now; `fresh` has the new ones and `closed` the ones closed in this run
+    const findings: Record<string, Finding[]> = structuredClone(input.findings);
+    const fresh = new Set<Finding>();
+    const closed = new Map<Finding, string>();
     // an answer for a call that no policy names is dropped
     for (const a of result.approvals?.classifiers ?? []) {
       if (!named.has(a.key) || kept.some((k) => k.key === a.key)) continue;
-      const { requests, ...r } = checkAnswer(a, named, input.defs);
+      const { requests, asked, ...r } = checkAnswer(a, named, input.defs, input.eval.files.map((f) => f.path));
       const res = { ...r, at: now.toISOString() };
       read[a.key] = res;
       state.classifiers[a.key] = { ...res, fingerprint: input.eval.fingerprint };
       kept.push({ key: a.key, costUsd: a.costUsd, result: res, requests });
+      if (asked) mergeFindings(classifierOfKey(a.key), asked);
     }
+    const keep = () => {
+      state.findings = Object.fromEntries(Object.entries(findings).filter(([c]) => c !== REVIEWER)
+        .map(([c, list]) => [c, list.map((f) => ({ ...f, text: f.threadId ? null : f.text, resolvedBy: null }))]));
+    };
+    keep();
     trim(state, named);
     // The newest check with the name decides, so a newer push or the marker must win over this run.
     const pr = await gh.pr(number);
@@ -170,8 +207,17 @@ export async function publishApprovals(i: {
     if (!input.policies) o = outcome("neutral", "No policy file");
     else if (!Array.isArray(input.policies)) o = outcome("failure", input.policies.title ?? "The policy file cannot be used", input.policies.errors.slice(0, 1));
     else {
-      o = evaluate({ ...input.eval, policies, diffs: state.diffs, canWrite: (a) => input.eval.canWrite.includes(a), classifiers: read, defs: defLookup(input.defs), now, findings: {}, closes: {}, resolve: null });
+      o = evaluate({
+        ...input.eval, policies, diffs: state.diffs, canWrite: (a) => input.eval.canWrite.includes(a), classifiers: read, defs: defLookup(input.defs), now,
+        findings, closes: state.closes, resolve: input.resolve && "ids" in input.resolve ? input.resolve : null,
+      });
       if (headPolicyErrors?.length && !isObserve(policies) && o.conclusion === "success") o = { ...o, conclusion: "failure", title: "This change breaks the policy file" };
+    }
+    // a person close stays, also when the list or the access changes later
+    for (const { id, classifier, by } of o.closes) {
+      state.closes[id] = by;
+      const f = findings[classifier]?.find((x) => x.id === id);
+      if (f) closed.set(Object.assign(f, { open: false, closedBy: by }), classifier);
     }
 
     const notes: string[] = [];
@@ -180,13 +226,25 @@ export async function publishApprovals(i: {
     const selectedCalls = o.selected.flatMap(({ rule, dir }) => ruleCalls(rule).map(({ call }) => ({ call, def: lookup(call.kind, call.name, dir) })));
     const live = new Set(selectedCalls.map(({ call }) => classifierOf(call)));
     const liveKeys = new Set(selectedCalls.flatMap(({ call, def }) => (def ? [callKey(call, def)] : [])));
+    // observe mode and fork PRs: the findings go only into the Approvals comment
+    const threads = !pr.isFork && !(Array.isArray(input.policies) && isObserve(policies));
     if (Array.isArray(input.policies)) {
       if (!isObserve(policies) && !pr.isFork) await applyTools(kept.filter((k) => liveKeys.has(k.key)), pr, state, notes);
       // these stop the evaluation before the rules are selected
-      if (!input.eval.changesRequested.length && input.eval.files.length <= MAX_FILES) await cleanUp(live, state, notes);
+      if (!input.eval.changesRequested.length && input.eval.files.length <= MAX_FILES) await cleanUp(live, state, notes, findings, closed);
       notes.push(...overrideWarnings(policies));
-      trim(state, named);
-    } else if (input.policies === null) await cleanUp(live, state, notes);
+    } else if (input.policies === null) await cleanUp(live, state, notes, findings, closed);
+    if (threads) await writeThreads(notes);
+    keep();
+    trim(state, named);
+    const reply = resolveReply(o);
+    if (reply) {
+      try {
+        await gh.comment(number, reply);
+      } catch (e) {
+        notes.push(`The reply to \`@pr-agents resolve\` failed: ${(e as Error).message.slice(0, 200)}`);
+      }
+    }
     // budget warnings only for the classifiers that a selected rule names
     const liveRefs = new Set(o.selected.flatMap(({ rule, dir }) => ruleCalls(rule).flatMap(({ call }) => findKey(input.defs, call.kind, call.name, dir) ?? [])));
     for (const [ref, d] of Object.entries(input.defs)) if (liveRefs.has(ref) && !("error" in d)) notes.push(...d.warnings.map((w) => `${ref.replace(/@$/, "")}: ${w}`));
@@ -200,10 +258,16 @@ export async function publishApprovals(i: {
         ...Object.entries(input.classifiers).filter(([key]) => liveKeys.has(key) && !kept.some((k) => k.key === key)).map(([key, r]) => `${resultLine(key, r)} (earlier run)`),
       ],
       notes,
+      findings: [
+        ...Object.entries(findings).filter(([c]) => c !== REVIEWER).flatMap(([, list]) => list.filter((f) => f.open).map((f) =>
+          `${f.id} [${f.severity}] ${f.title}${f.file ? ` (${f.file}${f.line ? `:${f.line}` : ""})` : ""}${f.threadId || !f.text ? "" : `: ${f.text}`}`)),
+        ...o.refused.filter((r) => r.text.startsWith(THREAD_REFUSAL)).map((r) => `${r.id}: ${r.text}`),
+      ],
     };
 
-    // neutral passes on GitHub. in_progress is not a verdict yet, so it starts no comment.
-    if (commentId !== null || o.conclusion === "failure") {
+    // neutral passes on GitHub. in_progress is not a verdict yet, so it starts no comment. A finding without a thread is only seen in the comment.
+    const unseen = Object.entries(findings).some(([c, list]) => c !== REVIEWER && list.some((f) => f.open && !f.threadId));
+    if (commentId !== null || o.conclusion === "failure" || unseen) {
       // Before the check, so the check keeps the ID also of a comment that had to be posted again.
       commentId = state.commentId = await gh.upsertComment(number, commentId, renderComment(o, headPolicyErrors, c));
     }
@@ -215,9 +279,66 @@ export async function publishApprovals(i: {
     await i.store.saveDecision({
       run_id: context.runId, repo: context.repo, pr: number, head_sha: headSha, mode: policies.length && isObserve(policies) ? "observe" : "enforce",
       conclusion: o.conclusion, title: check.title, rules: o.rules, seats_asked: o.seats.asked, seats_filled: o.seats.filled,
-      reviewer: reviewer.severity ? `${reviewer.state}/${reviewer.severity}` : reviewer.state, classifiers: read,
+      reviewer: reviewer.severity ? `${reviewer.state}/${reviewer.severity}` : reviewer.state,
+      // the findings without their texts
+      classifiers: { ...read, ...Object.fromEntries(Object.entries(findings).filter(([c]) => c !== REVIEWER)
+        .map(([c, list]) => [c, { findings: list.map(({ id, severity, open, closedBy }) => ({ id, severity, open, closedBy })) }])) },
     });
     return { status: "done" as const, githubError: undefined };
+
+    /** A new finding gets its ID; an ID that is there keeps its thread and its state. `close` closes only open IDs of this classifier. */
+    function mergeFindings(c: string, asked: Asked) {
+      for (const a of asked.findings ?? []) {
+        const id = findingId(c, a.file ?? null, a.title);
+        const list = (findings[c] ??= []);
+        if (list.some((f) => f.id === id)) continue;
+        const f: Finding = { id, severity: a.severity, file: a.file ?? null, line: a.line ?? null, title: a.title, text: a.text, open: true, closedBy: null, threadId: null, resolvedBy: null };
+        list.push(f);
+        fresh.add(f);
+      }
+      for (const id of asked.close ?? []) {
+        const f = findings[c]?.find((x) => x.id === id && x.open);
+        if (f) closed.set(Object.assign(f, { open: false, closedBy: "classifier" }), c);
+      }
+    }
+
+    /** Resolves the threads of the findings closed in this run, then opens a thread for each new open finding with a file and a line, up to the limit. */
+    async function writeThreads(notes: string[]) {
+      for (const [f, c] of closed) {
+        // a thread that somebody resolved is not resolved again
+        if (!f.threadId || f.threadId === NEW_THREAD || f.resolvedBy) continue;
+        try {
+          await gh.resolveThread(f.threadId);
+        } catch (e) {
+          notes.push(`${c}: the thread of ${f.id} could not be resolved: ${(e as Error).message.slice(0, 200)}`);
+        }
+      }
+      for (const f of fresh) {
+        const c = Object.keys(findings).find((k) => findings[k]!.includes(f))!;
+        if (!f.open || f.file === null || f.line === null || findings[c]!.filter((x) => x.open && x.threadId).length >= MAX_THREADS) continue;
+        try {
+          await gh.createReviewComment(number, headSha, { path: f.file, line: f.line, body: threadBody(c, f) });
+          f.threadId = NEW_THREAD;
+        } catch (e) {
+          // the finding stays, without a thread
+          if (!(e instanceof InvalidReviewComment)) notes.push(`${c}: the thread of ${f.id} could not be opened: ${(e as Error).message.slice(0, 200)}`);
+        }
+      }
+    }
+  }
+
+  /** The 1 reply to `@pr-agents resolve`: the closed IDs and the refused texts of the request, or the usage text. */
+  function resolveReply(o: Outcome): string | null {
+    const r = input?.resolve;
+    if (!r) return null;
+    if ("error" in r) return r.error;
+    const ids = o.closes.filter((c) => r.ids.includes(c.id)).map((c) => c.id);
+    const lines = [
+      ...(ids.length ? [`Closed ${[...new Set(ids)].join(", ")}.`] : []),
+      // the refusal of the list names no ID; an early stop gives the same text for each ID
+      ...new Set(o.refused.filter((x) => !x.text.startsWith(THREAD_REFUSAL)).map((x) => (x.text.startsWith("@") ? `${x.id}: ${x.text}` : x.text))),
+    ];
+    return lines.length ? lines.join("\n\n") : null;
   }
 
   /** The tool requests of the answers, merged for each classifier and checked against the hard limits. A refused request is 1 note; the run goes on. */
@@ -225,7 +346,7 @@ export async function publishApprovals(i: {
     const asks = new Map<string, Requests>();
     for (const { key, requests } of kept) {
       if (!requests) continue;
-      const name = key.slice(0, key.indexOf("("));
+      const name = classifierOfKey(key);
       const r = asks.get(name) ?? { comment: [], labels: { add: [], remove: [] }, reviewers: { add: [], remove: [] } };
       r.comment.push(...(requests.comment ?? []));
       for (const t of ["labels", "reviewers"] as const) {
@@ -305,8 +426,12 @@ export async function publishApprovals(i: {
     }
   }
 
-  /** A classifier that no selected rule names any more loses its comment, its labels and its reviewers. */
-  async function cleanUp(live: Set<string>, state: ApprovalsState, notes: string[]) {
+  /** A classifier that no selected rule names any more loses its comment, its labels and its reviewers, and its findings close. */
+  async function cleanUp(live: Set<string>, state: ApprovalsState, notes: string[], findings: Record<string, Finding[]>, closed: Map<Finding, string>) {
+    for (const [c, list] of Object.entries(findings)) {
+      if (c === REVIEWER || live.has(c)) continue;
+      for (const f of list.filter((x) => x.open)) closed.set(Object.assign(f, { open: false, closedBy: "classifier" }), c);
+    }
     for (const [c, own] of Object.entries(state.tools)) {
       if (live.has(c)) continue;
       try {

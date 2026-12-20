@@ -5,6 +5,7 @@ import type { Category, Severity } from "./findings.ts";
 import type { AttemptRow, SignalRow, Watch } from "./steward.ts";
 import type { AgentName } from "./types.ts";
 import type { ClassifierResult } from "../../approvals/src/evaluate.ts";
+import type { Finding } from "../../approvals/src/findings.ts";
 
 export interface RunStart {
   id: string;
@@ -93,8 +94,8 @@ export interface DecisionRow {
   seats_filled: number;
   /** The result of reviewer/code_review that the evaluation read. */
   reviewer: string;
-  /** The classifier results that the evaluation read, by call key. */
-  classifiers: Record<string, ClassifierResult>;
+  /** The classifier results that the evaluation read, by call key; and by classifier ("<kind>/<name>") its findings without their texts. */
+  classifiers: Record<string, ClassifierResult | { findings: Pick<Finding, "id" | "severity" | "open" | "closedBy">[] }>;
 }
 
 /** A mistake that a trusted person showed. The database sets id, status and the times. */

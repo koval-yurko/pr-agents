@@ -72,3 +72,13 @@ test("an override on = error that asks for less gets a warning", () => {
   assert.deepEqual(overrideWarnings(file('{ if: "repo/x = error", verdict: { bot: comments, seats: 3 } }')), []);
   assert.deepEqual(overrideWarnings(file('{ if: "repo/x = yes", verdict: { bot: comments, seats: 0 } }')), []);
 });
+
+test("the comment shows the findings section with plain text", () => {
+  const notes = { lines: [], notes: [], findings: ["f-1a2b3c4d [high] SQL @octocat <!-- x -->", "f-11111111: Resolved by carl, who is not on the list of this rule"] };
+  const comment = renderComment(outcome(), null, notes);
+  // without the escapes of plainText
+  assert.match(comment.replace(/[\\\u200b]/g, ""), /\*\*Findings:\*\*\n- f-1a2b3c4d \[high\] SQL/);
+  assert.match(comment, /- f-11111111: Resolved by carl, who is not on the list of this rule/);
+  assert.doesNotMatch(comment, /@octocat|<!--/);
+  assert.doesNotMatch(renderComment(outcome(), null, { lines: [], notes: [] }), /Findings/);
+});

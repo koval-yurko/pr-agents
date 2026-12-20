@@ -55,7 +55,7 @@ test("contents: write is asked for 5 times: nightly, resolve, push, workflows an
   assert.deepEqual(writers.map(({ job, step }) => [job === run.jobs.prepare ? "prepare" : job === execute.jobs.publish ? "publish" : "other", step.id, step.if, asked(step)]), [
     ["prepare", "dispatch", DISPATCH_IF, { "permission-contents": "write" }],
     ["prepare", "nightly", NIGHTLY_IF, { "permission-contents": "write", "permission-pull-requests": "write" }],
-    ["publish", "resolve", "inputs.agent == 'reviewer'", { "permission-contents": "write" }],
+    ["publish", "resolve", "inputs.agent == 'reviewer' || inputs.agent == 'approvals'", { "permission-contents": "write" }],
     ["publish", "push", "inputs.agent == 'steward'", { "permission-contents": "write", "permission-actions": "write" }],
     ["publish", "workflows", "inputs.agent == 'steward' && needs.collect.outputs.workflows == 'true'", { "permission-contents": "write", "permission-actions": "write", "permission-workflows": "write" }],
   ]);
