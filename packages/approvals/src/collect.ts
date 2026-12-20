@@ -432,11 +432,13 @@ export async function collectApprovals(context: RunContext, gh: GitHub, tools: C
     if (context.command?.name !== "approve") return null;
     const by = account(context.actor.login);
     const c = comments.find((x) => x.nodeId === context.commentId);
-    if (by === openedBy) return { by, error: AUTHOR_APPROVE };
-    if (c && !exact(c.body)) return { by, error: APPROVE_USAGE };
+    if (by === openedBy) return { by, error: AUTHOR_APPROVE, older: false };
+    if (c && !exact(c.body)) return { by, error: APPROVE_USAGE, older: false };
     const r = latest.get(by);
-    const counts = c && r?.state === "APPROVED" && canWrite.includes(by) && prints.get(r.commitId) === headPrint;
-    return { by, error: counts ? null : STALE_APPROVE };
+    const valid = !!c && r?.state === "APPROVED" && canWrite.includes(by);
+    const same = valid && prints.get(r.commitId) === headPrint;
+    // `reuse` can still keep the approval of another diff; only publish has the answers for it
+    return { by, error: same ? null : STALE_APPROVE, older: valid && !same };
   })();
   const kept = state.review?.id != null ? reviews.find((r) => r.id === state.review!.id) : undefined;
   // GitHub dismisses the review of an older commit at a push (stale approvals); any other dismissal is a person's

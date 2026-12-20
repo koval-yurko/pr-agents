@@ -112,8 +112,8 @@ export const approvalsInputSchema = z.strictObject({
   findings: z.record(z.string(), z.array(stateFindingSchema)),
   /** `@pr-agents resolve` of this run; `error` is the usage text of a bad command */
   resolve: z.union([z.strictObject({ by: z.string(), ids: z.array(z.string()).min(1).max(8) }), z.strictObject({ by: z.string(), error: z.string() })]).nullable(),
-  /** `@pr-agents approve` of this run; `error` is the usage text of a bad command */
-  approve: z.strictObject({ by: z.string(), error: z.string().nullable() }).nullable(),
+  /** `@pr-agents approve` of this run; `error` is its reply; `older` is true for a valid approval of another diff, which `reuse` can keep */
+  approve: z.strictObject({ by: z.string(), error: z.string().nullable(), older: z.boolean() }).nullable(),
   /** the kept approving review is `DISMISSED` on GitHub */
   reviewDismissed: z.boolean(),
   questions: z.array(z.strictObject({ key: z.string(), from: z.string(), to: z.string(), fromDiff: z.string().max(MAX_DIFF), toDiff: z.string().max(MAX_DIFF) })),

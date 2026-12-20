@@ -36,6 +36,15 @@ const NEW_THREAD = "new";
 const THREAD_REFUSAL = "Resolved by ";
 const SUPERSEDED_REPLY = "A newer push replaced this run, so `@pr-agents resolve` closed nothing. Write the command again.";
 const OPTED_OUT_REPLY = "Approvals is turned off in the PR description, so `@pr-agents resolve` closes nothing.";
+const REUSE_OPEN = "This approval came before the newest push. If a rule has `reuse`, the approval can still count, but this run did not decide that. To approve the newest commit, post `@pr-agents approve` again.";
+/** The reply to `@pr-agents approve`. An approval of another diff is stale only when this run read every `reuse` and one dropped it; without an outcome nothing was read. */
+const approveReply = (a: ApprovalsInput["approve"], o?: Outcome): string | null => {
+  const state = a?.older ? o?.approvalState[a.by] ?? "open" : "stale";
+  return state === "counts" ? null : state === "open" ? REUSE_OPEN : a?.error ?? null;
+};
+const FORK_REVIEW = "This PR comes from a fork, and Approvals posts no approving review on a fork PR.";
+const OBSERVE_REVIEW = "The policy is now in observe mode, and Approvals posts no approving review in observe mode.";
+const PROTECTED_REVIEW = "This PR now changes a protected file, so a person must approve it.";
 const NOT_APPROVING = "A rule that decides no longer says `bot: approves`.";
 const dismissText = (conclusion: string, title: string) => `The check is now ${conclusion}: ${title}.`;
 /** What a person's dismissal holds: a new commit, a new approval, a new result or a rerun posts again. */
@@ -124,7 +133,7 @@ function trim(state: ApprovalsState, named: ReturnType<typeof namedCalls>) {
 }
 
 const outcome = (conclusion: Outcome["conclusion"], title: string, lines: string[] = []): Outcome =>
-  ({ conclusion, title, lines, rules: [], seats: { asked: 0, filled: 0 }, questions: [], calls: [], selected: [], matched: [], advisory: [], closes: [], refused: [], approves: false });
+  ({ conclusion, title, lines, rules: [], seats: { asked: 0, filled: 0 }, questions: [], calls: [], selected: [], matched: [], advisory: [], closes: [], refused: [], approves: false, approvalState: {} });
 
 /**
  * Trusted: decides and writes the Approvals check. The input comes only from the context, which collect wrote;
@@ -218,7 +227,7 @@ export async function publishApprovals(i: {
       // No verdict for an old head, but its push must reach the record, or the run of the newer push sees a gap.
       await gh.checkRun(headSha, { name: NAME, ...SUPERSEDED_CHECK, text: encodeState(state) });
       await reply(resolveReply(SUPERSEDED_REPLY));
-      await reply(input.approve?.error ?? null);
+      await reply(approveReply(input.approve));
       return { status: "skipped" as const, githubError: undefined };
     }
     if (optedOut("approvals", pr.body)) {
@@ -226,7 +235,7 @@ export async function publishApprovals(i: {
       review = state.review;
       await gh.checkRun(headSha, { name: NAME, ...OPT_OUT_CHECK, text: encodeState(state) });
       await reply(resolveReply(OPTED_OUT_REPLY));
-      await reply(input.approve?.error ?? null);
+      await reply(approveReply(input.approve));
       return { status: "skipped" as const, githubError: undefined };
     }
 
@@ -301,7 +310,8 @@ export async function publishApprovals(i: {
       await i.store.markDismissed(state.review.runId, now.toISOString());
       state.review = { id: null, runId: state.review.runId, heldKey: key };
     }
-    const want = o.conclusion === "success" && mode === "enforce" && o.approves && !input.eval.files.some((f) => f.protected) && !pr.isFork;
+    const never = pr.isFork ? FORK_REVIEW : mode === "observe" ? OBSERVE_REVIEW : input.eval.files.some((f) => f.protected) ? PROTECTED_REVIEW : null;
+    const want = o.conclusion === "success" && o.approves && !never;
     if (want && !state.review?.id && (state.review?.heldKey !== key || context.command?.name === "rerun approvals")) {
       try {
         const id = await gh.approveReview(number, headSha, `Approvals approves this PR: ${titleText(o.title)}. This review is information only. The required check \`${NAME}\` is the merge gate.`);
@@ -309,13 +319,16 @@ export async function publishApprovals(i: {
       } catch (e) {
         notes.push(`The approving review could not be posted: ${(e as Error).message.slice(0, 200)}`);
       }
-    } else if (!want) await dismiss(state, o.conclusion === "success" ? NOT_APPROVING : dismissText(o.conclusion, titleText(o.title)), notes);
+    } else if (!want) {
+      const why = o.conclusion === "success" ? never ?? NOT_APPROVING : [never, dismissText(o.conclusion, titleText(o.title))].filter(Boolean).join(" ");
+      await dismiss(state, why, notes);
+    }
     review = state.review;
     const check = renderCheck(o, headPolicyErrors, state, c);
     await gh.checkRun(headSha, { name: NAME, conclusion: o.conclusion, ...check });
     // only after the check and its state, so a later failure cannot leave a false "Closed"
     await reply(resolveReply(o));
-    await reply(input.approve?.error ?? null);
+    await reply(approveReply(input.approve, o));
 
     // Without Supabase the check still counts.
     await i.store.saveDecision({
