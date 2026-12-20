@@ -1,6 +1,6 @@
 # Operations
 
-This page is for the operator of pr-agents. It covers the Supabase project, the secrets, key rotation and what is proven live on the sandbox.
+This page is for the operator of pr-agents. It covers the Supabase project, the secrets, key rotation, the Approvals rollout and what is proven live on the sandbox.
 
 ## Supabase
 
@@ -42,6 +42,45 @@ Keep a low spend cap on `MODEL_API_KEY`. PR code can send this key out.
 |---|---|---|
 | Nightly judge of the Reviewer, and the nightly Steward run, in each target repo | 02:23 UTC | `workflow_dispatch` of `pr-agents.yml` |
 | Sync of failed cases, in `pr-agents` | 03:17 UTC | `gh workflow run failed-cases.yml` |
+
+## Approvals rollout
+
+**Require the check.**
+
+1. Merge the policy file with `mode: observe`. Each check is then `neutral`, with a title that starts with "(observe mode)".
+2. Read the check on some PRs. When the titles are correct, remove `mode: observe`.
+3. On a repo with Dependabot, wait until a Dependabot PR gets a correct check.
+4. Add the recommended ruleset on the default branch. Put the App ID of Approvals in place of `<APPROVALS_APP_ID>`, and add your CI checks to `required_status_checks`:
+
+```bash
+gh api -X POST repos/<owner>/<repo>/rulesets --input - <<'JSON'
+{
+  "name": "PR Agents Approvals",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
+  "bypass_actors": [],
+  "rules": [
+    { "type": "pull_request", "parameters": { "required_approving_review_count": 0, "dismiss_stale_reviews_on_push": false, "require_code_owner_review": false, "require_last_push_approval": false, "required_review_thread_resolution": false } },
+    { "type": "required_status_checks", "parameters": { "strict_required_status_checks_policy": false, "required_status_checks": [{ "context": "PR Agents Approvals", "integration_id": <APPROVALS_APP_ID> }] } },
+    { "type": "non_fast_forward" },
+    { "type": "deletion" }
+  ]
+}
+JSON
+```
+
+The `integration_id` makes the Approvals App the only source of the check. No other App or workflow can post a passing check with that name.
+
+**Merge past the ruleset.** Do this only when a broken policy file on the default branch blocks its own fix, or when a fork PR gets no check.
+
+Warning: while the ruleset is off, any PR can merge without a check. Merge only the 1 PR, then turn the ruleset on again at once.
+
+1. Find the ID of the ruleset: `gh api repos/<owner>/<repo>/rulesets`.
+2. Turn the ruleset off: `gh api -X PUT repos/<owner>/<repo>/rulesets/<id> -f enforcement=disabled`.
+
+3. Merge the PR.
+4. Turn the ruleset on again: `gh api -X PUT repos/<owner>/<repo>/rulesets/<id> -f enforcement=active`.
 
 ## Proven on the sandbox
 
