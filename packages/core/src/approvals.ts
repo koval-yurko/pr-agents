@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { ClassifierDef } from "../../approvals/src/classify/def.ts";
+import type { Finding } from "../../approvals/src/findings.ts";
 import { type ClassifierResult, type DiffClass } from "../../approvals/src/evaluate.ts";
 import { addPush, type PushRecord } from "../../approvals/src/people.ts";
 import type { PolicyFile } from "../../approvals/src/policy.ts";
@@ -16,7 +17,23 @@ export interface ApprovalsState {
   classifiers: Record<string, ClassifierResult & { fingerprint: string }>;
   /** what each classifier ("<kind>/<name>") added to the PR, so it removes only its own */
   tools: Record<string, { commentId: number | null; labels: string[]; reviewers: string[] }>;
+  /** by classifier ("<kind>/<name>"); `resolvedBy` is always null here */
+  findings: Record<string, Finding[]>;
+  /** finding ID to what closed it, for the IDs the evaluator closed */
+  closes: Record<string, string>;
 }
+
+const SEVERITIES_OF_FINDING = ["minimal", "low", "medium", "high", "critical"] as const;
+/** A finding of the agent job: the severity of a finding is never none. `text` is optional here, a finding with a thread keeps none. */
+export const answerFindingSchema = z.strictObject({
+  title: z.string().max(200), text: z.string().max(2000), severity: z.enum(SEVERITIES_OF_FINDING),
+  file: z.string().max(500).optional(), line: z.int().min(1).optional(),
+});
+const stateFindingSchema = z.strictObject({
+  id: z.string().max(200), severity: z.enum(SEVERITIES_OF_FINDING), file: z.string().nullable(), line: z.int().min(1).nullable(),
+  title: z.string().max(200), text: z.string().max(2000).nullable().optional().transform((t) => t ?? null), open: z.boolean(), closedBy: z.string().nullable(),
+  threadId: z.string().nullable(), resolvedBy: z.string().nullable().default(null),
+});
 
 const classifierResultSchema = z.strictObject({
   status: z.enum(["ok", "error", "incomplete"]),
@@ -32,12 +49,14 @@ export const approvalsStateSchema = z.strictObject({
   // A marker of before the classifiers has neither.
   classifiers: z.record(z.string(), classifierResultSchema.extend({ fingerprint: z.string() })).default({}),
   tools: z.record(z.string(), z.strictObject({ commentId: z.number().nullable(), labels: z.array(z.string()), reviewers: z.array(z.string()) })).default({}),
+  findings: z.record(z.string(), z.array(stateFindingSchema)).default({}),
+  closes: z.record(z.string(), z.string()).default({}),
 });
 
 /** The old state plus this push. A broken old state counts as none. */
 export function carryState(old: unknown, push: { before: string; after: string; by: string } | null): ApprovalsState {
   const parsed = approvalsStateSchema.safeParse(old);
-  const state: ApprovalsState = parsed.success ? parsed.data : { v: 1, record: null, diffs: {}, commentId: null, classifiers: {}, tools: {} };
+  const state: ApprovalsState = parsed.success ? parsed.data : { v: 1, record: null, diffs: {}, commentId: null, classifiers: {}, tools: {}, findings: {}, closes: {} };
   return push ? { ...state, record: addPush(state.record, push) } : state;
 }
 
@@ -101,7 +120,8 @@ const change = z.strictObject({ add: z.array(text).max(64), remove: z.array(text
 /** 1 classifier answer of the agent job. Untrusted: publish checks it against the definition and the hard limits. `ref` is the `defs` key. */
 export const classifierAnswerSchema = z.strictObject({
   key: text, ref: text, status: z.enum(["ok", "error", "incomplete"]), outputs: z.record(text, z.union([text, z.number()])),
-  comment: text.optional(), labels: change.optional(), reviewers: change.optional(), costUsd: z.number().min(0), capReached: z.boolean().optional(),
+  comment: text.optional(), labels: change.optional(), reviewers: change.optional(),
+  findings: z.array(answerFindingSchema).max(32).optional(), close: z.array(z.string().max(200)).max(256).optional(), costUsd: z.number().min(0), capReached: z.boolean().optional(),
 });
 
 /** What the agent job writes for Approvals: 1 answer for each question of collect, and the classifier answers. publish checks the keys and the words. */

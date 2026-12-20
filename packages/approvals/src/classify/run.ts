@@ -64,6 +64,7 @@ export async function runClassifiers(context: RunContext, oc: Runner, now: Date,
     const code = def.tools.includes("code");
     if (code && !cleaned) (cleanCheckout(dir, { classifier: true }), (cleaned = true));
     const last = input.state.classifiers[key];
+    const open = (input.state.findings[`${call.kind}/${def.name}`] ?? []).filter((f) => f.open);
     const before = oc.costUsd();
     // shortcut: the cost is the run cost while the session ran, so parallel sessions count each other; exact needs a cost from Runner.ask
     const cost = () => Math.max(0, oc.costUsd() - before);
@@ -74,9 +75,10 @@ export async function runClassifiers(context: RunContext, oc: Runner, now: Date,
         prompt: classifierPrompt({
           def, call, pr, trigger, rules: rules.map((r) => ({ purpose: r.purpose, paths: r.paths })),
           last: last ? { status: last.status, outputs: last.outputs, at: last.at } : null,
+          open: open.map(({ id, severity, file, title }) => ({ id, severity, file, title })),
         }),
       });
-      return { ...none, ...readAnswer(text, def), costUsd: cost() };
+      return { ...none, ...readAnswer(text, def, pr.files, open.map((f) => f.id)), costUsd: cost() };
     } catch (e) {
       if (e instanceof CapReached) return ((capped = true), null);
       return { ...none, status: e instanceof BudgetReached || e instanceof TimeReached ? "incomplete" : "error", costUsd: cost() };
