@@ -78,7 +78,6 @@ Warning: while the ruleset is off, any PR can merge without a check. Merge only 
 
 1. Find the ID of the ruleset: `gh api repos/<owner>/<repo>/rulesets`.
 2. Turn the ruleset off: `gh api -X PUT repos/<owner>/<repo>/rulesets/<id> -f enforcement=disabled`.
-
 3. Merge the PR.
 4. Turn the ruleset on again: `gh api -X PUT repos/<owner>/<repo>/rulesets/<id> -f enforcement=active`.
 
