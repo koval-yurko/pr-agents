@@ -32,7 +32,7 @@ When an App gets a new permission later, accept it for the installation at `http
 | --- | --- |
 | Reviewer | contents write (only to resolve review threads), pull requests write, issues write, checks write |
 | Steward | contents write, pull requests write, issues write, checks read, commit statuses read, actions write (and workflows write, only for `steward.workflows`) |
-| Approvals | contents read, pull requests write, issues write, checks write |
+| Approvals | contents write (only to resolve review threads), pull requests write, issues write, checks write |
 
 ## The Reviewer
 
@@ -185,7 +185,7 @@ The check `PR Agents Approvals` is the merge gate of a repo. It reads `.pr-agent
 - **What wakes it:** a PR that opens, reopens or becomes ready for review, a push (also by a bot), an edit of the PR description, a review or a dismissal, and the completed check `PR Agents Review`. An event only wakes it: code reads the current PR and decides. Runs queue, so the last run posts the verdict of the newest state.
 - **Bot PRs:** it runs on PRs of bots from the same repo, for example Dependabot. It skips forks.
 - **The model:** the classifier `reviewer/diff` and your custom classifiers (see [Custom classifiers](#custom-classifiers)) use a model. `reviewer/diff` runs on `approvals.classify` (Haiku 5.5). The run asks a model only when a rule needs the answer, and it keeps each answer. The cap is $1 for each run.
-- **Commands:** `@pr-agents ping approvals` tests the set-up. `rerun approvals` drops the kept classifier answers and asks every classifier again. `approve` and `resolve` get the reply "not available yet".
+- **Commands:** `@pr-agents ping approvals` tests the set-up. `rerun approvals` drops the kept classifier answers and asks every classifier again. `resolve` closes findings (see [Findings and `findings.resolution`](#findings-and-findingsresolution)). `approve` gets the reply "not available yet".
 
 ### The policy file
 
@@ -211,7 +211,7 @@ rules:
 - **Verdict:** `bot: approves | comments | blocks`, `seats` (0 to 16, or a list of up to 8 sets `{ count, from }`) and `max_age` (`1m` to `83d`). In this epic `approves` and `comments` have the same effect.
 - **Overrides:** at most 16 for each rule. The first true `if` wins, and its verdict fields replace the fields of the rule.
 - **Keep 1 rule on `"**"` with no `if`.** A file that no rule matches is not covered: nobody must review it. When no file of a PR is covered, the check is `neutral`, and GitHub accepts that as passed. The Dependabot example below is the only deliberate exception.
-- **Keys for later:** `findings` and the tool `findings` get the error "not available yet". The same holds for `.severity` on a custom classifier. `advisory` and `run` work with custom classifiers (see [Custom classifiers](#custom-classifiers)).
+- **Findings:** `findings.resolution` on a rule or an override says who may close a finding (see [Findings and `findings.resolution`](#findings-and-findingsresolution)). `advisory` and `run` work with custom classifiers (see [Custom classifiers](#custom-classifiers)).
 
 The validator refuses the whole file for an unknown or a doubled key, a condition that does not parse, a rule without `verdict`, a pattern that is not a quoted string, a lock (a set whose `from` holds only logins, with a `count` higher than their number), and the limits. A broken file on the default branch makes each check `failure` ("The policy file cannot be used"). A PR that changes the policy file shows the errors of its version under "Policy files in this change". In enforce mode such errors also make the check `failure` ("This change breaks the policy file").
 
@@ -291,8 +291,10 @@ A condition is `true`, `false`, or 1 quoted string: a fact, an operator (`= != <
 | `pr/approved_by` | the people whose approval counts on the diff of now; `ANY`, `ALL`, `= empty` or `!= empty` |
 | `pr/base` | the base branch, with patterns in single quotes |
 | `settings/repo_visibility` | `public` or `private` |
-| `reviewer/code_review` | `pass` or `fail` from the check `PR Agents Review`, also `= error` and `= incomplete`. `.severity` is `none`, `minimal` or `high` |
+| `reviewer/code_review` | `pass` or `fail` from the check `PR Agents Review`, also `= error` and `= incomplete`. `.severity` is `none`, `minimal` or `high`: the worst open finding, where `important` is `high` and `nit` and `pre_existing` are `minimal` |
+| `repo/<name>.severity`, `org/<name>.severity` | the worst open finding of a classifier with the tool `findings`: `none`, `minimal`, `low`, `medium`, `high` or `critical`. Compare with `=`, `!=`, `<`, `<=`, `>` and `>=` |
 | `reviewer/diff` | `trivial`, `same_intent` or `different`; only under `reuse` |
+| `finding/severity` | the severity of 1 finding; only in the `if` of a set of `findings.resolution` |
 
 **`=` and `!=` on people work on each person.** `ANY pr/authors = X` is true when at least 1 author is in X, and `ALL pr/authors = X` when every author is in X. `ANY pr/authors != X` is true when at least 1 author is not in X, and `ALL pr/authors != X` when no author is in X. On an empty list `=` is false and `!=` is true.
 
@@ -347,7 +349,7 @@ rules:
 | `prompt` | The question. Needed here or in `prompt.md`, and not empty. |
 | `outputs` | Optional. Each output is `type: criteria` or `ordinal` with `values`, or `type: numeric` with whole `min` and `max`. A `description` is optional. |
 | `inputs` | Optional. Each input has `values` and a `default` from them, or whole `min`, `max` and `default`. |
-| `tools` | Optional list: `code`, `comment`, `labels`, `reviewers`. See "The tools" below. |
+| `tools` | Optional list: `code`, `comment`, `labels`, `reviewers`, `findings`. `findings` cannot be with `reviewers`. See "The tools" below. |
 | `budget` | Optional: `time` in whole seconds and `cost` in dollars. |
 
 A name has lower-case letters, digits and `_`, at most 64 characters. An output or input name does not start with `_`. An output value has lower-case letters, digits and `_`, and does not start with `_`. The values `true`, `false`, `error`, `incomplete` and `complete` are refused. The output names `severity`, `comment`, `labels` and `reviewers` are refused. An unknown key refuses the folder.
@@ -370,9 +372,56 @@ A name has lower-case letters, digits and `_`, at most 64 characters. An output 
 - **`comment`.** 1 comment for each classifier, at most 5,000 characters, under the heading "Classifier <name>". It is updated, not posted again.
 - **`labels`.** Add or remove labels, at most 8 for each classifier. A label that starts with `pr-agents` or `approvals:` is refused. A label that does not exist in the repo is refused. A classifier removes only labels that it added.
 - **`reviewers`.** Request or remove reviewers, at most 8 for each classifier. The author of the PR and of the head commit are refused. A classifier removes only reviewers that it requested.
+- **`findings`.** The model reports findings, and it closes its own findings that no longer apply. See [Findings and `findings.resolution`](#findings-and-findingsresolution).
 - **When they run.** Tools run only in enforce mode and not on a fork PR. A refused request is 1 note in the comment, and the run goes on. When no selected rule names a classifier any more, its comment, labels and reviewers are removed.
 
 **The score gate.** The workflow `.github/workflows/eval.yml` also replays the cases of `evals/approvals-cases.json` (`reviewer/diff` and the fixture classifiers `docs_only` and `risk`) when a change touches `packages/approvals/src/classify/**`, `packages/approvals/src/diff.ts`, `evals/approvals*` or the fixtures. The rule is the same as for the Reviewer. A PR fails when fewer cases pass than in the newest row of `master`. It also fails when its precision is lower than in that row by more than 0.1. Here precision is the passed cases divided by the passed cases plus the answers that are more lenient than the expected one (earlier in the list of values). The row in `eval_runs` has `agent` set to `approvals`. To run it by hand: `node evals/replay.ts --agent approvals --out <file>`.
+
+### Findings and `findings.resolution`
+
+A classifier with the tool `findings` reports problems as findings, not as one answer. A finding has a title (at most 200 characters), a text (at most 2,000), a severity and, optionally, a changed file and a line. The severities, from least to most, are `minimal`, `low`, `medium`, `high` and `critical`. `none` means no open finding. A Reviewer finding maps `important` to `high`, and `nit` and `pre_existing` to `minimal`. A classifier answer holds at most 32 findings.
+
+A rule reads the worst open finding with `.severity`. A classifier with the tool `findings` and no `outputs` can be read only with `.severity`, `= error` and `= incomplete`. A classifier finding has the ID `f-` and 8 hex characters. A Reviewer finding keeps its own ID.
+
+**Threads.** In enforce mode on a PR from the same repo, Approvals opens a review thread for each open finding that has a file and a line. A classifier has at most 16 open threads. More findings still count for `.severity`, but get no thread. A finding with a file but no line gets no thread either. In observe mode and on a fork PR, the findings are only in the Approvals comment. No thread is opened or resolved.
+
+**Who may close a finding.** By default nobody closes a finding by hand. A classifier may close its own findings in a later run. For `reviewer/code_review`, the Reviewer closes its own findings. A person closes a finding by one of two ways: resolving its thread, or the command `@pr-agents resolve`. The key `findings.resolution` on a rule or an override says which people count. Only a person with write access counts. A bot never counts, and our 3 Apps never count. A close by a person stays, also when the list or the access changes later.
+
+This example needs 1 more person when the classifier finds a `high` or `critical` problem. The author of the PR cannot close such a finding, and nobody can close a finding of the Reviewer by hand:
+
+```yaml
+# .pr-agents/classifiers/security_scan/def.yml
+version: 1
+description: Security bugs of a change, as findings.
+model: sonnet
+prompt: |
+  Report each security bug as 1 finding. Use the severity high or critical for a bug that an attacker can use.
+tools: [findings, code]
+```
+
+```yaml
+# .pr-agents/approvals.yml
+version: 1
+rules:
+  - purpose: "A person reviews each change."
+    paths: ["**"]
+    verdict: { bot: comments, seats: 1 }
+    override:
+      - { if: "repo/security_scan.severity >= high", verdict: { seats: 2 } }
+    findings:
+      resolution:
+        repo/security_scan: [humans, "!pr/authors"]
+        reviewer/code_review: nobody
+```
+
+- **The shape.** `resolution` is a list of people, or a list of at most 16 sets `{ if, from }`, or a map from a classifier (`reviewer/code_review`, `repo/<name>` or `org/<name>`) to one of these. The first set whose `if` is true decides. A set without `if` must be the last one. `from` uses the same people as a seat: `humans`, logins, `bot:` accounts and `"!item"`. `nobody` stands alone. A map entry must name a classifier that has the tool `findings`, or `reviewer/code_review`.
+- **`if` of a set.** It can read the PR facts and `finding/severity`, for example `{ if: "finding/severity >= high", from: [humans] }`. It cannot read a classifier: the validator refuses it with "a classifier cannot be read in findings.resolution".
+- **Override.** The `findings` of the override that wins replaces the whole `findings` of the rule.
+- **`@pr-agents resolve`.** The first line of a comment holds the command and 1 to 8 finding IDs, for example `@pr-agents resolve f-1a2b3c4d`. It works on a fork PR, and it is the only way to close a finding that has no thread. Approvals answers with 1 comment that names each ID it closed and each ID it refused. A person who is not on the list gets "@<login> is not on the list for <classifier>". An ID that is not open gets "<id> is not an open finding of this PR". A bad command gets "Write `@pr-agents resolve` and 1 to 8 finding IDs, for example `@pr-agents resolve f-1a2b3c4d`."
+- **Thread resolved by hand.** When a person resolves a thread and is not on the list, the finding stays open, and the comment says "Resolved by <login>, who is not on the list of this rule".
+- **Cases with no close.** In observe mode, the reply is "Approvals is in observe mode, so `@pr-agents resolve` closes nothing." When Approvals stopped early in the run ("Change too large" or "Changes requested"), the reply is "Approvals stopped early in this run, so `@pr-agents resolve` closes nothing. Write it again later."
+- **Size of the state.** The state marker in the check output has a size limit. When it is too big, Approvals drops first the closed findings, then the results of advisory classifiers, then the stored texts of open findings (the comment then shows only the title), then the oldest results, and last the open findings that have no thread. Oldest first in each step.
+- **The permission.** The Approvals App has `contents: write` only to resolve review threads. The token exists only in the step `resolve` of the `publish` job.
 
 ### The check and the comment
 
