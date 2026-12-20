@@ -236,7 +236,7 @@ test("a notice of prepare carries the push record inside the group, and reads no
   const s = setup({ notice, push: { before: HEAD, after: HEAD.replace("1", "4") }, actor: "Bob" });
   const out = await collectApprovals(s.context, s.gh, s.tools);
   const input = approvalsNoticeSchema.parse(out!.input);
-  assert.deepEqual(input, { notice, state: { v: 1, record: { head: HEAD.replace("1", "4"), pushers: ["ann", "bob"], gap: false }, diffs: {}, commentId: null, classifiers: {}, tools: {}, findings: {}, closes: {} } });
+  assert.deepEqual(input, { notice, state: { v: 1, record: { head: HEAD.replace("1", "4"), pushers: ["ann", "bob"], gap: false }, diffs: {}, commentId: null, classifiers: {}, tools: {}, findings: {}, closes: {}, seen: [], review: null } });
   assert.equal(out!.pr, undefined);
   assert.deepEqual(s.calls, []);
 });

@@ -11,8 +11,8 @@ const input = (keys: string[]): ApprovalsInput => ({
     files: [], authors: [], openedBy: "ann", openerCanWrite: true, canWrite: [], base: "main", visibility: "private", fingerprint: "f",
     approvals: [], changesRequested: [], reviewer: { state: "none", severity: null, at: null }, diffs: {},
   },
-  policies: null, headPolicyErrors: null, defs: {}, classifiers: {}, state: { v: 1, record: null, diffs: {}, commentId: null, classifiers: {}, tools: {}, findings: {}, closes: {} },
-  findings: {}, resolve: null,
+  policies: null, headPolicyErrors: null, defs: {}, classifiers: {}, state: { v: 1, record: null, diffs: {}, commentId: null, classifiers: {}, tools: {}, findings: {}, closes: {}, seen: [], review: null },
+  findings: {}, resolve: null, approve: null, reviewDismissed: false,
   questions: keys.map((key) => ({ key, from: "a", to: "b", fromDiff: `old ${key}`, toDiff: `new ${key}` })),
   pr: { diff: "", cut: false, reviewers: [] },
 });

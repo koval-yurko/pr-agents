@@ -341,3 +341,17 @@ test("supportCount counts different PRs", () => {
   const s = (pr: number) => ({ failedCaseId: "f", pr, url: "u" });
   assert.equal(supportCount({ support: [s(4), s(4), s(7)] }), 2);
 });
+
+test("markDismissed sets dismissed_at only where it is null, and gives false without a row or without Supabase", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const seen: [string, string, string][] = [];
+  const hit = await fakeSupabase(t, (req, body, res) => (seen.push([req.method!, decodeURIComponent(req.url!), body]), json(res, 200, [{ run_id: "r1" }])));
+  assert.equal(await openStore(hit, "key").markDismissed("r1", "2026-12-20T10:00:00Z"), true);
+  assert.equal(seen[0]![0], "PATCH");
+  assert.match(seen[0]![1], /approvals_decisions\?run_id=eq\.r1&dismissed_at=is\.null/);
+  assert.equal(JSON.parse(seen[0]![2]).dismissed_at, "2026-12-20T10:00:00Z");
+  const none = await fakeSupabase(t, (_req, _body, res) => json(res, 200, []));
+  assert.equal(await openStore(none, "key").markDismissed("r1", "x"), false);
+  const down = await fakeSupabase(t, (_req, _body, res) => json(res, 500, { message: "x" }));
+  assert.equal(await openStore(down, "key").markDismissed("r1", "x"), false);
+});

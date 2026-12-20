@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { carryState } from "../src/approvals.ts";
 import { decodeState, encodeState, stripMarkers } from "../src/state.ts";
 
 const tricky = { note: "a --> b <!-- c", list: [1, "é"] };
@@ -27,4 +28,10 @@ test("stripMarkers removes our markers and keeps other text", () => {
   assert.equal(stripMarkers("a <!-- note --> b"), "a <!-- note --> b");
   assert.equal(stripMarkers("a<!-- PR-Agents-state:v1 {}"), "a");
   assert.equal(stripMarkers("a<!-- pr<!-- pr-agents-x -->-agents-state:v1 {} -->b").includes("<!-- pr-agents-"), false);
+});
+test("carryState of a marker from before the approving review gives no seen and no review", () => {
+  const old = { v: 1, record: null, diffs: {}, commentId: null };
+  for (const state of [carryState(old, null), carryState("broken", null)]) {
+    assert.deepEqual([state.seen, state.review], [[], null]);
+  }
 });

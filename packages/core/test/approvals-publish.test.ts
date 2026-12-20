@@ -34,7 +34,7 @@ const input = (over: Partial<ApprovalsInput> = {}, state: Partial<ApprovalsState
     fingerprint: "fp-now", approvals: [], changesRequested: [], reviewer: { state: "none", severity: null, at: null }, diffs: {},
   },
   policies: policy(1), headPolicyErrors: null, defs: {}, classifiers: {},
-  state: { v: 1, record, diffs: {}, commentId: null, classifiers: {}, tools: {}, findings: {}, closes: {}, ...state }, findings: {}, resolve: null, questions: [], pr: { diff: "", cut: false, reviewers: [] }, ...over,
+  state: { v: 1, record, diffs: {}, commentId: null, classifiers: {}, tools: {}, findings: {}, closes: {}, seen: [], review: null, ...state }, findings: {}, resolve: null, approve: null, reviewDismissed: false, questions: [], pr: { diff: "", cut: false, reviewers: [] }, ...over,
 });
 const answers = (...a: [string, string][]): AgentResult => sampleResult({ actions: [], approvals: { answers: a.map(([key, value]) => ({ key, value })) } });
 
@@ -73,11 +73,11 @@ test("the head moved during the run: a blocking check on the old head keeps the 
   assert.deepEqual(s.names(), ["checkRun"]);
   assert.equal(s.log[0]![1], HEAD);
   assert.deepEqual([s.checks()[0].conclusion, s.checks()[0].title], ["action_required", "Superseded by a newer push"]);
-  assert.deepEqual(s.state(), { v: 1, record, diffs: {}, commentId: 55, classifiers: {}, tools: {}, findings: {}, closes: {} });
+  assert.deepEqual(s.state(), { v: 1, record, diffs: {}, commentId: 55, classifiers: {}, tools: {}, findings: {}, closes: {}, seen: [], review: null });
 });
 
 test("a notice of prepare writes its blocking check with the carried state, also when the agent job failed", async () => {
-  const state: ApprovalsState = { v: 1, record: { head: HEAD, pushers: ["ann", "bob"], gap: false }, diffs: {}, commentId: 55, classifiers: {}, tools: {}, findings: {}, closes: {} };
+  const state: ApprovalsState = { v: 1, record: { head: HEAD, pushers: ["ann", "bob"], gap: false }, diffs: {}, commentId: 55, classifiers: {}, tools: {}, findings: {}, closes: {}, seen: [], review: null };
   for (const result of [answers(), null]) {
     const s = setup({ input: { notice: { title: "Draft: not evaluated yet", summary: "S" }, state } as any, result });
     assert.equal((await s.run()).status, "skipped");
@@ -173,7 +173,7 @@ test("a failed agent job writes failure with the push record of the input state 
     const check = s.checks()[0];
     assert.deepEqual([check.conclusion, check.title], ["failure", "Approvals did not finish: the run failed"]);
     assert.match(check.summary, /https:\/\/run/);
-    assert.deepEqual(s.state(), { v: 1, record, diffs: {}, commentId: null, classifiers: {}, tools: {}, findings: {}, closes: {} });
+    assert.deepEqual(s.state(), { v: 1, record, diffs: {}, commentId: null, classifiers: {}, tools: {}, findings: {}, closes: {}, seen: [], review: null });
   }
 });
 

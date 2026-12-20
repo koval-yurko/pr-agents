@@ -548,9 +548,15 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
     },
 
     /** Oldest first. A review whose author was deleted is left out. */
-    async reviews(pr: number): Promise<{ login: string; isBot: boolean; state: string; commitId: string }[]> {
+    async reviews(pr: number): Promise<{ id: number; login: string; isBot: boolean; state: string; commitId: string; submittedAt: string }[]> {
       const reviews = await api.paginate(api.rest.pulls.listReviews, { owner, repo, pull_number: pr, per_page: 100 });
-      return reviews.flatMap((r) => (r.user ? [{ login: r.user.login, isBot: r.user.type === "Bot", state: r.state, commitId: r.commit_id ?? "" }] : []));
+      return reviews.flatMap((r) => (r.user ? [{ id: r.id, login: r.user.login, isBot: r.user.type === "Bot", state: r.state, commitId: r.commit_id ?? "", submittedAt: r.submitted_at ?? "" }] : []));
+    },
+
+    /** Oldest first, all pages. */
+    async issueComments(pr: number): Promise<{ id: number; nodeId: string; login: string; isBot: boolean; body: string; createdAt: string; updatedAt: string }[]> {
+      const comments = await api.paginate(api.rest.issues.listComments, { owner, repo, issue_number: pr, per_page: 100 });
+      return comments.map((c) => ({ id: c.id, nodeId: c.node_id, login: c.user?.login ?? "", isBot: c.user?.type === "Bot", body: c.body ?? "", createdAt: c.created_at, updatedAt: c.updated_at }));
     },
 
     /** The newest check of the Reviewer App on the commit. */
@@ -595,6 +601,14 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
       await asInvalid(api.rest.pulls.createReview({
         owner, repo, pull_number: pr, commit_id: headSha, event: "COMMENT", body, comments: comments.map(rightSide),
       }));
+    },
+
+    async approveReview(pr: number, headSha: string, body: string): Promise<number> {
+      return (await api.rest.pulls.createReview({ owner, repo, pull_number: pr, commit_id: headSha, event: "APPROVE", body })).data.id;
+    },
+
+    async dismissReview(pr: number, reviewId: number, message: string): Promise<void> {
+      await api.rest.pulls.dismissReview({ owner, repo, pull_number: pr, review_id: reviewId, message });
     },
 
     async createReviewComment(pr: number, headSha: string, c: ReviewComment): Promise<void> {

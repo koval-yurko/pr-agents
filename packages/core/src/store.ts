@@ -165,6 +165,8 @@ export interface Store {
   saveDecision(row: DecisionRow): Promise<boolean>;
   /** Sets `reverted_at` on the newest decision of the PR with the conclusion `success`, once for the PR. false: no such row, the newest is already marked, or not saved, or not saved. */
   markReverted(repo: string, pr: number): Promise<boolean>;
+  /** Sets `dismissed_at` on the decision of the run, only when it is null. false: no row, already set, or not saved. */
+  markDismissed(runId: string, at: string): Promise<boolean>;
   /** Does not change existing rows, so a second close adds nothing. */
   saveFailedCases(rows: FailedCaseRow[]): Promise<boolean>;
   /** The rows of the PR that are not in the Langfuse queue yet. null: Supabase did not answer. */
@@ -307,6 +309,11 @@ export function openStore(url: string, key: string, timeoutMs = 5_000): Store {
         const { error } = await db.from("approvals_decisions").update({ reverted_at: new Date().toISOString() }).eq("run_id", rows[0]!.run_id);
         return { data: true, error };
       }) === true;
+    },
+    async markDismissed(runId, at) {
+      const rows = await call<{ run_id: string }[]>("decision dismiss", (db) => db.from("approvals_decisions").update({ dismissed_at: at })
+        .eq("run_id", runId).is("dismissed_at", null).select("run_id") as PromiseLike<{ data: { run_id: string }[]; error: unknown }>);
+      return !!rows?.length;
     },
   };
 }
