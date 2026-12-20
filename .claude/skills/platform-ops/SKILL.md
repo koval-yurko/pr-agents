@@ -10,7 +10,8 @@ Do these steps yourself. Ask the user only for a credential that is missing in `
 ## Places
 
 - Code and migrations: this repo (`supabase/migrations/`).
-- Test repo: `koval-yurko/pr-agents-sandbox`, test PR 6. The branches `eval/*` are the planted cases of `evals/cases.json`: do not delete or change them.
+- Test repo: `koval-yurko/pr-agents-sandbox`, test PR 6. The branches `eval/*` are the planted cases of `evals/cases.json` and `evals/steward-cases.json`: do not delete or change them. The sandbox README describes each part of the repo.
+- The sandbox has no Dependabot set-up since 20 Dec 2026 (sandbox PR 164). A Dependabot live test must first add dependencies to `package.json`, a `.github/dependabot.yml`, and each key that the agents need as a Dependabot secret (`gh secret set <name> --app dependabot`).
 - Keys: `.env` in the root of this repo. The main checkout has the original, and Paseo copies it into new worktrees. If you add a key in a worktree, add it to the main checkout too. Merge by key; do not overwrite the file.
 
 Load the keys with `set -a; . ./.env; set +a`. Print only key names, never values.
