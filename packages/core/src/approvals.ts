@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { ClassifierDef } from "../../approvals/src/classify/def.ts";
-import type { Finding } from "../../approvals/src/findings.ts";
+import { type Finding, SEVERITIES } from "../../approvals/src/findings.ts";
 import { type ClassifierResult, type DiffClass } from "../../approvals/src/evaluate.ts";
 import { addPush, type PushRecord } from "../../approvals/src/people.ts";
 import type { PolicyFile } from "../../approvals/src/policy.ts";
@@ -23,7 +23,7 @@ export interface ApprovalsState {
   closes: Record<string, string>;
 }
 
-const SEVERITIES_OF_FINDING = ["minimal", "low", "medium", "high", "critical"] as const;
+const SEVERITIES_OF_FINDING = SEVERITIES.slice(1) as ["minimal", "low", "medium", "high", "critical"];
 /** A finding of the agent job: the severity of a finding is never none. `text` is optional here, a finding with a thread keeps none. */
 export const answerFindingSchema = z.strictObject({
   title: z.string().max(200), text: z.string().max(2000), severity: z.enum(SEVERITIES_OF_FINDING),
