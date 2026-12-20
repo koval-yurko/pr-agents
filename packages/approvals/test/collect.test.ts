@@ -610,7 +610,7 @@ test("collect reads the permission of a person who resolved a thread", async () 
   const stored = (id: string, threadId: string | null) => ({ id, severity: "high", file: "src/a.ts", line: 2, title: `T ${id}`, text: threadId ? null : "x", open: true, closedBy: null, threadId, resolvedBy: null });
   const marker = (id: string) => `<!-- pr-agents-approvals-finding:v1 {"id":"${id}","classifier":"repo/risk"} -->`;
   const s = setup({
-    state: { v: 1, record: { head: HEAD, pushers: ["ann"], gap: false }, diffs: {}, commentId: null, findings: { "repo/risk": [stored("f-11111111", "A1"), stored("f-22222222", "A2"), stored("f-33333333", "A3"), stored("f-44444444", null)] }, closes: { "f-55555555": "ann" } },
+    state: { v: 1, record: { head: HEAD, pushers: ["ann"], gap: false }, diffs: {}, commentId: null, findings: { "repo/risk": [stored("f-11111111", "A1"), stored("f-22222222", "A2"), stored("f-33333333", "A3"), stored("f-44444444", null), stored("f-66666666", "A6"), stored("f-77777777", "none")] }, closes: { "f-55555555": "ann" } },
     threads: [
       thread("A1", `Risk\n${marker("f-11111111")}`, { isResolved: true, resolvedBy: { login: "Dan", isBot: false } }),
       thread("A2", `Risk\n${marker("f-22222222")}`, { isResolved: true, resolvedBy: { login: "pr-agents-approvals", isBot: true } }),
@@ -622,6 +622,8 @@ test("collect reads the permission of a person who resolved a thread", async () 
   assert.ok(s.calls.some((c) => c[0] === "reviewThreads" && c[1] === "pr-agents-approvals"));
   assert.deepEqual(input.findings["repo/risk"]!.map((f) => [f.id, f.threadId, f.resolvedBy]), [
     ["f-11111111", "A1", "dan"], ["f-22222222", "A2", "bot:approvals"], ["f-33333333", "A3", null], ["f-44444444", null, null],
+    // a lost thread is marked, so publish never opens a second one
+    ["f-66666666", "none", null], ["f-77777777", "none", null],
   ]);
   assert.ok(s.calls.some((c) => c[0] === "permission" && c[1] === "dan"));
   assert.ok(!s.calls.some((c) => c[0] === "permission" && String(c[1]).startsWith("bot:")));

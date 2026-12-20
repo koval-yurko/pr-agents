@@ -483,7 +483,7 @@ test("a 422 keeps the finding in the comment", async () => {
   });
   assert.equal((await s.run()).githubError, undefined);
   const [f] = s.state().findings["repo/scan"]!;
-  assert.deepEqual([f!.threadId, f!.text], [null, "text of SQL injection"]);
+  assert.deepEqual([f!.threadId, f!.text], ["none", "text of SQL injection"]);
   assert.match(commentText(s), new RegExp(`${ID} \\[high\\] SQL injection \\(src/a\\.ts:3\\): text of SQL injection`));
 });
 
@@ -595,4 +595,80 @@ test("the resolve reply is posted after the check", async () => {
   await s.run();
   const n = s.names();
   assert.ok(n.lastIndexOf("checkRun") < n.indexOf("comment"), n.join());
+});
+
+/** the root rule asks no seat; src/** asks 2 seats (the author fills 1 in these samples) only while repo/scan has a finding of high or more */
+const ownIfPolicy = () => {
+  const r = parsePolicy(`version: 1\nrules:\n  - purpose: "Any change"\n    paths: ["**"]\n    verdict: { bot: comments, seats: 0 }\n  - purpose: "Source"\n    paths: ["src/**"]\n    if: "repo/scan.severity >= high"\n    verdict: { bot: comments, seats: 2 }\n`, { classifier: parseLookup(SCAN_DEFS, "") });
+  assert.ok(r.ok, !r.ok ? r.errors.join() : "");
+  return [{ path: POLICY_PATH, dir: "", kind: "repo" as const, policy: r.policy }];
+};
+/** the input of the next run: the findings of the last state, with the threads read again */
+const nextRun = (last: ApprovalsState, over: Partial<ApprovalsInput> = {}, read: (f: Finding) => Partial<Finding> = () => ({})) =>
+  input({ defs: SCAN_DEFS, findings: Object.fromEntries(Object.entries(last.findings).map(([c, l]) => [c, l.map((f) => ({ ...f, ...read(f) }))])), ...over }, { findings: last.findings, closes: last.closes });
+
+test("a medium finding under a rule's own if stays open, and the same finding as high asks the extra seat", async () => {
+  const one = setup({ input: input({ policies: ownIfPolicy(), defs: SCAN_DEFS }), result: scanSaid({ findings: [found("SQL injection", { severity: "medium" })] }) });
+  await one.run();
+  assert.equal(one.checks().at(-1).conclusion, "success");
+  assert.deepEqual(one.state().findings["repo/scan"]!.map((f) => [f.id, f.open, f.severity]), [[ID, true, "medium"]]);
+  const two = setup({ input: nextRun(one.state(), { policies: ownIfPolicy() }), result: scanSaid({ findings: [found("SQL injection", { line: 5 })] }) });
+  await two.run();
+  assert.equal(two.checks().at(-1).conclusion, "failure");
+  assert.match(two.checks().at(-1).title, /\(1\/2\)/);
+  assert.deepEqual(two.state().findings["repo/scan"]!.map((f) => [f.open, f.severity, f.line]), [[true, "high", 5]]);
+});
+
+test("a finding that its classifier closed opens again when reported again; a person close stays", async () => {
+  const s = setup({ input: scanInput({ "repo/scan": [stored(ID, { title: "SQL injection", open: false, closedBy: "classifier", threadId: null })] }), result: scanSaid({ findings: [found("SQL injection")] }) });
+  await s.run();
+  assert.deepEqual(s.state().findings["repo/scan"]!.map((f) => [f.open, f.closedBy]), [[true, null]]);
+  assert.equal(s.checks().at(-1).title, "Waiting on human review from any person (1/2)");
+  const p = setup({
+    input: input({ policies: scanPolicy(), defs: SCAN_DEFS, findings: { "repo/scan": [stored(ID, { title: "SQL injection", open: false, closedBy: "bob" })] } },
+      { findings: { "repo/scan": [stored(ID, { title: "SQL injection", open: false, closedBy: "bob" })] }, closes: { [ID]: "bob" } }),
+    result: scanSaid({ findings: [found("SQL injection")] }),
+  });
+  await p.run();
+  assert.deepEqual(p.state().findings["repo/scan"]!.map((f) => [f.open, f.closedBy]), [[false, "bob"]]);
+});
+
+test("a failed resolveThread is tried again on the next run", async () => {
+  const s = setup({ input: scanInput({ "repo/scan": [stored("f-11111111")] }), result: scanSaid({ close: ["f-11111111"] }), gh: { resolveThread: async () => { throw new Error("403"); } } });
+  await s.run();
+  const again = setup({ input: nextRun(s.state(), { policies: scanPolicy() }), result: scanSaid() });
+  await again.run();
+  assert.deepEqual(calls(again, "resolveThread"), [["T-f-11111111"]]);
+  // a thread that is resolved now is not resolved again
+  const done = setup({ input: nextRun(s.state(), { policies: scanPolicy() }, () => ({ resolvedBy: "bot:approvals" })), result: scanSaid() });
+  await done.run();
+  assert.deepEqual(calls(done, "resolveThread"), []);
+});
+
+test("a finding saved in a superseded run gets its thread on the next run, and the resolve request gets a reply", async () => {
+  const s = setup({ input: scanInput({}, { resolve: { by: "bob", ids: ["f-11111111"] } }), result: scanSaid({ findings: [found("SQL injection")] }), pr: { headSha: "c".repeat(40) } });
+  await s.run();
+  assert.deepEqual(calls(s, "createReviewComment"), []);
+  assert.equal(calls(s, "comment").length, 1);
+  const next = setup({ input: nextRun(s.state(), { policies: scanPolicy() }), result: scanSaid() });
+  await next.run();
+  assert.equal(calls(next, "createReviewComment").length, 1);
+  assert.equal(next.state().findings["repo/scan"]![0]!.threadId, "new");
+  const opted = setup({ input: scanInput({}, { resolve: { by: "bob", ids: ["f-11111111"] } }), result: scanSaid(), pr: { body: "<!-- pr-agents-disable: approvals -->" } });
+  await opted.run();
+  assert.equal(calls(opted, "comment").length, 1);
+});
+
+test("a 422 finding never gets a second try", async () => {
+  const s = setup({
+    input: scanInput(), result: scanSaid({ findings: [found("SQL injection")] }),
+    gh: { createReviewComment: async () => { throw new InvalidReviewComment("422"); } },
+  });
+  await s.run();
+  // marked, so no later run opens a thread for it
+  assert.equal(s.state().findings["repo/scan"]![0]!.threadId, "none");
+  const again = setup({ input: nextRun(s.state(), { policies: scanPolicy() }), result: scanSaid() });
+  await again.run();
+  assert.deepEqual(calls(again, "createReviewComment"), []);
+  assert.match(commentText(again), new RegExp(`${ID} \\[high\\] SQL injection \\(src/a\\.ts:3\\): text of SQL injection`));
 });

@@ -75,6 +75,8 @@ export interface Outcome {
   calls: { key: string; call: Call; dir: string }[];
   /** the rules that the paths and the files above them select, with the dir of their policy file */
   selected: { rule: Rule; dir: string }[];
+  /** the rules whose paths match a file of the PR, also when their own if is false; their classifiers keep their findings */
+  matched: { rule: Rule; dir: string }[];
   /** 1 line for each advisory call of the rules that apply */
   advisory: string[];
   /** new person closes that the lists allow */
@@ -152,7 +154,7 @@ function decide(i: EvalInput, closed: Set<string> | null): Outcome {
   const calls = new Map<string, Outcome["calls"][number]>();
   let extra: Partial<Outcome> = {};
   const result = (conclusion: Outcome["conclusion"], title: string, lines: string[] = []): Outcome => ({
-    conclusion, title, lines, rules: [], seats: { asked: 0, filled: 0 }, advisory: [], selected: [], closes: [], refused: [], ...extra, questions: [...questions.values()], calls: [...calls.values()],
+    conclusion, title, lines, rules: [], seats: { asked: 0, filled: 0 }, advisory: [], selected: [], matched: [], closes: [], refused: [], ...extra, questions: [...questions.values()], calls: [...calls.values()],
   });
   /** the result of a call, and its key; no key when the definition is not found */
   const classifier = (call: Call, dir: string) => {
@@ -276,7 +278,7 @@ function decide(i: EvalInput, closed: Set<string> | null): Outcome {
       const counted = rule.nested === "overwrite" ? files.filter((f) => paths(f).some((p) => matches(pf, rule, p) && !decidedBelow(p))) : files;
       const x: Ctx = { files: counted, dir: pf.dir, reads: [], noResult: [], asked: [], missing: [] };
       const label = pf.kind === "account" ? `${rule.purpose} (account policy)` : pf.dir ? `${rule.purpose} (${pf.path})` : rule.purpose;
-      return { pf, rule, label, x, own: files.length ? ev(rule.if, x) : false };
+      return { pf, rule, label, x, own: files.length ? ev(rule.if, x) : false, matched: files.length > 0 };
     });
   });
 
@@ -387,7 +389,8 @@ function decide(i: EvalInput, closed: Set<string> | null): Outcome {
       return `${callId(call)}: ${said}`;
     }),
   );
-  extra = { ...extra, advisory: [...new Set(advisory)], selected: entries.filter((e) => selected.has(e.rule)).map((e) => ({ rule: e.rule, dir: e.pf.dir })) };
+  extra = { ...extra, advisory: [...new Set(advisory)], selected: entries.filter((e) => selected.has(e.rule)).map((e) => ({ rule: e.rule, dir: e.pf.dir })),
+    matched: entries.filter((e) => e.matched).map((e) => ({ rule: e.rule, dir: e.pf.dir })) };
   if (noResult.length) return result("failure", `${noResult[0]} had no result`);
   const orphans = [...covered].filter((f) => !settled.has(f));
   if (orphans.length) {

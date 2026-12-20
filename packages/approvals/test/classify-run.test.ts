@@ -284,3 +284,11 @@ test("runClassifiers passes the open findings of the classifier to the prompt", 
   assert.doesNotMatch(asked[0]!.prompt, /f-bbbbbbbb/);
   assert.deepEqual(out[0]!.close, ["f-aaaaaaaa"]);
 });
+
+test("the next round reads .severity with the findings of the answers merged, as publish does", async () => {
+  // a high finding of repo/f makes the first override false, so the second one asks repo/a
+  const i = input(rule('    if: "repo/f = yes"\n    override:\n      - { if: "repo/f.severity < high", verdict: { bot: comments, seats: 2 } }\n      - { if: "repo/a = yes", verdict: { bot: comments, seats: 0 } }\n'));
+  const { oc, asked } = fake({ "repo/f()": `{"ok":"yes","findings":[${finding()}]}`, "repo/a()": '{"ok":"yes"}' });
+  await runClassifiers(context(i), oc, NOW, DIR);
+  assert.deepEqual(asked.map((a) => a.name), ["repo/f()", "repo/a()"]);
+});

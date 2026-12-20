@@ -6,7 +6,7 @@ import { type ChangedFileData, contextPr, type GitHub, type Thread } from "../..
 import { decodeState } from "../../core/src/state.ts";
 import type { Collected, CollectTools } from "../../core/src/handlers.ts";
 import { type Approval, type ChangedFile, evaluate, type ReviewerResult } from "./evaluate.ts";
-import { type Finding } from "./findings.ts";
+import { type Finding, hasThread, NO_THREAD } from "./findings.ts";
 import { fingerprint } from "./fingerprint.ts";
 import { type Account, account, prAuthors, UNKNOWN } from "./people.ts";
 import { localizeAccount } from "./account.ts";
@@ -328,7 +328,7 @@ export async function collectApprovals(context: RunContext, gh: GitHub, tools: C
     gh.prFiles(number), gh.prCommitInfo(number), gh.reviews(number), gh.visibility(),
     gh.reviewerCheck(pr.headSha, tools.ownAppIds[0]!), gh.reviewerRunning(pr.headSha),
     // only a stored finding with a thread needs the threads
-    Object.values(state.findings).flat().some((f) => f.threadId) ? gh.reviewThreads(number, gh.appSlug) : [],
+    Object.values(state.findings).flat().some(hasThread) ? gh.reviewThreads(number, gh.appSlug) : [],
   ]);
   const reviewer = reviewerResult(check, running);
   const reviewerList = reviewer.state === "pass" || reviewer.state === "fail" ? await reviewerFindings(number, check, tools) : null;
@@ -337,8 +337,10 @@ export async function collectApprovals(context: RunContext, gh: GitHub, tools: C
     return m ? [[`${m.classifier}\0${m.id}`, t] as const] : [];
   }));
   const findings: Record<string, Finding[]> = Object.fromEntries(Object.entries(state.findings).filter(([c]) => c !== "reviewer/code_review").map(([c, list]) => [c, list.map((f) => {
-    const t = f.threadId === null ? undefined : byMarker.get(`${c}\0${f.id}`);
-    return { ...f, threadId: t?.threadId ?? null, resolvedBy: t ? resolver(t) : null };
+    if (!hasThread(f)) return { ...f, resolvedBy: null };
+    const t = byMarker.get(`${c}\0${f.id}`);
+    // a lost thread is marked, so publish does not open a second one
+    return { ...f, threadId: t?.threadId ?? NO_THREAD, resolvedBy: t ? resolver(t) : null };
   })]));
   if (reviewerList) findings["reviewer/code_review"] = reviewerList;
   const resolve = resolveRequest(context);
