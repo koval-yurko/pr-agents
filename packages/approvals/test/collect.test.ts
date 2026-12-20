@@ -701,7 +701,7 @@ test("an edited approve comment does not count", async () => {
 });
 
 test("an approve comment with more text does not count", async () => {
-  const input = await setup({ seen: [{ sha: HEAD, at: T(9) }], comments: [comment("bob", T(10), `${APPROVE} please`), comment("cat", T(10), "  @PR-Agents Approve \n")] }).run();
+  const input = await setup({ seen: [{ sha: HEAD, at: T(9) }], comments: [comment("bob", T(10), `${APPROVE} please`), comment("cat", T(10), "@PR-Agents Approve \n"), comment("dan", T(10), "  @pr-agents approve")] }).run();
   assert.deepEqual(input.eval.approvals.map((a) => a.by), ["cat"]);
 });
 
@@ -756,6 +756,17 @@ test("reviewDismissed is true when the kept review is DISMISSED", async () => {
   assert.equal((await setup({ state: kept(5), reviews: [ours("APPROVED")] }).run()).reviewDismissed, false);
   assert.equal((await setup({ state: kept(5), reviews: [] }).run()).reviewDismissed, false);
   assert.equal((await setup({ state: kept(null), reviews: [{ ...ours("DISMISSED"), id: 0 }] }).run()).reviewDismissed, false);
+});
+
+test("a dismissal on an older commit is automatic: no signal, the review is dropped", async () => {
+  const kept = { v: 1, record: { head: HEAD, pushers: ["ann"], gap: false }, diffs: {}, commentId: null, review: { id: 5, runId: "r1", heldKey: "k" } };
+  const ours = (commitId: string) => ({ ...review("pr-agents-approvals[bot]", "DISMISSED", commitId), id: 5, isBot: true });
+  const same = await setup({ state: kept, reviews: [ours(HEAD)] }).run();
+  assert.equal(same.reviewDismissed, true);
+  assert.equal(same.state.review?.id, 5);
+  const old = await setup({ state: kept, reviews: [ours("2".repeat(40))] }).run();
+  assert.equal(old.reviewDismissed, false);
+  assert.equal(old.state.review, null);
 });
 
 test("a notice run appends the head of the run to seen, trimmed to 50", async () => {
