@@ -37,8 +37,8 @@ test("a dot-folder path such as .github/workflows/eval.yml is not matched by acc
   assert.equal(gatePathsChanged(["packages/reviewer/.prompts/a.md"], patterns), true);
 });
 
-const REVIEWER = ["packages/reviewer/**", "packages/core/src/opencode.ts", "packages/core/src/config.ts", "opencode/**", "evals/**"];
-const STEWARD = ["packages/steward/**", "packages/reviewer/**", "packages/core/src/steward*.ts", "packages/core/src/opencode.ts", "packages/core/src/config.ts", "opencode/**", "evals/**"];
+const REVIEWER = ["packages/reviewer/**", "packages/core/src/opencode.ts", "packages/core/src/config.ts", "package-lock.json", "opencode/**", "evals/**"];
+const STEWARD = ["packages/steward/**", "packages/reviewer/**", "packages/core/src/steward*.ts", "packages/core/src/opencode.ts", "packages/core/src/config.ts", "package-lock.json", "opencode/**", "evals/**"];
 
 test("a Steward-only change starts only the Steward replay", () => {
   assert.equal(gatePathsChanged(["packages/steward/src/prompt.ts"], STEWARD), true);
@@ -59,4 +59,10 @@ test("the path lists in eval.yml are the ones of this test", () => {
   const list = (text: string) => text.split("\n").filter(Boolean);
   assert.deepEqual(list(evalEnv.EVAL_PATHS), REVIEWER);
   assert.deepEqual(list(evalEnv.EVAL_STEWARD_PATHS), STEWARD);
+});
+
+test("a new OpenCode version in package-lock.json starts all 3 replays", () => {
+  for (const name of ["EVAL_PATHS", "EVAL_STEWARD_PATHS", "EVAL_APPROVALS_PATHS"]) {
+    assert.equal(gatePathsChanged(["package-lock.json"], evalEnv[name].split("\n").filter(Boolean)), true, name);
+  }
 });

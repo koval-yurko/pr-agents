@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
+import { tempDir } from "./git.ts";
 
 const load = (path: string) => parse(readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"));
 const run = load(".github/workflows/run-agent.yml");
@@ -112,7 +115,7 @@ test("the agent runs as pr-agent, and its processes stop before the steps that g
   assert.match(steps[at("Agent")].run, /^sudo --preserve-env=MODEL_API_KEY -u pr-agent -H env /);
   const stop = steps[at("Stop the agent")];
   assert.equal(stop.if, "always()");
-  assert.match(stop.run, /pkill -KILL -u pr-agent/);
+  assert.equal(stop.run, "bash pr-agents/.github/scripts/stop-agent.sh result.json commits.bundle");
   // Every action after the agent gets ACTIONS_RUNTIME_TOKEN, and so do the post steps of the actions before it.
   assert.ok(at("Isolate the agent") < at("Agent") && at("Agent") < at("Stop the agent"));
   assert.ok(steps.slice(at("Agent")).every((s, i) => !s.uses || at("Agent") + i > at("Stop the agent")));
@@ -280,7 +283,7 @@ test("the eval job has no if and runs on each PR to master", () => {
   assert.deepEqual(job.permissions, { contents: "read" });
   assert.equal(job["timeout-minutes"], 40);
   assert.deepEqual(job.env.EVAL_PATHS.split("\n").filter(Boolean), [
-    "packages/reviewer/**", "packages/core/src/opencode.ts", "packages/core/src/config.ts", "opencode/**", "evals/**",
+    "packages/reviewer/**", "packages/core/src/opencode.ts", "packages/core/src/config.ts", "package-lock.json", "opencode/**", "evals/**",
   ]);
   // The list lives in 1 place.
   assert.equal(JSON.stringify(evalYml).split("packages/reviewer/**").length, 3);
@@ -315,13 +318,12 @@ test("the review steps of eval.yml see only MODEL_API_KEY", () => {
   assert.equal(stewardStops.length, 2);
   for (const step of [...stops, ...stewardStops]) {
     assert.match(step.if, /^always\(\)/);
-    assert.match(step.run, /pkill -KILL -u pr-agent/);
   }
   // Each stop copies only the file of its own review, so the rerun cannot overwrite results-1.json.
-  assert.match(stops[0].run, /-type f -name 'results-\*\.json'/);
-  assert.match(stops[1].run, /-type f -name 'results-2\.json'/);
-  assert.match(stewardStops[0].run, /-type f -name 'steward-\*\.json'/);
-  assert.match(stewardStops[1].run, /-type f -name 'steward-2\.json'/);
+  assert.equal(stops[0].run, "bash .github/scripts/stop-agent.sh 'results-*.json'");
+  assert.equal(stops[1].run, "bash .github/scripts/stop-agent.sh 'results-2.json'");
+  assert.equal(stewardStops[0].run, "bash .github/scripts/stop-agent.sh 'steward-*.json'");
+  assert.equal(stewardStops[1].run, "bash .github/scripts/stop-agent.sh 'steward-2.json'");
   // A failed Reviewer gate must not skip the Steward steps; they wait only for the isolation.
   assert.equal(evalStep("Isolate the replay").id, "isolate");
   const RUN = "!cancelled() && steps.isolate.outcome == 'success' && steps.changed.outputs.steward == 'true'";
@@ -342,8 +344,8 @@ test("the review steps of eval.yml see only MODEL_API_KEY", () => {
   // The Approvals steps copy the Steward steps with their own output, files and gate id.
   const stops3 = evalSteps.filter((s) => s.name?.startsWith("Stop the replay (Approvals"));
   assert.equal(stops3.length, 2);
-  assert.match(stops3[0].run, /-type f -name 'approvals-\*\.json'/);
-  assert.match(stops3[1].run, /-type f -name 'approvals-2\.json'/);
+  assert.equal(stops3[0].run, "bash .github/scripts/stop-agent.sh 'approvals-*.json'");
+  assert.equal(stops3[1].run, "bash .github/scripts/stop-agent.sh 'approvals-2.json'");
   const RUN3 = "!cancelled() && steps.isolate.outcome == 'success' && steps.changed.outputs.approvals == 'true'";
   for (const name of ["Review (Approvals)", "Gate (Approvals)"]) assert.equal(evalStep(name).if, "${{ " + RUN3 + " }}");
   for (const name of ["Review again (Approvals)", "Gate again (Approvals)"]) assert.equal(evalStep(name).if, "${{ " + RUN3 + " && steps.approvals_gate.outputs.rerun != '' }}");
@@ -444,4 +446,40 @@ test("the publish job gets a workflows token only for the Steward with steward.w
   const env = execute.jobs.publish.steps.find((s: any) => s.run?.includes("jobs/publish.ts")).env;
   assert.equal(env.SECOND_TOKEN, "${{ steps.workflows.outputs.token || steps.push.outputs.token }}");
   assert.ok(execute.jobs.collect.outputs.workflows);
+});
+
+/** Runs stop-agent.sh with fake programs. Each fake writes its call to a log and exits with the code of its name. */
+function stopAgent(codes: { id?: number; ps?: number; pgrep?: number }) {
+  const bin = tempDir("stop-agent-");
+  const log = join(bin, "log");
+  writeFileSync(log, "");
+  for (const [name, code] of Object.entries({ id: 0, ps: 1, pgrep: 1, sudo: 0, sleep: 0, ...codes })) {
+    writeFileSync(join(bin, name), `#!/bin/sh\necho "${name} $*" >> '${log}'\nexit ${code}\n`, { mode: 0o755 });
+  }
+  const script = new URL("../../../.github/scripts/stop-agent.sh", import.meta.url).pathname;
+  const r = spawnSync("bash", [script, "result.json", "x-*.json"], { env: { PATH: `${bin}:/usr/bin:/bin` }, encoding: "utf8" });
+  return { status: r.status, out: r.stdout, calls: readFileSync(log, "utf8").trim().split("\n") };
+}
+
+test("stop-agent.sh locks the user, stops its processes, and then copies only the named regular files", () => {
+  const r = stopAgent({});
+  assert.equal(r.status, 0);
+  assert.deepEqual(r.calls, [
+    "id pr-agent", "sudo usermod --lock --expiredate 1 pr-agent", "ps -o pid=,args= -u pr-agent", "pgrep -u pr-agent",
+    "sudo find /home/pr-agent/result -maxdepth 1 -type f -name result.json -exec cp {} result/ ;",
+    "sudo find /home/pr-agent/result -maxdepth 1 -type f -name x-*.json -exec cp {} result/ ;",
+    "sudo chown -R runner: result",
+  ]);
+});
+
+test("stop-agent.sh fails and copies nothing when a process of pr-agent survives", () => {
+  const r = stopAgent({ ps: 0, pgrep: 0 });
+  assert.equal(r.status, 1);
+  assert.match(r.out, /::error::A process of pr-agent is still running/);
+  assert.equal(r.calls.filter((c) => c === "sudo pkill -KILL -u pr-agent").length, 10);
+  assert.ok(!r.calls.some((c) => c.includes("find")));
+});
+
+test("stop-agent.sh does nothing when the user pr-agent does not exist", () => {
+  assert.deepEqual(stopAgent({ id: 1 }), { status: 0, out: "", calls: ["id pr-agent"] });
 });

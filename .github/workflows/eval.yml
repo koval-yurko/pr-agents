@@ -21,6 +21,7 @@ jobs:
         packages/reviewer/**
         packages/core/src/opencode.ts
         packages/core/src/config.ts
+        package-lock.json
         opencode/**
         evals/**
       EVAL_STEWARD_PATHS: |
@@ -29,13 +30,16 @@ jobs:
         packages/core/src/steward*.ts
         packages/core/src/opencode.ts
         packages/core/src/config.ts
+        package-lock.json
         opencode/**
         evals/**
       EVAL_APPROVALS_PATHS: |
         packages/approvals/src/diff.ts
         packages/approvals/src/classify/**
         packages/core/src/approvals.ts
+        packages/core/src/opencode.ts
         packages/core/src/config.ts
+        package-lock.json
         opencode/**
         evals/approvals*
         evals/fixtures/approvals/**
@@ -115,18 +119,7 @@ jobs:
       # Before the post steps of the actions: they get ACTIONS_RUNTIME_TOKEN.
       - name: Stop the replay
         if: always() && steps.changed.outputs.reviewer == 'true'
-        run: |
-          id pr-agent >/dev/null 2>&1 || exit 0
-          sudo usermod --lock --expiredate 1 pr-agent # cron and at start nothing more for it
-          for _ in 1 2 3 4 5 6 7 8 9 10; do
-            ps -o pid=,args= -u pr-agent || break
-            sudo pkill -KILL -u pr-agent || true
-            sleep 1
-          done
-          if pgrep -u pr-agent; then echo "::error::A process of pr-agent is still running"; exit 1; fi
-          # Only regular files leave: a link could point to a file of the runner.
-          sudo find /home/pr-agent/result -maxdepth 1 -type f -name 'results-*.json' -exec cp {} result/ \;
-          sudo chown -R runner: result
+        run: bash .github/scripts/stop-agent.sh 'results-*.json'
       # Exit 0 with the output rerun when the scores are worse: then the worse cases run once more.
       - name: Gate
         id: gate
@@ -153,18 +146,7 @@ jobs:
           ONLY: ${{ steps.gate.outputs.rerun }}
       - name: Stop the replay
         if: always() && steps.changed.outputs.reviewer == 'true' && steps.gate.outputs.rerun != ''
-        run: |
-          id pr-agent >/dev/null 2>&1 || exit 0
-          sudo usermod --lock --expiredate 1 pr-agent # cron and at start nothing more for it
-          for _ in 1 2 3 4 5 6 7 8 9 10; do
-            ps -o pid=,args= -u pr-agent || break
-            sudo pkill -KILL -u pr-agent || true
-            sleep 1
-          done
-          if pgrep -u pr-agent; then echo "::error::A process of pr-agent is still running"; exit 1; fi
-          # Only regular files leave: a link could point to a file of the runner.
-          sudo find /home/pr-agent/result -maxdepth 1 -type f -name 'results-2.json' -exec cp {} result/ \;
-          sudo chown -R runner: result
+        run: bash .github/scripts/stop-agent.sh 'results-2.json'
       # This step decides the job after a rerun.
       - name: Gate again
         if: steps.changed.outputs.reviewer == 'true' && steps.gate.outputs.rerun != ''
@@ -190,18 +172,7 @@ jobs:
           MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
       - name: Stop the replay (Steward)
         if: always() && steps.isolate.outcome == 'success' && steps.changed.outputs.steward == 'true'
-        run: |
-          id pr-agent >/dev/null 2>&1 || exit 0
-          sudo usermod --lock --expiredate 1 pr-agent # cron and at start nothing more for it
-          for _ in 1 2 3 4 5 6 7 8 9 10; do
-            ps -o pid=,args= -u pr-agent || break
-            sudo pkill -KILL -u pr-agent || true
-            sleep 1
-          done
-          if pgrep -u pr-agent; then echo "::error::A process of pr-agent is still running"; exit 1; fi
-          # Only regular files leave: a link could point to a file of the runner.
-          sudo find /home/pr-agent/result -maxdepth 1 -type f -name 'steward-*.json' -exec cp {} result/ \;
-          sudo chown -R runner: result
+        run: bash .github/scripts/stop-agent.sh 'steward-*.json'
       - name: Gate (Steward)
         id: steward_gate
         if: ${{ !cancelled() && steps.isolate.outcome == 'success' && steps.changed.outputs.steward == 'true' }}
@@ -227,18 +198,7 @@ jobs:
           ONLY: ${{ steps.steward_gate.outputs.rerun }}
       - name: Stop the replay (Steward again)
         if: always() && steps.isolate.outcome == 'success' && steps.changed.outputs.steward == 'true' && steps.steward_gate.outputs.rerun != ''
-        run: |
-          id pr-agent >/dev/null 2>&1 || exit 0
-          sudo usermod --lock --expiredate 1 pr-agent # cron and at start nothing more for it
-          for _ in 1 2 3 4 5 6 7 8 9 10; do
-            ps -o pid=,args= -u pr-agent || break
-            sudo pkill -KILL -u pr-agent || true
-            sleep 1
-          done
-          if pgrep -u pr-agent; then echo "::error::A process of pr-agent is still running"; exit 1; fi
-          # Only regular files leave: a link could point to a file of the runner.
-          sudo find /home/pr-agent/result -maxdepth 1 -type f -name 'steward-2.json' -exec cp {} result/ \;
-          sudo chown -R runner: result
+        run: bash .github/scripts/stop-agent.sh 'steward-2.json'
       - name: Gate again (Steward)
         if: ${{ !cancelled() && steps.isolate.outcome == 'success' && steps.changed.outputs.steward == 'true' && steps.steward_gate.outputs.rerun != '' }}
         run: node evals/gate.ts --agent steward --results result/steward-1.json --rerun result/steward-2.json --event "$EVENT" --branch "$BRANCH" --commit "$COMMIT"
@@ -263,18 +223,7 @@ jobs:
           MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
       - name: Stop the replay (Approvals)
         if: always() && steps.isolate.outcome == 'success' && steps.changed.outputs.approvals == 'true'
-        run: |
-          id pr-agent >/dev/null 2>&1 || exit 0
-          sudo usermod --lock --expiredate 1 pr-agent # cron and at start nothing more for it
-          for _ in 1 2 3 4 5 6 7 8 9 10; do
-            ps -o pid=,args= -u pr-agent || break
-            sudo pkill -KILL -u pr-agent || true
-            sleep 1
-          done
-          if pgrep -u pr-agent; then echo "::error::A process of pr-agent is still running"; exit 1; fi
-          # Only regular files leave: a link could point to a file of the runner.
-          sudo find /home/pr-agent/result -maxdepth 1 -type f -name 'approvals-*.json' -exec cp {} result/ \;
-          sudo chown -R runner: result
+        run: bash .github/scripts/stop-agent.sh 'approvals-*.json'
       - name: Gate (Approvals)
         id: approvals_gate
         if: ${{ !cancelled() && steps.isolate.outcome == 'success' && steps.changed.outputs.approvals == 'true' }}
@@ -300,18 +249,7 @@ jobs:
           ONLY: ${{ steps.approvals_gate.outputs.rerun }}
       - name: Stop the replay (Approvals again)
         if: always() && steps.isolate.outcome == 'success' && steps.changed.outputs.approvals == 'true' && steps.approvals_gate.outputs.rerun != ''
-        run: |
-          id pr-agent >/dev/null 2>&1 || exit 0
-          sudo usermod --lock --expiredate 1 pr-agent # cron and at start nothing more for it
-          for _ in 1 2 3 4 5 6 7 8 9 10; do
-            ps -o pid=,args= -u pr-agent || break
-            sudo pkill -KILL -u pr-agent || true
-            sleep 1
-          done
-          if pgrep -u pr-agent; then echo "::error::A process of pr-agent is still running"; exit 1; fi
-          # Only regular files leave: a link could point to a file of the runner.
-          sudo find /home/pr-agent/result -maxdepth 1 -type f -name 'approvals-2.json' -exec cp {} result/ \;
-          sudo chown -R runner: result
+        run: bash .github/scripts/stop-agent.sh 'approvals-2.json'
       - name: Gate again (Approvals)
         if: ${{ !cancelled() && steps.isolate.outcome == 'success' && steps.changed.outputs.approvals == 'true' && steps.approvals_gate.outputs.rerun != '' }}
         run: node evals/gate.ts --agent approvals --results result/approvals-1.json --rerun result/approvals-2.json --event "$EVENT" --branch "$BRANCH" --commit "$COMMIT"

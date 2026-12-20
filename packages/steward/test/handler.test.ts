@@ -1,33 +1,17 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { after, test } from "node:test";
+import { chmodSync, existsSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
 import { handlers } from "../../core/src/handlers.ts";
 import { CapReached, type Runner, TimeReached } from "../../core/src/opencode.ts";
 import type { Problem, StewardPlan } from "../../core/src/steward.ts";
+import { commit, git, tempDir, write } from "../../core/test/git.ts";
 import { sampleContext } from "../../core/test/samples.ts";
 import { PERMISSIONS, runSteward, stewardHandlers } from "../src/handler.ts";
 import { planSteward } from "../src/collect.ts";
 
-const dirs: string[] = [];
-after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
-const temp = () => {
-  const d = mkdtempSync(join(tmpdir(), "steward-run-"));
-  dirs.push(d);
-  return d;
-};
-
-const ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
-const git = (dir: string, ...args: string[]) =>
-  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: dir, env: ENV, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-const write = (dir: string, path: string, text: string) => {
-  mkdirSync(dirname(join(dir, path)), { recursive: true });
-  writeFileSync(join(dir, path), text);
-};
+const temp = () => tempDir("steward-run-");
 const read = (dir: string, path: string) => readFileSync(join(dir, path), "utf8");
-const commit = (dir: string, message: string) => { git(dir, "add", "-A"); git(dir, "commit", "-q", "-m", message); return git(dir, "rev-parse", "HEAD"); };
 const CI = ".github/workflows/ci.yml";
 
 /** A PR checkout: branch feat on top of main and origin/main. `base` changes main after the branch. */

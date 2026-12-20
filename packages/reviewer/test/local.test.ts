@@ -1,30 +1,16 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { after, test } from "node:test";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
 import { contextSchema } from "../../core/src/artifacts.ts";
 import { cleanCheckout } from "../../core/src/checkout.ts";
 import type { withOpenCode } from "../../core/src/opencode.ts";
+import { commit, git, tempDir, write } from "../../core/test/git.ts";
 import { localContext, localRules, reviewLocal } from "../src/local.ts";
 
-const dirs: string[] = [];
-after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
-
-const ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
-const git = (dir: string, ...args: string[]) =>
-  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args],
-    { cwd: dir, env: ENV, encoding: "utf8" }).trim();
-const write = (dir: string, path: string, text: string) => {
-  mkdirSync(dirname(join(dir, path)), { recursive: true });
-  writeFileSync(join(dir, path), text);
-};
-const commit = (dir: string) => { git(dir, "add", "-A"); git(dir, "commit", "-q", "-m", "c"); return git(dir, "rev-parse", "HEAD"); };
 
 function repo() {
-  const dir = mkdtempSync(join(tmpdir(), "local-test-"));
-  dirs.push(dir);
+  const dir = tempDir("local-test-");
   git(dir, "init", "-q", "-b", "main");
   write(dir, "a.ts", "1\n");
   write(dir, "AGENTS.md", "agents\n");
@@ -85,9 +71,8 @@ for (const fail of [false, true]) {
 
 test("reviewLocal works on a bare clone with branch names", async () => {
   const { dir, base } = repo();
-  const bare = mkdtempSync(join(tmpdir(), "local-bare-"));
-  dirs.push(bare);
-  execFileSync("git", ["clone", "-q", "--bare", dir, bare], { env: ENV });
+  const bare = tempDir("local-bare-");
+  git(dir, "clone", "-q", "--bare", dir, bare);
   const seen: string[] = [];
   const { context } = await reviewLocal({ repoDir: bare, base: "HEAD~1", head: "main", modelApiKey: "k", withOpenCode: fake(seen, false) });
   assert.equal(context.pr.baseSha, base);

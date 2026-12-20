@@ -1,23 +1,18 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { after, before, test } from "node:test";
+import { before, test } from "node:test";
 import type { withOpenCode as WithOpenCode } from "../packages/core/src/opencode.ts";
 import { reviewLocal } from "../packages/reviewer/src/local.ts";
+import { git, tempDir } from "../packages/core/test/git.ts";
 import { caseReadable, type EvalCase, loadCases, replay, selectCases } from "./replay.ts";
 
-const tmp = mkdtempSync(join(tmpdir(), "replay-test-"));
-after(() => rmSync(tmp, { recursive: true, force: true }));
-const ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
-const git = (dir: string, ...args: string[]) =>
-  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: dir, env: ENV, encoding: "utf8" }).trim();
+const tmp = tempDir("replay-test-");
 
 let src: string, base: string, head: string, prHead: string, gone: string;
 before(() => {
   src = join(tmp, "src");
-  execFileSync("git", ["init", "-q", "-b", "main", src], { env: ENV });
+  git(tmp, "init", "-q", "-b", "main", src);
   git(src, "config", "uploadpack.allowFilter", "true");
   writeFileSync(join(src, "a.txt"), "one\n");
   git(src, "add", "."); git(src, "commit", "-qm", "one");

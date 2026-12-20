@@ -1,26 +1,12 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, renameSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { after, test } from "node:test";
+import { chmodSync, existsSync, lstatSync, renameSync, mkdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
 import { cleanCheckout } from "../../core/src/checkout.ts";
+import { commit, git, removeLater, tempDir, write } from "../../core/test/git.ts";
 import { mergeSubject, openCheckout } from "../src/git.ts";
 
-const dirs: string[] = [];
-after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
-
-// No user git config, so the tests give the same result on every machine. The session uses the same Git.
-const ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
-const git = (dir: string, ...args: string[]) =>
-  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.quotepath=false", ...args],
-    { cwd: dir, env: ENV, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-const write = (dir: string, path: string, text: string) => {
-  mkdirSync(dirname(join(dir, path)), { recursive: true });
-  writeFileSync(join(dir, path), text);
-};
 const read = (dir: string, path: string) => readFileSync(join(dir, path), "utf8");
-const commit = (dir: string, message = "c") => { git(dir, "add", "-A"); git(dir, "commit", "-q", "--allow-empty", "-m", message); return git(dir, "rev-parse", "HEAD"); };
 const tree = (dir: string, sha: string) => git(dir, "ls-tree", "-r", "--name-only", "-z", sha).split("\0").filter(Boolean);
 const changed = (dir: string, from: string, to: string) => git(dir, "diff", "--name-status", "--no-renames", from, to);
 const parents = (dir: string, sha: string) => git(dir, "rev-list", "--parents", "-n1", sha).split(" ").slice(1);
@@ -32,8 +18,7 @@ const STEWARD = "PR Agents Steward <bot@kovalchuk.win>";
  * `base` changes main before the checkout.
  */
 function setup(base?: (dir: string) => void, feat = (dir: string) => write(dir, "f.ts", "feat\n")) {
-  const dir = mkdtempSync(join(tmpdir(), "steward-git-"));
-  dirs.push(dir);
+  const dir = tempDir("steward-git-");
   git(dir, "init", "-q", "-b", "main");
   write(dir, "a.ts", "1\n2\n3\n");
   write(dir, "AGENTS.md", "rules\n");
@@ -71,7 +56,7 @@ test("openCheckout commits with the given author, and the Steward without one", 
 test("a commit has the Steward as author and committer, and no hook runs", () => {
   const { dir, head } = setup();
   const ran = join(dir, "..", `${dir.split("/").pop()}-ran`);
-  dirs.push(ran);
+  removeLater(ran);
   const program = join(dir, ".git", "program");
   writeFileSync(program, `#!/bin/sh\ntouch '${ran}'\ncat\n`, { mode: 0o755 });
   const checkout = open(dir, head);
@@ -301,8 +286,7 @@ test("reset keeps ignored files and removes new ones", () => {
 test("reset writes again a folder that the session moved behind a link", () => {
   const { dir, head } = setup();
   const checkout = open(dir, head);
-  const outside = mkdtempSync(join(tmpdir(), "steward-outside-"));
-  dirs.push(outside);
+  const outside = tempDir("steward-outside-");
   renameSync(join(dir, ".github"), join(outside, ".github"));
   symlinkSync(join(outside, ".github"), join(dir, ".github"));
   checkout.reset();
@@ -414,10 +398,9 @@ test("the bundle opens in a repo that has only the head and the base", () => {
   write(dir, "c.ts", "x\n");
   const fix = sha(checkout.commit("fix: x"));
   const file = join(dir, "..", `${dir.split("/").pop()}.bundle`);
-  dirs.push(file);
+  removeLater(file);
   assert.equal(checkout.bundle(file), true);
-  const other = mkdtempSync(join(tmpdir(), "steward-other-"));
-  dirs.push(other);
+  const other = tempDir("steward-other-");
   git(other, "init", "-q", "--bare");
   git(other, "fetch", "-q", dir, `${head}:refs/heads/head`, `${base}:refs/heads/base`);
   assert.equal(git(other, "bundle", "list-heads", file), `${fix} refs/heads/steward`);
