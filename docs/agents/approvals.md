@@ -108,7 +108,7 @@ Approvals keeps 1 comment on the PR when the check fails. The comment lists the 
 2. Read the check titles on some PRs. When they are right, remove `mode: observe`.
 3. Require the check `PR Agents Approvals` in the ruleset, with the Approvals App as its source.
 
-The README has the full policy syntax and the recommended ruleset in [Approvals](../../README.md#approvals).
+The full policy syntax is on the page [Policy file](../reference/policy-file.md).
 
 ## Related pages
 
