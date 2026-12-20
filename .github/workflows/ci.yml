@@ -17,4 +17,5 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run setup:opencode
       - run: npm run typecheck
+      - run: node scripts/check-diagrams.ts
       - run: npm test

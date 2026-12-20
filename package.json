@@ -9,7 +9,7 @@
     "packages/*"
   ],
   "scripts": {
-    "test": "node --test --test-force-exit \"packages/*/test/*.test.ts\" \"evals/*.test.ts\"",
+    "test": "node --test --test-force-exit \"packages/*/test/*.test.ts\" \"evals/*.test.ts\" \"scripts/*.test.ts\"",
     "typecheck": "tsc",
     "setup:opencode": "node node_modules/@opencode/cli/postinstall.mjs"
   },
