@@ -733,20 +733,20 @@ test("the approve comment of the opener does not count", async () => {
   const c = comment("Ann", T(10));
   const input = await setup({ seen: [{ sha: HEAD, at: T(9) }], comments: [c], approve: c.nodeId }).run();
   assert.deepEqual(input.eval.approvals, []);
-  assert.deepEqual(input.approve, { by: "ann", error: AUTHOR_TEXT });
+  assert.deepEqual(input.approve, { by: "ann", error: AUTHOR_TEXT, older: false });
 });
 
 test("an approve run gives the error of its comment, found by its node_id", async () => {
   const seen = [{ sha: "c0", at: T(8) }, { sha: HEAD, at: T(12) }];
   const old = [file("src/a.ts", { patch: "@@ -1 +1 @@\n+old" })];
   const stale = comment("bob", T(10));
-  assert.deepEqual((await setup({ seen, comments: [stale], compare: { c0: old }, approve: stale.nodeId, actor: "Bob" }).run()).approve, { by: "bob", error: STALE });
+  assert.deepEqual((await setup({ seen, comments: [stale], compare: { c0: old }, approve: stale.nodeId, actor: "Bob" }).run()).approve, { by: "bob", error: STALE, older: true });
   const nothing = comment("bob", T(7));
-  assert.deepEqual((await setup({ seen, comments: [nothing], approve: nothing.nodeId, actor: "bob" }).run()).approve, { by: "bob", error: STALE });
+  assert.deepEqual((await setup({ seen, comments: [nothing], approve: nothing.nodeId, actor: "bob" }).run()).approve, { by: "bob", error: STALE, older: false });
   const more = comment("bob", T(13), `${APPROVE} now`);
-  assert.deepEqual((await setup({ seen, comments: [comment("bob", T(12)), more], approve: more.nodeId, actor: "bob" }).run()).approve, { by: "bob", error: WRITE_ONLY });
+  assert.deepEqual((await setup({ seen, comments: [comment("bob", T(12)), more], approve: more.nodeId, actor: "bob" }).run()).approve, { by: "bob", error: WRITE_ONLY, older: false });
   const good = comment("bob", T(13));
-  assert.deepEqual((await setup({ seen, comments: [stale, good], compare: { c0: old }, approve: good.nodeId, actor: "bob" }).run()).approve, { by: "bob", error: null });
+  assert.deepEqual((await setup({ seen, comments: [stale, good], compare: { c0: old }, approve: good.nodeId, actor: "bob" }).run()).approve, { by: "bob", error: null, older: false });
 });
 
 test("reviewDismissed is true when the kept review is DISMISSED", async () => {

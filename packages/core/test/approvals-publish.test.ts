@@ -687,7 +687,7 @@ const LIVE = { id: 900, runId: "r-old", heldKey: null };
 const approveBody = (title: string) => `Approvals approves this PR: ${title}. This review is information only. The required check \`PR Agents Approvals\` is the merge gate.`;
 
 test("an approve run replies with the error of collect after the check", async () => {
-  const s = setup({ input: input({ approve: { by: "ann", error: "The author of a PR cannot approve it." } }) });
+  const s = setup({ input: input({ approve: { by: "ann", error: "The author of a PR cannot approve it.", older: false } }) });
   await s.run();
   const n = s.names();
   assert.ok(n.lastIndexOf("checkRun") < n.indexOf("comment"), n.join());
@@ -695,7 +695,7 @@ test("an approve run replies with the error of collect after the check", async (
 });
 
 test("a valid approve run posts no reply", async () => {
-  const s = setup({ input: input({ approve: { by: "bob", error: null } }) });
+  const s = setup({ input: input({ approve: { by: "bob", error: null, older: false } }) });
   await s.run();
   assert.deepEqual(calls(s, "comment"), []);
 });
@@ -744,6 +744,46 @@ test("dismisses the live review when a rule stops approving and the check still 
   assert.equal(s.checks()[0].conclusion, "success");
   assert.deepEqual(calls(s, "dismissReview"), [[7, 900, "A rule that decides no longer says `bot: approves`."]]);
   assert.equal(s.state().review, null);
+});
+
+test("the dismissal names its reason: a protected file, observe mode or a fork, and the check when it does not pass", async () => {
+  const base = input().eval;
+  const locked = { ...base, files: base.files.map((f) => ({ ...f, protected: true })) };
+  const observe = APPROVES.map((f) => ({ ...f, policy: { ...f.policy, mode: "observe" as const } }));
+  const PROTECTED = "This PR now changes a protected file, so a person must approve it.";
+  const OBSERVE = "The policy is now in observe mode, and Approvals posts no approving review in observe mode.";
+  const FORK = "This PR comes from a fork, and Approvals posts no approving review on a fork PR.";
+  for (const [name, o, conclusion, reason] of [
+    ["protected, the check passes", { input: input({ policies: APPROVES, eval: { ...locked, approvals: [{ by: "bob", fingerprint: "fp-now" }] } }, { review: LIVE }) }, "success", PROTECTED],
+    ["protected, the check fails", { input: input({ policies: APPROVES, eval: { ...locked, openerCanWrite: false } }, { review: LIVE }) }, "failure", PROTECTED],
+    ["observe", { input: input({ policies: observe }, { review: LIVE }) }, "neutral", OBSERVE],
+    ["fork, the check passes", { input: input({ policies: APPROVES }, { review: LIVE }), pr: { isFork: true } }, "success", FORK],
+  ] as const) {
+    const s = setup(o);
+    await s.run();
+    const check = s.checks()[0];
+    assert.equal(check.conclusion, conclusion, name);
+    const text = conclusion === "success" ? reason : `${reason} The check is now ${conclusion}: ${check.title}.`;
+    assert.deepEqual(calls(s, "dismissReview"), [[7, 900, text]], name);
+    assert.equal(s.state().review, null, name);
+  }
+});
+
+test("the reply to an approve of an older diff respects reuse", async () => {
+  const STALE = "This approval came before the newest push. Post `@pr-agents approve` again.";
+  const OPEN = "This approval came before the newest push. If a rule has `reuse`, the approval can still count, but this run did not decide that. To approve the newest commit, post `@pr-agents approve` again.";
+  const approve = { by: "bob", error: STALE, older: true };
+  const old = { ...input().eval, approvals: [{ by: "bob", fingerprint: "fp-old" }] };
+  const diffs = (value: "same_intent" | "different") => ({ ...old, diffs: { "fp-old:fp-now": { value, at: NOW.toISOString() } } });
+  const run = (over: Partial<ApprovalsInput>, pr: Partial<PrData> = {}) => {
+    const s = setup({ input: input({ approve, ...over }, "eval" in over ? { diffs: over.eval!.diffs } : {}), pr });
+    return s.run().then(() => calls(s, "comment").map((c) => c[1]));
+  };
+  assert.deepEqual(await run({ policies: REUSE, eval: diffs("same_intent") }), [], "reuse keeps it");
+  assert.deepEqual(await run({ policies: REUSE, eval: diffs("different") }), [STALE], "reuse drops it");
+  assert.deepEqual(await run({ policies: policy(2), eval: old }), [STALE], "no reuse");
+  assert.deepEqual(await run({ policies: REUSE, eval: { ...old, changesRequested: ["carl"] } }), [OPEN], "an early stop");
+  assert.deepEqual(await run({ policies: REUSE, eval: old }, { headSha: "c".repeat(40) }), [OPEN], "superseded");
 });
 
 test("dismisses the live review when the run fails; a failed dismissal is a log line and the check is still written", async (t) => {

@@ -84,6 +84,8 @@ export interface Outcome {
   refused: { id: string; by: Account; text: string }[];
   /** true only on success when every rule that decides says bot: approves */
   approves: boolean;
+  /** by approver: an approval counts for every rule that asks for seats, is stale for at least one, or the run did not decide its `reuse` */
+  approvalState: Record<Account, "counts" | "stale" | "open">;
 }
 
 export const MAX_FILES = 2000;
@@ -154,9 +156,12 @@ const HIGH = SEVERITIES.indexOf("high");
 function decide(i: EvalInput, closed: Set<string> | null): Outcome {
   const questions = new Map<string, DiffQuestion>();
   const calls = new Map<string, Outcome["calls"][number]>();
-  let extra: Partial<Outcome> = {};
+  const anyProtected = i.files.some((f) => f.protected);
+  const canReuse = !anyProtected && i.policies.some((f) => f.policy.rules.some((r) => r.reuse !== undefined || r.override.some((o) => o.reuse !== undefined)));
+  // an early stop reads no reuse condition, so this is its answer
+  let extra: Partial<Outcome> = { approvalState: Object.fromEntries(i.approvals.map((a) => [a.by, a.fingerprint === i.fingerprint ? "counts" : canReuse ? "open" : "stale"])) };
   const result = (conclusion: Outcome["conclusion"], title: string, lines: string[] = []): Outcome => ({
-    conclusion, title, lines, rules: [], seats: { asked: 0, filled: 0 }, advisory: [], selected: [], matched: [], closes: [], refused: [], approves: false, ...extra, questions: [...questions.values()], calls: [...calls.values()],
+    conclusion, title, lines, rules: [], seats: { asked: 0, filled: 0 }, advisory: [], selected: [], matched: [], closes: [], refused: [], approves: false, approvalState: {}, ...extra, questions: [...questions.values()], calls: [...calls.values()],
   });
   /** the result of a call, and its key; no key when the definition is not found */
   const classifier = (call: Call, dir: string) => {
@@ -336,7 +341,7 @@ function decide(i: EvalInput, closed: Set<string> | null): Outcome {
     }
     applied.push({ rule, label, verdict, reuse, x });
   }
-  if (!closed) extra = decideCloses();
+  if (!closed) extra = { ...extra, ...decideCloses() };
 
   /** The spec section "findings.resolution": the person closes of this run that the lists allow. */
   function decideCloses(): Pick<Outcome, "closes" | "refused"> {
@@ -399,7 +404,6 @@ function decide(i: EvalInput, closed: Set<string> | null): Outcome {
     const more = orphans.length > 1 ? ` and ${orphans.length - 1} more` : "";
     return result("failure", `No rule applies to ${orphans[0].path}${more}`, orphans.map((f) => `No rule applies to ${f.path}`));
   }
-  const anyProtected = i.files.some((f) => f.protected);
   if (!covered.size && !anyProtected) return result("neutral", "Nothing to check: no rule covers these files");
   extra = { ...extra, rules: applied.map((a) => a.label) };
   if (waits) return result("in_progress", "Waiting for the Reviewer");
@@ -410,14 +414,22 @@ function decide(i: EvalInput, closed: Set<string> | null): Outcome {
 
   // seats
   const sets: { set: SeatSet; approvers: Account[] }[] = [];
+  const reads: { seated: boolean; values: Value[] }[] = [];
   for (const a of applied) {
     // a protected file in the diff drops every approval of another diff, whatever reuse says
-    const approvers = i.approvals
-      .filter((ap) => ap.fingerprint === i.fingerprint || (!anyProtected && a.reuse !== undefined && ev(a.reuse, { ...a.x, approval: ap }) === true))
-      .map((ap) => ap.by);
+    const values = i.approvals.map((ap) => ap.fingerprint === i.fingerprint || (!anyProtected && a.reuse !== undefined && ev(a.reuse, { ...a.x, approval: ap })));
+    const approvers = i.approvals.filter((_, k) => values[k] === true).map((ap) => ap.by);
+    reads.push({ seated: !!a.verdict.seats?.length, values });
     for (const set of a.verdict.seats ?? []) sets.push({ set, approvers });
   }
   if (anyProtected) sets.push({ set: { count: 1, from: ["humans"] }, approvers: i.approvals.filter((ap) => ap.fingerprint === i.fingerprint).map((ap) => ap.by) });
+  // a rule without seats needs no approval, so it decides only when no rule asks for one
+  const deciding = reads.some((r) => r.seated) ? reads.filter((r) => r.seated) : reads;
+  extra = { ...extra, approvalState: Object.fromEntries(i.approvals.map((ap, k) => {
+    const values = deciding.map((r) => r.values[k]);
+    if (ap.fingerprint === i.fingerprint) return [ap.by, "counts"];
+    return [ap.by, !values.length || values.includes(false) ? "stale" : values.every((v) => v === true) ? "counts" : "open"];
+  })) };
   const unknown = i.authors.includes(UNKNOWN);
   const filled = sets.map(({ set, approvers }) => {
     if (unknown && set.from.includes("!pr/authors")) return 0;
@@ -440,9 +452,9 @@ function decide(i: EvalInput, closed: Set<string> | null): Outcome {
 
   // max_age: the oldest classifier result read against the shortest max_age
   const ages = applied.map((a) => a.verdict.maxAgeMs).filter((m) => typeof m === "number");
-  const reads = applied.flatMap((a) => a.x.reads).map((t) => Date.parse(t));
-  if (ages.length && reads.length && i.now.getTime() - Math.min(...reads) > Math.min(...ages)) {
-    return result("failure", "Results are older than the policy allows", [...lines, `The oldest result is from ${new Date(Math.min(...reads)).toISOString()}.`]);
+  const times = applied.flatMap((a) => a.x.reads).map((t) => Date.parse(t));
+  if (ages.length && times.length && i.now.getTime() - Math.min(...times) > Math.min(...ages)) {
+    return result("failure", "Results are older than the policy allows", [...lines, `The oldest result is from ${new Date(Math.min(...times)).toISOString()}.`]);
   }
   extra = { ...extra, approves: applied.length > 0 && applied.every((a) => a.verdict.bot === "approves") };
   return result("success", `Approved: ${total} of ${asked} seats filled`, lines);
