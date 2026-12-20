@@ -58,4 +58,6 @@ test("the classifier runner is an Approvals gate path, README.md is not", () => 
   assert.equal(changed("packages/approvals/src/classify/run.ts\n"), "true\n");
   assert.equal(changed("README.md\n"), "false\n");
   assert.equal(changed("evals/fixtures/approvals/risk/def.yml\n"), "true\n");
+  // replayApprovals runs its sessions with it
+  assert.equal(changed("packages/core/src/opencode.ts\n"), "true\n");
 });
