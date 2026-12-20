@@ -90,7 +90,7 @@ test("errors: a circle, 9 steps, an unknown name, a local in mode, a use of a li
   assert.match(errors(`rules: [{ purpose: "X", paths: ["**"], mode: "@m", verdict: { bot: blocks } }]`), /a local cannot be used in mode/);
   assert.match(errors(`locals: { l: [1] }\nrules: [{ purpose: "X", paths: ["**"], use: ["@l"] }]`), /use needs a map local/);
   assert.match(errors(`locals: { l: { purpose: "Y" } }\nrules: [{ purpose: "X", paths: ["**"], use: ["@l"], verdict: { bot: blocks } }]`), /purpose/);
-  assert.match(errors(`locals: { f: { findings: {} } }\nrules: [{ purpose: "X", paths: ["**"], use: ["@f"], verdict: { bot: blocks } }]`), /findings is not available yet/);
+  assert.match(errors(`locals: { f: { findings: {} } }\nrules: [{ purpose: "X", paths: ["**"], use: ["@f"], verdict: { bot: blocks } }]`), /findings.resolution/);
 });
 
 test("@^name reads the file above, and the own local wins over the one above", () => {

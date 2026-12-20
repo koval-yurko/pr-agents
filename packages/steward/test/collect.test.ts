@@ -37,7 +37,7 @@ const raw = (...checkRuns: Run[]): RawChecks => ({
 });
 const key = (name: string) => `check:${ACTIONS_APP_ID}:${name}`;
 const thread = (n: string, over: Partial<Thread> = {}, severity: Severity = "important"): Thread => ({
-  threadId: n, commentId: 1, path: "src/a.js", line: 5, isResolved: false, reactions: [], replies: [],
+  threadId: n, commentId: 1, path: "src/a.js", line: 5, isResolved: false, resolvedBy: null, reactions: [], replies: [],
   body: `**Bug ${n}**\n\nWrong.\n\n${encodeFindingMarker({ id: n.repeat(12), severity, category: "logic", run: "r" })}`, ...over,
 });
 

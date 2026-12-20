@@ -1,9 +1,12 @@
 import { z } from "zod";
 import { type ApprovalsInput, type ApprovalsNotice, carryState, MAX_DIFF } from "../../core/src/approvals.ts";
 import type { RunContext } from "../../core/src/artifacts.ts";
-import { type ChangedFileData, contextPr, type GitHub } from "../../core/src/github.ts";
+import { decodeFindingMarker, FINDING_ID, reviewStateSchema } from "../../core/src/findings.ts";
+import { type ChangedFileData, contextPr, type GitHub, type Thread } from "../../core/src/github.ts";
+import { decodeState } from "../../core/src/state.ts";
 import type { Collected, CollectTools } from "../../core/src/handlers.ts";
 import { type Approval, type ChangedFile, evaluate, type ReviewerResult } from "./evaluate.ts";
+import { type Finding, hasThread, NO_THREAD } from "./findings.ts";
 import { fingerprint } from "./fingerprint.ts";
 import { type Account, account, prAuthors, UNKNOWN } from "./people.ts";
 import { localizeAccount } from "./account.ts";
@@ -42,6 +45,58 @@ export function isProtected(path: string, mode: string | undefined): boolean {
 /** The diff text for the model. Untrusted: it only goes into the agent input. */
 const diffText = (files: ChangedFileData[]) =>
   files.map((f) => `--- ${f.previous ?? f.path}\n+++ ${f.path}\n${f.patch ?? `(no text diff, blob ${f.sha})`}`).join("\n");
+
+const USAGE = "Write `@pr-agents resolve` and 1 to 8 finding IDs, for example `@pr-agents resolve f-1a2b3c4d`.";
+const CLASSIFIER_ID = /^f-[0-9a-f]{8}$/;
+const APPROVALS_MARKER = /<!-- pr-agents-approvals-finding:v1 (\{.*?\}) -->/g;
+const approvalsMarkerSchema = z.object({ id: z.string(), classifier: z.string() });
+const REVIEWER_SEVERITY = { important: "high", nit: "minimal", pre_existing: "minimal" } as const;
+
+/** The marker of an Approvals thread. Call this only on text that our own App wrote. */
+function approvalsMarker(body: string): z.infer<typeof approvalsMarkerSchema> | null {
+  try {
+    return approvalsMarkerSchema.parse(JSON.parse([...body.matchAll(APPROVALS_MARKER)].at(-1)?.[1] ?? ""));
+  } catch {
+    return null;
+  }
+}
+
+/** Bots as `bot:<name>`. GitHub may not say who resolved a thread: that counts as a bot, so it closes nothing. */
+const resolver = (t: Thread): Account | null => (!t.isResolved ? null : t.resolvedBy && !t.resolvedBy.isBot ? account(t.resolvedBy.login) : account(`${t.resolvedBy?.login ?? "unknown"}[bot]`));
+
+/** The Reviewer findings: its threads, and from its state marker the open findings without a thread. null when they cannot be read. */
+async function reviewerFindings(number: number, check: Awaited<ReturnType<GitHub["reviewerCheck"]>>, tools: CollectTools): Promise<Finding[] | null> {
+  const state = check?.slug ? reviewStateSchema.safeParse(decodeState(check.text)).data : undefined;
+  if (!check || !state) return null;
+  let threads: Thread[];
+  try {
+    threads = await tools.as(tools.ownAppIds[0]!, check.slug).reviewThreads(number, check.slug);
+  } catch {
+    return null;
+  }
+  const fromThreads = threads.flatMap((t): Finding[] => {
+    const m = decodeFindingMarker(t.body);
+    const first = t.body.split("\n")[0]!;
+    return m ? [{
+      id: m.id, severity: REVIEWER_SEVERITY[m.severity], file: t.path, line: t.line || null, title: (/\*\*(.+?)\*\*/.exec(first)?.[1] ?? first).slice(0, 200),
+      text: null, open: !m.closed, closedBy: m.closed ? "reviewer" : null, threadId: t.threadId, resolvedBy: resolver(t),
+    }] : [];
+  });
+  const withoutThread = state.findings.filter((f) => f.status === "open").map((f): Finding => ({
+    id: f.id, severity: REVIEWER_SEVERITY[f.severity], file: f.path, line: f.line, title: f.title.slice(0, 200),
+    text: f.detail.slice(0, 2000), open: true, closedBy: null, threadId: null, resolvedBy: null,
+  }));
+  return [...fromThreads, ...withoutThread];
+}
+
+/** `@pr-agents resolve`: 1 to 8 IDs, split on spaces and commas. */
+function resolveRequest(context: RunContext): ApprovalsInput["resolve"] {
+  if (context.command?.name !== "resolve") return null;
+  const by = account(context.actor.login);
+  const ids = context.command.arg.split(/[\s,]+/).filter(Boolean);
+  const good = ids.length >= 1 && ids.length <= 8 && ids.every((id) => CLASSIFIER_ID.test(id) || FINDING_ID.test(id));
+  return good ? { by, ids } : { by, error: USAGE };
+}
 
 const WAIT: ReviewerResult = { state: "wait", severity: null, at: null };
 
@@ -269,10 +324,26 @@ export async function collectApprovals(context: RunContext, gh: GitHub, tools: C
   // A draft, the opt-out marker or no budget: only the push record goes on, inside the run group.
   if (context.notice) return { input: { notice: context.notice, state } satisfies ApprovalsNotice };
   const pr = await gh.pr(number);
-  const [files, commits, reviews, visibility, check, running] = await Promise.all([
+  const [files, commits, reviews, visibility, check, running, ownThreads] = await Promise.all([
     gh.prFiles(number), gh.prCommitInfo(number), gh.reviews(number), gh.visibility(),
     gh.reviewerCheck(pr.headSha, tools.ownAppIds[0]!), gh.reviewerRunning(pr.headSha),
+    // only a stored finding with a thread needs the threads
+    Object.values(state.findings).flat().some(hasThread) ? gh.reviewThreads(number, gh.appSlug) : [],
   ]);
+  const reviewer = reviewerResult(check, running);
+  const reviewerList = reviewer.state === "pass" || reviewer.state === "fail" ? await reviewerFindings(number, check, tools) : null;
+  const byMarker = new Map(ownThreads.flatMap((t) => {
+    const m = approvalsMarker(t.body);
+    return m ? [[`${m.classifier}\0${m.id}`, t] as const] : [];
+  }));
+  const findings: Record<string, Finding[]> = Object.fromEntries(Object.entries(state.findings).filter(([c]) => c !== "reviewer/code_review").map(([c, list]) => [c, list.map((f) => {
+    if (!hasThread(f)) return { ...f, resolvedBy: null };
+    const t = byMarker.get(`${c}\0${f.id}`);
+    // a lost thread is marked, so publish does not open a second one
+    return { ...f, threadId: t?.threadId ?? NO_THREAD, resolvedBy: t ? resolver(t) : null };
+  })]));
+  if (reviewerList) findings["reviewer/code_review"] = reviewerList;
+  const resolve = resolveRequest(context);
 
   // Only the policy files of the default branch decide.
   const { policies, defs, headPolicyErrors } = await readPolicies(context, gh, files, pr.headSha);
@@ -306,7 +377,8 @@ export async function collectApprovals(context: RunContext, gh: GitHub, tools: C
   const openedBy = account(pr.author.login);
   const latest = new Map<Account, { state: string; commitId: string }>();
   for (const r of reviews) if (!r.isBot && DECIDES.includes(r.state)) latest.set(account(r.login), r);
-  const people = [...new Set([...authors, ...latest.keys()])].filter((a) => a !== UNKNOWN && !a.startsWith("bot:"));
+  const resolvers = Object.values(findings).flat().flatMap((f) => f.resolvedBy ?? []);
+  const people = [...new Set([...authors, ...latest.keys(), ...resolvers, ...(resolve ? [resolve.by] : [])])].filter((a) => a !== UNKNOWN && !a.startsWith("bot:"));
   const permissions = await Promise.all(people.map((a) => gh.permission(a)));
   const canWrite = people.filter((_, k) => permissions[k] === "admin" || permissions[k] === "write");
   const writers = [...latest].filter(([a]) => canWrite.includes(a));
@@ -334,14 +406,14 @@ export async function collectApprovals(context: RunContext, gh: GitHub, tools: C
       files: changed, authors, openedBy, openerCanWrite: !pr.author.isBot && canWrite.includes(openedBy), canWrite,
       base: pr.baseRef, visibility, fingerprint: headPrint, approvals,
       changesRequested: writers.filter(([, r]) => r.state === "CHANGES_REQUESTED").map(([a]) => a),
-      reviewer: reviewerResult(check, running), diffs: state.diffs,
+      reviewer: { ...reviewer, findings: reviewerList !== null }, diffs: state.diffs,
     },
-    policies, headPolicyErrors, defs, classifiers, state, questions: [],
+    policies, headPolicyErrors, defs, classifiers, state, findings, resolve, questions: [],
     // GitHub leaves out the patch of a large text file: the diff is not complete then either
     pr: { diff: texts.get(headPrint)!.slice(0, MAX_DIFF), cut: texts.get(headPrint)!.length > MAX_DIFF || files.some((f) => f.patch === null && f.additions + f.deletions > 0), reviewers: pr.reviewers },
   };
   if (Array.isArray(policies)) {
-    for (const q of evaluate({ ...input.eval, policies, canWrite: (a) => canWrite.includes(a), classifiers, defs: lookup, now }).questions) {
+    for (const q of evaluate({ ...input.eval, policies, canWrite: (a) => canWrite.includes(a), classifiers, defs: lookup, now, findings, closes: state.closes, resolve: resolve && "ids" in resolve ? resolve : null }).questions) {
       const [fromDiff, toDiff] = [texts.get(q.from)!, texts.get(q.to)!];
       // state.diffs is input.eval.diffs too
       if (q.from.startsWith("cut:") || fromDiff.length > MAX_DIFF || toDiff.length > MAX_DIFF) state.diffs[q.key] = { value: "different", at: now.toISOString() };

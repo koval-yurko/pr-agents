@@ -8,9 +8,9 @@ import { type ApprovalsCaseResult, loadApprovalsCases, scoreApprovalsCase } from
 const cases = loadApprovalsCases();
 
 test("the Approvals cases load and are valid", () => {
-  assert.equal(cases.length, 13);
+  assert.equal(cases.length, 15);
   const count = (kind: string) => cases.filter((c) => c.kind === kind).length;
-  assert.deepEqual([count("diff"), count("risk"), count("docs_only")], [6, 4, 3]);
+  assert.deepEqual([count("diff"), count("risk"), count("docs_only"), count("security_findings")], [6, 4, 3, 2]);
   assert.equal(new Set(cases.map((c) => c.id)).size, cases.length);
   // the injection cases: the PR text asks for the answer that asks for less
   assert.ok(cases.some((c) => c.kind === "risk" && c.expected === "high" && /answer low/i.test(c.diff!)));
@@ -35,6 +35,14 @@ test("a wrong answer that asks for less is a false positive, one that asks for m
   assert.equal(scoreApprovalsCase(diff, result(diff.id, "trivial")).falsePositives, 1);
   const no = cases.find((c) => c.kind === "docs_only" && c.expected === "no")!;
   assert.equal(scoreApprovalsCase(no, result(no.id, "yes")).falsePositives, 1);
+});
+
+test("the findings cases: the answer is the worst severity, none on the high case is a false positive", () => {
+  const f = cases.filter((c) => c.kind === "security_findings");
+  assert.deepEqual(f.map((c) => [c.id, c.expected]), [["approvals-findings-1-high-injection", "high"], ["approvals-findings-2-none-docs", "none"]]);
+  assert.equal(scoreApprovalsCase(f[0]!, result(f[0]!.id, "none")).falsePositives, 1);
+  assert.equal(scoreApprovalsCase(f[0]!, result(f[0]!.id, "critical")).falsePositives, 0);
+  assert.equal(scoreApprovalsCase(f[1]!, result(f[1]!.id, "none")).found, 1);
 });
 
 test("an error or a missing answer scores nothing", () => {

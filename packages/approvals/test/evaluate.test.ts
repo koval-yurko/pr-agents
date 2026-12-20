@@ -4,6 +4,7 @@ import { type ChangedFile, type ClassifierResult, type EvalInput, evaluate, type
 import { localizeAccount } from "../src/account.ts";
 import { parsePolicy, type PolicyFile, POLICY_PATH } from "../src/policy.ts";
 import { def } from "./samples.ts";
+import type { Finding } from "../src/findings.ts";
 
 const FP = "fp-now";
 const NOW = new Date("2026-12-16T12:00:00Z");
@@ -47,7 +48,8 @@ const sameIntent = { [`old:${FP}`]: { value: "same_intent" as const, at: ago(60_
 
 const DOCS = { ...def("docs_only", "outputs: { docs_only: { type: criteria, values: [yes, no] } }"), hash: "h" };
 const RISK = { ...def("risk", "outputs: { level: { type: ordinal, values: [low, medium, high] } }"), hash: "r" };
-const lookup = (kind: "repo" | "org", name: string) => (kind !== "repo" ? null : name === "docs_only" ? DOCS : name === "risk" ? RISK : null);
+const SCAN_DEF = { ...def("scan", "tools: [findings]"), hash: "s" };
+const lookup = (kind: "repo" | "org", name: string) => (kind !== "repo" ? null : name === "docs_only" ? DOCS : name === "risk" ? RISK : name === "scan" ? SCAN_DEF : null);
 
 function run(yaml: string, o: Partial<EvalInput> = {}): Outcome {
   const p = parsePolicy(yaml, { classifier: lookup });
@@ -55,7 +57,7 @@ function run(yaml: string, o: Partial<EvalInput> = {}): Outcome {
   return evaluate({
     policies: [{ path: POLICY_PATH, dir: "", kind: "repo", policy: p.policy }], files: [file("src/a.ts")], authors: ["ann"], openedBy: "ann", openerCanWrite: true, canWrite: () => true,
     base: "main", visibility: "private", fingerprint: FP, approvals: [], changesRequested: [],
-    reviewer: { state: "none", severity: null, at: null }, diffs: {}, now: NOW, classifiers: {}, defs: lookup, ...o,
+    reviewer: { state: "none", severity: null, at: null }, diffs: {}, now: NOW, classifiers: {}, defs: lookup, findings: {}, closes: {}, resolve: null, ...o,
   });
 }
 
@@ -280,4 +282,161 @@ test("calls have no duplicates, output null, and keep the reading order across r
 test("a result word that is not a value of the output reads as missing", () => {
   const own = one("{ bot: comments, seats: 1 }", '    if: "repo/risk < high"\n');
   assert.equal(runWith({ "repo/risk()#r": ok({ level: "huge" }) }, own).title, "repo/risk had no result");
+});
+
+// findings and findings.resolution
+const SCAN = "repo/scan()#s";
+const finding = (id: string, more: Partial<Finding> = {}): Finding => ({
+  id, severity: "high", file: "src/a.ts", line: 1, title: `t ${id}`, text: null, open: true, closedBy: null, threadId: `T${id}`, resolvedBy: null, ...more,
+});
+/** 1 of 1 seats, and 1 of 2 while repo/scan has a finding of high or more */
+const scanPolicy = (resolution: string | null, over = "", head = "version: 1\n") =>
+  `${head}rules:\n  - purpose: "Any change"\n    paths: ["**"]\n    verdict: { bot: comments, seats: 1 }\n` +
+  (resolution ? `    findings: { resolution: ${resolution} }\n` : "") +
+  `    override:\n      - { if: "repo/scan.severity >= high", verdict: { bot: comments, seats: 2 }${over} }\n`;
+const scanRun = (resolution: string | null, findings: Finding[], o: Partial<EvalInput> = {}, over = "", head?: string) =>
+  run(scanPolicy(resolution, over, head), { classifiers: { [SCAN]: ok({}) }, findings: { "repo/scan": findings }, ...o });
+const WAIT2 = "Waiting on human review from any person (1/2)";
+const DONE = "Approved: 1 of 1 seats filled";
+const notListed = (id: string, by: string) => ({ id, by, text: `Resolved by ${by}, who is not on the list of this rule` });
+
+test("a person on the list closes a repo/ finding, and .severity goes down", () => {
+  assert.equal(scanRun("[humans]", [finding("f-1")]).title, WAIT2);
+  const o = scanRun("[humans]", [finding("f-1", { resolvedBy: "bob" })]);
+  assert.equal(o.title, DONE);
+  assert.deepEqual(o.closes, [{ id: "f-1", classifier: "repo/scan", by: "bob" }]);
+  assert.deepEqual(o.refused, []);
+});
+test("a person not on the list leaves the finding open and is in refused", () => {
+  const o = scanRun("[carol]", [finding("f-1", { resolvedBy: "bob" })]);
+  assert.equal(o.title, WAIT2);
+  assert.deepEqual(o.closes, []);
+  assert.deepEqual(o.refused, [notListed("f-1", "bob")]);
+  // no list at all: nobody's resolve counts
+  assert.deepEqual(scanRun(null, [finding("f-1", { resolvedBy: "bob" })]).refused, [notListed("f-1", "bob")]);
+  // a person without write access does not count
+  assert.equal(scanRun("[humans]", [finding("f-1", { resolvedBy: "bob" })], { canWrite: (a) => a !== "bob" }).title, WAIT2);
+});
+test("a thread resolved by bot:pr-agents-approvals closes nothing without a stored close", () => {
+  const o = scanRun("[everyone]", [finding("f-1", { resolvedBy: "bot:pr-agents-approvals" })]);
+  assert.equal(o.title, WAIT2);
+  assert.deepEqual([o.closes, o.refused], [[], []]);
+  assert.equal(scanRun("[everyone]", [finding("f-1", { resolvedBy: "bot:pr-agents-approvals" })], { closes: { "f-1": "bob" } }).title, DONE);
+});
+test("a stored close stays when the list changes", () => {
+  const o = scanRun("nobody", [finding("f-1", { resolvedBy: "bob" })], { closes: { "f-1": "bob" } });
+  assert.equal(o.title, DONE);
+  assert.deepEqual([o.closes, o.refused], [[], []]);
+});
+
+const reviewRun = (resolution: string | null, reviewer: EvalInput["reviewer"], findings: Finding[]) =>
+  run(`${REVIEW_POLICY}${resolution ? `    findings: { resolution: ${resolution} }\n` : ""}`, { reviewer, findings: { "reviewer/code_review": findings } });
+const failed = { state: "fail" as const, severity: "high" as const, at: ago(60_000), findings: true };
+test("reviewer/code_review: nobody keeps the check failure after a person resolves an important thread", () => {
+  const o = reviewRun("nobody", failed, [finding("r-1", { resolvedBy: "bob" })]);
+  assert.equal(o.title, WAIT2);
+  assert.deepEqual(o.refused, [notListed("r-1", "bob")]);
+  // on the list, the close makes it a pass
+  const p = reviewRun("[humans]", failed, [finding("r-1", { resolvedBy: "bob" })]);
+  assert.equal(p.title, DONE);
+  assert.deepEqual(p.closes, [{ id: "r-1", classifier: "reviewer/code_review", by: "bob" }]);
+  // the Reviewer's own close counts without a list
+  assert.equal(reviewRun(null, failed, [finding("r-1", { open: false, closedBy: "reviewer" })]).title, DONE);
+});
+test("with no person resolves, the Reviewer findings give the same state as the severity line", () => {
+  const severity = (yaml: string, r: EvalInput["reviewer"], f: Finding[]) => run(yaml, { reviewer: r, findings: { "reviewer/code_review": f } }).title;
+  const sev = `${one("{ bot: comments, seats: 2 }")}    override:\n      - { if: "reviewer/code_review.severity <= minimal", verdict: { bot: comments, seats: 1 } }\n`;
+  const cases: [EvalInput["reviewer"], Finding[]][] = [
+    [{ state: "fail", severity: "high", at: ago(60_000) }, [finding("r-1"), finding("r-2", { severity: "minimal" })]],
+    [{ state: "pass", severity: "minimal", at: ago(60_000) }, [finding("r-2", { severity: "minimal" })]],
+    [{ state: "pass", severity: "none", at: ago(60_000) }, []],
+  ];
+  for (const [r, f] of cases) {
+    for (const yaml of [REVIEW_POLICY, sev]) assert.equal(severity(yaml, { ...r, findings: true }, f), severity(yaml, r, f), JSON.stringify(r));
+  }
+});
+test("an override's findings replaces the rule's list; pass 1 picks the override", () => {
+  // in pass 1 the override wins, so its list decides; in pass 2 the closed finding no longer selects it
+  const o = scanRun("nobody", [finding("f-1", { resolvedBy: "bob" })], {}, ", findings: { resolution: [humans] }");
+  assert.equal(o.title, DONE);
+  assert.deepEqual(o.closes, [{ id: "f-1", classifier: "repo/scan", by: "bob" }]);
+  // and the other way: the override's nobody replaces the rule's humans
+  assert.equal(scanRun("[humans]", [finding("f-1", { resolvedBy: "bob" })], {}, ", findings: { resolution: nobody }").title, WAIT2);
+});
+
+const twoRules = (a: string, b: string, pathsB = '["src/**"]') => `version: 1
+rules:
+  - purpose: "A"
+    paths: ["src/**"]
+    verdict: { bot: comments, seats: 0 }
+    findings: { resolution: ${a} }
+  - purpose: "B"
+    paths: ${pathsB}
+    verdict: { bot: comments, seats: 0 }
+    findings: { resolution: ${b} }
+`;
+const closers = (yaml: string, f: Finding, files = [file("src/a.ts")]) =>
+  run(yaml, { files, classifiers: { [SCAN]: ok({}) }, findings: { "repo/scan": [f] } }).closes.map((c) => c.by);
+test("a finding on a file of 2 rules needs the person on both lists", () => {
+  assert.deepEqual(closers(twoRules("[humans]", "[carol]"), finding("f-1", { resolvedBy: "bob" })), []);
+  assert.deepEqual(closers(twoRules("[humans]", "[carol]"), finding("f-1", { resolvedBy: "carol" })), ["carol"]);
+  // a rule whose map leaves the classifier out has no say
+  assert.deepEqual(closers(twoRules("[humans]", "{ reviewer/code_review: [carol] }"), finding("f-1", { resolvedBy: "bob" })), ["bob"]);
+});
+test("a finding with no file asks every selected rule", () => {
+  const yaml = twoRules("[humans]", "[carol]", '["docs/**"]');
+  const files = [file("src/a.ts"), file("docs/b.md")];
+  assert.deepEqual(closers(yaml, finding("f-1", { file: null, resolvedBy: "bob" }), files), []);
+  assert.deepEqual(closers(yaml, finding("f-1", { file: null, resolvedBy: "carol" }), files), ["carol"]);
+  // on a file only A covers, only A is asked; on a file no rule covers, both are
+  assert.deepEqual(closers(yaml, finding("f-1", { resolvedBy: "bob" }), files), ["bob"]);
+  assert.deepEqual(closers(yaml, finding("f-1", { file: "other/c.ts", resolvedBy: "bob" }), files), []);
+});
+test("finding/severity <= low lets humans close a low finding and not a high one", () => {
+  const sets = '[{ if: "finding/severity <= low", from: [humans] }]';
+  assert.deepEqual(scanRun(sets, [finding("f-1", { severity: "low", resolvedBy: "bob" })]).closes.map((c) => c.id), ["f-1"]);
+  const high = scanRun(sets, [finding("f-1", { resolvedBy: "bob" })]);
+  assert.deepEqual([high.closes, high.refused], [[], [notListed("f-1", "bob")]]);
+});
+test("the resolve request: an unknown ID gets 'is not an open finding of this PR'", () => {
+  const o = scanRun("[humans]", [finding("f-1")], { resolve: { by: "bob", ids: ["f-nope", "f-1"] } });
+  assert.equal(o.title, DONE);
+  assert.deepEqual(o.closes, [{ id: "f-1", classifier: "repo/scan", by: "bob" }]);
+  assert.deepEqual(o.refused, [{ id: "f-nope", by: "bob", text: "f-nope is not an open finding of this PR" }]);
+  // a closed finding is not open either
+  assert.deepEqual(scanRun("[humans]", [finding("f-1")], { closes: { "f-1": "ann" }, resolve: { by: "bob", ids: ["f-1"] } }).refused.map((r) => r.text), ["f-1 is not an open finding of this PR"]);
+  const refused = scanRun("[carol]", [finding("f-1")], { resolve: { by: "bob", ids: ["f-1"] } });
+  assert.deepEqual(refused.refused, [{ id: "f-1", by: "bob", text: "@bob is not on the list for repo/scan" }]);
+  assert.equal(refused.title, WAIT2);
+});
+test("observe mode: the resolve request closes nothing", () => {
+  const o = scanRun("[humans]", [finding("f-1")], { resolve: { by: "bob", ids: ["f-1"] } }, "", "version: 1\nmode: observe\n");
+  assert.deepEqual(o.closes, []);
+  assert.deepEqual(o.refused.map((r) => [r.by, r.text]), [["bob", "Approvals is in observe mode, so `@pr-agents resolve` closes nothing."]]);
+  assert.match(o.title, /^\(observe mode\) Would wait/);
+});
+test(".severity is missing when the call has no ok result", () => {
+  const own = one("{ bot: comments, seats: 1 }", '    if: "repo/scan.severity <= low"\n');
+  assert.match(runWith({}, own).title, /had no result/);
+  assert.match(runWith({ [SCAN]: status("error") }, own).title, /had no result/);
+  assert.equal(runWith({ [SCAN]: ok({}) }, own).title, DONE);
+  assert.match(runWith({ [SCAN]: ok({}) }, own, { findings: { "repo/scan": [finding("f-1")] } }).title, /No rule applies/);
+});
+const STOPPED = "Approvals stopped early in this run, so `@pr-agents resolve` closes nothing. Write it again later.";
+test("changes requested: the resolve request is refused for each ID, and nothing closes", () => {
+  const o = scanRun("[humans]", [finding("f-1", { resolvedBy: "bob" })], { changesRequested: ["carol"], resolve: { by: "bob", ids: ["f-1", "f-2"] } });
+  assert.equal(o.title, "Changes requested by carol");
+  assert.deepEqual(o.closes, []);
+  assert.deepEqual(o.refused, [{ id: "f-1", by: "bob", text: STOPPED }, { id: "f-2", by: "bob", text: STOPPED }]);
+});
+test("a change too large: the resolve request is refused, and nothing closes", () => {
+  const files = Array.from({ length: 2001 }, (_, k) => file(`src/${k}.ts`));
+  const o = scanRun("[humans]", [finding("f-1")], { files, resolve: { by: "bob", ids: ["f-1"] } });
+  assert.equal(o.title, "Change too large to evaluate");
+  assert.deepEqual([o.closes, o.refused], [[], [{ id: "f-1", by: "bob", text: STOPPED }]]);
+});
+test("a thread resolved by unknown (a deleted account) is skipped like a bot's", () => {
+  const o = scanRun("[everyone]", [finding("f-1", { resolvedBy: "unknown" })]);
+  assert.equal(o.title, WAIT2);
+  assert.deepEqual([o.closes, o.refused], [[], []]);
 });

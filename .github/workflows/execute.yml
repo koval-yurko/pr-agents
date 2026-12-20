@@ -194,7 +194,7 @@ jobs:
       # Only the calls that resolve review threads use this token. GitHub asks for contents: write there.
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: resolve
-        if: inputs.agent == 'reviewer'
+        if: inputs.agent == 'reviewer' || inputs.agent == 'approvals'
         continue-on-error: true # without this permission the threads stay open, and the review still works
         with:
           client-id: ${{ inputs.app_id }} # the App ID works here too

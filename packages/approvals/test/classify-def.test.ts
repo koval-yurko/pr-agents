@@ -30,7 +30,7 @@ test("refusals", () => {
   assert.match(errs(`outputs: { severity: { type: criteria, values: [a] } }`), /severity/);
   for (const k of ["comment", "labels", "reviewers"]) assert.match(errs(`outputs: { ${k}: { type: criteria, values: [a] } }`), /output names comment, labels, reviewers are refused/);
   assert.match(errs(`outputs: { x: { type: criteria, values: [error] } }`), /error/);
-  assert.match(errs(`tools: [findings]`), /findings is not available yet/);
+  assert.match(errs(`tools: [findings, reviewers]`), /the tools findings and reviewers cannot be together/);
   assert.match(errs(`budget: { cost: 0 }`), /zero/i);
   assert.match(errs(`model: gpt-9`), /model/);
   assert.match(errs(``, { promptMd: "y" }), /not both/);
@@ -82,4 +82,10 @@ test("resolveModel", () => {
   assert.deepEqual(resolveModel("opus"), { model: "claude-opus-5-5" });
   assert.deepEqual(resolveModel("claude-fable-5-2"), { model: "claude-fable-5-2" });
   assert.equal(resolveModel("gpt-9"), null);
+});
+
+test("a def with tools [findings] and no outputs parses", () => {
+  const r = run(`tools: [findings]`);
+  assert.ok(r.ok);
+  if (r.ok) assert.deepEqual(r.def.tools, ["findings"]);
 });

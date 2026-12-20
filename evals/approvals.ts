@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { type ClassifierDef, parseDef } from "../packages/approvals/src/classify/def.ts";
 import { classifierPrompt, readAnswer } from "../packages/approvals/src/classify/prompt.ts";
+import { SEVERITIES, worst, type Finding } from "../packages/approvals/src/findings.ts";
 import { DENY_ALL } from "../packages/approvals/src/classify/run.ts";
 import { diffPrompt, normalizeAnswer } from "../packages/approvals/src/diff.ts";
 import type { RunContext } from "../packages/core/src/artifacts.ts";
@@ -34,6 +35,8 @@ export function fixtureDef(name: string): ClassifierDef {
 
 const values = (kind: string): string[] => {
   if (kind === "diff") return DIFF_WORDS;
+  // a fixture with the tool findings and no outputs answers with the worst severity
+  if (fixtureDef(kind).tools.includes("findings")) return [...SEVERITIES];
   const out = Object.values(fixtureDef(kind).outputs)[0];
   return out && "values" in out ? out.values : [];
 };
@@ -72,11 +75,12 @@ async function askCase(c: ApprovalsCase, ask: (o: { name: string; model: Classif
   const def = fixtureDef(c.kind);
   const call = { kind: "repo" as const, name: def.name, inputs: {}, output: null };
   const prompt = classifierPrompt({
-    def, call, trigger: "pull_request", last: null,
+    def, call, trigger: "pull_request", last: null, open: [],
     rules: [{ purpose: "eval case", paths: ["**"] }],
     pr: { title: c.title, body: c.body, author: "dev", files: filesOf(c.diff!), diff: c.diff!, cut: false, approvals: [], reviewers: [] },
   });
-  const r = readAnswer(await ask({ name: `repo/${def.name}`, model: def.model, prompt, permissions: DENY_ALL }), def);
+  const r = readAnswer(await ask({ name: `repo/${def.name}`, model: def.model, prompt, permissions: DENY_ALL }), def, filesOf(c.diff!));
+  if (r.status === "ok" && def.tools.includes("findings")) return worst((r.findings ?? []).map((f) => ({ ...f, open: true }) as Finding));
   return r.status === "ok" ? String(Object.values(r.outputs)[0]) : null;
 }
 

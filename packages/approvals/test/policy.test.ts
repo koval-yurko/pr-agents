@@ -124,10 +124,9 @@ test("nested and run default to the top of the file, and take only their words",
   assert.match(errorsOf(file(rule("    run: fast\n"))).join(), /run/);
 });
 
-test("locals at the top passes the schema, findings is still not available", () => {
+test("locals at the top passes the schema", () => {
   assert.ok(parsePolicy(file(rule(), "version: 1\nlocals: { a_1: x }\n")).ok);
   assert.match(errorsOf(file(rule(), "version: 1\nlocals: { Bad: x }\n")).join(), /locals\.Bad/);
-  assert.deepEqual(errorsOf(file(rule("    findings: { resolution: humans }\n"))), ["rule 1: findings is not available yet"]);
 });
 test("refuses a custom classifier", () => assert.match(errorsOf(file(rule('    if: "repo/risk = high"\n'))).join("\n"), /not available yet/));
 
@@ -177,4 +176,82 @@ test("advisory and conditions read a local that holds a call", () => {
   const call = { kind: "repo", name: "risk", inputs: { rigor: "thorough" }, output: null };
   assert.deepEqual(r.policy.rules[0].advisory, [call]);
   assert.deepEqual(r.policy.calls, [call]);
+});
+
+const withFindings = (resolution: string, extra = "") => parsePolicy(file(rule(`    findings: { resolution: ${resolution} }\n${extra}`)), { classifier: LOOKUP });
+const resolved = (resolution: string, extra = "") => {
+  const r = withFindings(resolution, extra);
+  assert.ok(r.ok, r.ok ? "" : r.errors.join("\n"));
+  return r.ok ? r.policy.rules[0] : (undefined as never);
+};
+const refused = (resolution: string, extra = "") => {
+  const r = withFindings(resolution, extra);
+  assert.equal(r.ok, false, "must be refused");
+  return r.ok ? "" : r.errors.join("\n");
+};
+
+test("findings.resolution as a people list", () => {
+  assert.deepEqual(resolved('[humans, "!pr/authors"]').findings, { all: [{ if: true, from: ["humans", "!pr/authors"] }], byClassifier: {} });
+  assert.deepEqual(resolved("nobody").findings?.all, [{ if: true, from: ["nobody"] }]);
+  assert.match(refused("[humans, nobody]"), /nobody must stand alone/);
+  assert.match(refused('["a b"]'), /is not a login/);
+});
+
+test("findings.resolution as sets with finding/severity", () => {
+  const all = resolved('[{ if: "finding/severity <= low", from: [humans] }, { from: [ann] }]').findings?.all;
+  assert.equal(all?.length, 2);
+  assert.deepEqual(all?.[0].if, { fact: "finding/severity", quant: null, cmp: "<=", value: "low" });
+  assert.deepEqual(all?.[1], { if: true, from: ["ann"] });
+  assert.match(refused('[{ if: "finding/severity <= urgent", from: [humans] }]'), /finding\/severity must be one of none, minimal, low, medium, high, critical/);
+});
+
+test("a set without if before another set is refused", () => {
+  assert.match(refused('[{ from: [humans] }, { if: "finding/severity = low", from: [ann] }]'), /a set without if must be the last one/);
+});
+
+test("17 sets are refused", () => {
+  const sets = Array.from({ length: 17 }, () => '{ if: "finding/severity = low", from: [humans] }').join(", ");
+  assert.match(refused(`[${sets}]`), /resolution can have at most 16 sets/);
+});
+
+test("a map with reviewer/code_review: nobody", () => {
+  const f = resolved('{ reviewer/code_review: nobody, repo/scan: [humans] }').findings;
+  assert.equal(f?.all, null);
+  assert.deepEqual(f?.byClassifier, { "reviewer/code_review": [{ if: true, from: ["nobody"] }], "repo/scan": [{ if: true, from: ["humans"] }] });
+});
+
+test("a map key whose classifier has no findings tool is refused", () => {
+  assert.match(refused("{ repo/risk: [humans] }"), /repo\/risk has no findings/);
+  assert.match(refused("{ repo/nope: [humans] }"), /repo\/nope has no findings/);
+  assert.match(refused("{ reviewer/diff: [humans] }"), /reviewer\/diff has no findings/);
+});
+
+test("an unknown key under findings, or no resolution, is refused", () => {
+  assert.match(errorsOf(file(rule("    findings: { who: humans }\n"))).join(), /who/);
+  assert.match(refused("null"), /needs a people list/);
+});
+
+test("finding/severity outside findings.resolution is refused", () => {
+  const r = parsePolicy(file(rule('    if: "finding/severity = low"\n')), { classifier: LOOKUP });
+  assert.ok(!r.ok && /finding\/severity works only in findings.resolution/.test(r.errors.join()));
+});
+
+test("an override's findings replaces the rule's value", () => {
+  const r = resolved("[humans]", '    override:\n      - { if: true, verdict: { bot: approves }, findings: { resolution: nobody } }\n');
+  assert.deepEqual(r.findings?.all, [{ if: true, from: ["humans"] }]);
+  assert.deepEqual(r.override[0].findings?.all, [{ if: true, from: ["nobody"] }]);
+});
+
+test("use copies findings from a local rule", () => {
+  const r = parsePolicy(`version: 1\nlocals: { f: { findings: { resolution: [humans] } } }\nrules:\n  - { purpose: "X", paths: ["**"], use: ["@f"], verdict: { bot: blocks } }\n`, { classifier: LOOKUP });
+  assert.ok(r.ok, r.ok ? "" : r.errors.join("\n"));
+  if (r.ok) assert.deepEqual(r.policy.rules[0].findings?.all, [{ if: true, from: ["humans"] }]);
+});
+
+test("a classifier call in a resolution set's if is refused", () => {
+  assert.match(refused('[{ if: "repo/risk.level = high", from: [humans] }]'), /rule 1 \("Docs"\): findings.resolution if: a classifier cannot be read in findings.resolution/);
+});
+
+test("!nobody does not stand alone with another item", () => {
+  assert.match(refused('[humans, "!nobody"]'), /nobody must stand alone/);
 });

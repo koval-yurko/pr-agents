@@ -8,10 +8,10 @@ import type { ApprovalsState } from "../src/approvals.ts";
 import { overrideWarnings, renderCheck, renderComment } from "../src/approvals-render.ts";
 import { decodeState } from "../src/state.ts";
 
-const state: ApprovalsState = { v: 1, record: { head: "a", pushers: ["ann"], gap: false }, diffs: {}, commentId: 5, classifiers: {}, tools: {} };
+const state: ApprovalsState = { v: 1, record: { head: "a", pushers: ["ann"], gap: false }, diffs: {}, commentId: 5, classifiers: {}, tools: {}, findings: {}, closes: {} };
 const outcome = (over: Partial<Outcome> = {}): Outcome => ({
   conclusion: "failure", title: "No rule applies to src/a.ts", lines: ["No rule applies to src/a.ts"], rules: ["Any change"],
-  seats: { asked: 0, filled: 0 }, questions: [], calls: [], selected: [], advisory: [], ...over,
+  seats: { asked: 0, filled: 0 }, questions: [], calls: [], selected: [], matched: [], advisory: [], closes: [], refused: [], ...over,
 });
 
 test("the check text stays under the limit with 2,000 file names and keeps the state", () => {
@@ -71,4 +71,14 @@ test("an override on = error that asks for less gets a warning", () => {
   assert.match(overrideWarnings(file('{ if: "repo/x = error", verdict: { bot: comments, seats: 0 } }', "{ bot: blocks }"))[0]!, /Any change/);
   assert.deepEqual(overrideWarnings(file('{ if: "repo/x = error", verdict: { bot: comments, seats: 3 } }')), []);
   assert.deepEqual(overrideWarnings(file('{ if: "repo/x = yes", verdict: { bot: comments, seats: 0 } }')), []);
+});
+
+test("the comment shows the findings section with plain text", () => {
+  const notes = { lines: [], notes: [], findings: ["f-1a2b3c4d [high] SQL @octocat <!-- x -->", "f-11111111: Resolved by carl, who is not on the list of this rule"] };
+  const comment = renderComment(outcome(), null, notes);
+  // without the escapes of plainText
+  assert.match(comment.replace(/[\\\u200b]/g, ""), /\*\*Findings:\*\*\n- f-1a2b3c4d \[high\] SQL/);
+  assert.match(comment, /- f-11111111: Resolved by carl, who is not on the list of this rule/);
+  assert.doesNotMatch(comment, /@octocat|<!--/);
+  assert.doesNotMatch(renderComment(outcome(), null, { lines: [], notes: [] }), /Findings/);
 });

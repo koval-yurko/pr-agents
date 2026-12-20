@@ -53,3 +53,13 @@ test("each listed command is one that the parser knows", () => {
 test("the help of fix names the instruction", () => {
   assert.equal(COMMAND_LIST.find((c) => c.name === "fix")!.help, "start the Steward on this PR; add an instruction to steer it");
 });
+
+test("parseComment reads '@pr-agents resolve f-1a2b3c4d abcdef012345' with its arg", () => {
+  assert.deepEqual(parseComment("@pr-agents resolve f-1a2b3c4d abcdef012345"), cmd("resolve", "approvals", "f-1a2b3c4d abcdef012345"));
+  assert.deepEqual(parseComment("@pr-agents Resolve f-1a2b3c4d, f-00000000\nmore"), cmd("resolve", "approvals", "f-1a2b3c4d, f-00000000"));
+});
+
+test("parseComment no longer maps a synonym to resolve without an arg", () => {
+  assert.deepEqual(parseComment("@pr-agents please resolve"), unknown("please resolve"));
+  assert.deepEqual(parseComment("@pr-agents do the resolve"), unknown("do the resolve"));
+});

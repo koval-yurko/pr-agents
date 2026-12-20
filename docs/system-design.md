@@ -63,7 +63,7 @@ pr-agents/
 | --- | --- | --- |
 | `pr-agents-reviewer[bot]` | contents R/W (only to resolve review threads), pull requests R/W, issues R/W, checks R/W | Reviewer posts, Reviewer check run |
 | `pr-agents-steward[bot]` | contents R/W, pull requests R/W, issues R/W, checks R, statuses R, actions R/W | Pushes, labels, re-runs, learned-rule PRs (Proposal) |
-| `pr-agents-approvals[bot]` | contents R, pull requests R/W, issues R/W, checks R/W | Approvals check, comment, review |
+| `pr-agents-approvals[bot]` | contents R/W (only to resolve review threads), pull requests R/W, issues R/W, checks R/W | Approvals check, comment, review, finding threads |
 
 | Secret | Job that may read it |
 | --- | --- |
@@ -220,6 +220,7 @@ flowchart LR
 ```
 
 - **The decision is code.** The policy parser, validator and evaluator are deterministic TypeScript in `packages/approvals`. In epic Approvals MVP the `agent` job only answers the question `reviewer/diff`, with a model, when a rule under `reuse` needs it. In epic Approvals complete, custom classifiers also use it: the `agent` job asks them in rounds, in the order of `run` (`sequential` or `parallel`), then `publish` evaluates again. Each session has a read-only `code` tool or none, and its own budget and deadline. Classifier output is data that the evaluator reads. Definitions come from the default branch (Approvals: custom classifiers). `publish` checks each tool request (comment, labels, reviewers) against the definition and the hard limits, in enforce mode and not on a fork.
+- **Findings and resolve.** A classifier with the tool `findings` reports findings with a severity. `publish` checks each finding against the definition and the hard limits, gives it an ID `f-<8 hex characters>` and, in enforce mode on a PR from the same repo, opens a review thread for it (at most 16 open threads for each classifier; a finding with a file and no line gets none). `collect` reads the threads and the command `@pr-agents resolve`, and the evaluator decides who may close a finding from `findings.resolution` (a person with write access only; a bot or an App never). The step `resolve` of `publish` in `.github/workflows/execute.yml` makes the token with `contents: write` for the Reviewer and for Approvals, and only the calls that resolve a thread use it. When the evaluator stops early ("Change too large" or "Changes requested"), a resolve request closes nothing. Observe mode and fork PRs write no thread.
 - **Merge gate (merge-gate spike).** GitHub does not count App approvals. The required check `PR Agents Approvals`, pinned to the Approvals App, is the gate (Approvals: recommended ruleset). The bot's approving review is for information.
 - **Bot PRs.** Approvals also runs automatically on bot PRs from the same repo, so the required check always arrives. The normal policy decides, and a bot never fills a seat (Approvals: bot PRs). A run that Dependabot starts reads its keys from the Dependabot secrets of the repo.
 - **Policy changes in a PR** are validated only (Approvals: policy file, validation); the evaluator always uses the default-branch policy.
@@ -261,6 +262,8 @@ flowchart LR
 For the Reviewer, the findings live in review threads. The marker holds only the findings that have no thread.
 
 Check run output has a size limit (65,535 characters per text field), so the marker holds IDs, SHAs and counts, not finding bodies.
+
+The Approvals marker also holds the findings of its classifiers (`findings`) and the closes that a person with write access made (`closes`). A close stays in the marker, so a later change of the list or of the access does not open the finding again. When the marker is too big, `publish` drops, oldest first: the closed findings, the results of advisory and unnamed calls, the texts of open findings, the oldest results, and last the open findings that have no thread. The table `approvals_decisions` keeps the findings without their texts in the column `classifiers`.
 
 ### 7.2 Outcome store (Supabase)
 

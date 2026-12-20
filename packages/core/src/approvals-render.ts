@@ -34,6 +34,8 @@ function bullets(lines: string[], space: number): string[] {
 export interface ClassifierNotes {
   lines: string[];
   notes: string[];
+  /** the open findings and the refused thread resolves; the model text in them is untrusted */
+  findings?: string[];
 }
 
 function parts(o: Outcome, headPolicyErrors: string[] | null, lines: string[], c?: ClassifierNotes): string[] {
@@ -41,6 +43,7 @@ function parts(o: Outcome, headPolicyErrors: string[] | null, lines: string[], c
     ...(lines.length ? ["", ...lines] : []),
     ...(o.rules.length ? ["", "**Rules that decided:**", ...bullets(o.rules, 10_000)] : []),
     ...(c?.lines.length ? ["", "**Classifiers:**", ...bullets(c.lines, 5_000)] : []),
+    ...(c?.findings?.length ? ["", "**Findings:**", ...bullets(c.findings, 10_000)] : []),
     ...(o.advisory.length ? ["", "### Advisory classifiers (not counted toward this verdict)", "", ...bullets(o.advisory, 5_000)] : []),
     ...(c?.notes.length ? ["", "**Notes:**", ...bullets(c.notes, 5_000)] : []),
     ...(headPolicyErrors ? ["", "### Policy files in this change", "",

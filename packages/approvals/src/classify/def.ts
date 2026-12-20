@@ -5,7 +5,7 @@ import { MODELS, type ModelChoice } from "../../../core/src/config.ts";
 
 export type Output = { type: "criteria" | "ordinal"; values: string[]; description?: string } | { type: "numeric"; min: number; max: number; description?: string };
 export type Input = { values: string[]; default: string } | { min: number; max: number; default: number };
-export type Tool = "code" | "comment" | "labels" | "reviewers";
+export type Tool = "code" | "comment" | "labels" | "reviewers" | "findings";
 /** 1 classifier call that a policy names. `inputs` holds every input, defaults filled in. */
 export interface Call {
   kind: "repo" | "org";
@@ -33,7 +33,7 @@ const MAX_TIME = 3600;
 const DEFAULT_TIME = 600;
 const DEFAULT_COST = 0.25;
 const RESERVED_WORDS = ["true", "false", "error", "incomplete", "complete"];
-const TOOLS = ["code", "comment", "labels", "reviewers"];
+const TOOLS = ["code", "comment", "labels", "reviewers", "findings"];
 const TOOL_KEYS = ["comment", "labels", "reviewers"];
 const word = /^[a-z0-9_]+$/;
 
@@ -83,8 +83,8 @@ const defSchema = z.strictObject({
     .array(z.string())
     .superRefine((t, ctx) => {
       if (new Set(t).size !== t.length) ctx.addIssue({ code: "custom", message: "a tool is named twice" });
-      for (const x of t) if (x === "findings") ctx.addIssue({ code: "custom", message: "findings is not available yet" });
-      else if (!TOOLS.includes(x)) ctx.addIssue({ code: "custom", message: `unknown tool ${x}` });
+      for (const x of t) if (!TOOLS.includes(x)) ctx.addIssue({ code: "custom", message: `unknown tool ${x}` });
+      if (t.includes("findings") && t.includes("reviewers")) ctx.addIssue({ code: "custom", message: "the tools findings and reviewers cannot be together" });
     })
     .optional(),
   budget: z.strictObject({ time: positive("time").refine(Number.isInteger, { error: "time is in whole seconds" }).optional(), cost: positive("cost").optional() }).optional(),

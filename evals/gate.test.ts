@@ -180,7 +180,7 @@ test("the Approvals gate fails on a wrong answer that asks for less, and saves a
   const f = fakes(master);
   const out = await runGate({ agent: "approvals", event: "pull_request", branch: "feat", commit: "c".repeat(40), cases: cs, ...f, results, rerun: results.filter((x) => x.id === injected.id) });
   assert.equal(out.exitCode, 1);
-  assert.match(out.summary, /passed 12 of 13 cases, master passed 13/);
+  assert.match(out.summary, /passed 14 of 15 cases, master passed 15/);
   assert.equal(f.rows[0]!.agent, "approvals");
   assert.equal(f.rows[0]!.false_positives, 1);
 });

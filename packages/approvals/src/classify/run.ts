@@ -3,6 +3,7 @@ import type { RunContext } from "../../../core/src/artifacts.ts";
 import { cleanCheckout } from "../../../core/src/checkout.ts";
 import { BudgetReached, CapReached, type PermissionRule, type Runner, TimeReached } from "../../../core/src/opencode.ts";
 import { type ClassifierResult, evaluate, type Outcome } from "../evaluate.ts";
+import { mergeAnswer } from "../findings.ts";
 import { callsOf } from "../policy.ts";
 import { type Call, callId, callKey } from "./def.ts";
 import { defLookup, findKey } from "./lookup.ts";
@@ -38,6 +39,8 @@ export async function runClassifiers(context: RunContext, oc: Runner, now: Date,
   const lookup = defLookup(defs);
   const results: Record<string, ClassifierResult> = { ...input.classifiers };
   const out: Answer[] = [];
+  // the answers merged as publish merges them, so the same calls are asked
+  const findings = structuredClone(input.findings);
   const pr = {
     title: context.pr.title, body: context.pr.body, author: context.pr.author, files: ev.files.map((f) => f.path), diff: input.pr.diff, cut: input.pr.cut,
     approvals: [...new Set(ev.approvals.filter((a) => a.fingerprint === ev.fingerprint).map((a) => a.by))], reviewers: input.pr.reviewers,
@@ -64,6 +67,7 @@ export async function runClassifiers(context: RunContext, oc: Runner, now: Date,
     const code = def.tools.includes("code");
     if (code && !cleaned) (cleanCheckout(dir, { classifier: true }), (cleaned = true));
     const last = input.state.classifiers[key];
+    const open = (input.state.findings[`${call.kind}/${def.name}`] ?? []).filter((f) => f.open);
     const before = oc.costUsd();
     // shortcut: the cost is the run cost while the session ran, so parallel sessions count each other; exact needs a cost from Runner.ask
     const cost = () => Math.max(0, oc.costUsd() - before);
@@ -74,9 +78,10 @@ export async function runClassifiers(context: RunContext, oc: Runner, now: Date,
         prompt: classifierPrompt({
           def, call, pr, trigger, rules: rules.map((r) => ({ purpose: r.purpose, paths: r.paths })),
           last: last ? { status: last.status, outputs: last.outputs, at: last.at } : null,
+          open: open.map(({ id, severity, file, title }) => ({ id, severity, file, title })),
         }),
       });
-      return { ...none, ...readAnswer(text, def), costUsd: cost() };
+      return { ...none, ...readAnswer(text, def, pr.files, open.map((f) => f.id)), costUsd: cost() };
     } catch (e) {
       if (e instanceof CapReached) return ((capped = true), null);
       return { ...none, status: e instanceof BudgetReached || e instanceof TimeReached ? "incomplete" : "error", costUsd: cost() };
@@ -84,7 +89,8 @@ export async function runClassifiers(context: RunContext, oc: Runner, now: Date,
   };
 
   for (let round = 0; round < MAX_ROUNDS && !capped && Date.now() < deadline; round++) {
-    const o = evaluate({ ...ev, policies, canWrite: (a) => ev.canWrite.includes(a), classifiers: results, defs: lookup, now });
+    const o = evaluate({ ...ev, policies, canWrite: (a) => ev.canWrite.includes(a), classifiers: results, defs: lookup, now,
+      findings, closes: input.state.closes, resolve: input.resolve && "ids" in input.resolve ? input.resolve : null });
     selected = o.selected;
     // round 1 also asks the advisory calls and every call of a rule with run: parallel
     const upfront = round > 0 ? [] : selected.flatMap(({ rule, dir: d }) =>
@@ -98,6 +104,7 @@ export async function runClassifiers(context: RunContext, oc: Runner, now: Date,
       if (!a) continue;
       out.push(a);
       results[a.key] = { status: a.status, outputs: a.outputs, at: now.toISOString() };
+      if (a.status === "ok") mergeAnswer(findings, a.key.slice(0, a.key.indexOf("(")), a, input.state.closes);
     }
   }
   return capped ? out.map((a) => ({ ...a, capReached: true })) : out;

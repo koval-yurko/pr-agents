@@ -62,6 +62,8 @@ export const contextPr = (pr: PrData): RunContext["pr"] => ({
 
 export interface Thread {
   threadId: string; commentId: number; path: string; line: number; isResolved: boolean; body: string;
+  /** who resolved the thread; null when it is open or GitHub does not say */
+  resolvedBy: { login: string; isBot: boolean } | null;
   reactions: { githubId: string; login: string; isBot: boolean; value: "up" | "down" }[];
   replies: { githubId: string; login: string; isBot: boolean; body: string }[];
 }
@@ -75,7 +77,7 @@ export class InvalidReviewComment extends Error {}
 const THREADS_QUERY = `query($owner: String!, $repo: String!, $pr: Int!, $cursor: String) {
   repository(owner: $owner, name: $repo) { pullRequest(number: $pr) { reviewThreads(first: 40, after: $cursor) {
     pageInfo { hasNextPage endCursor }
-    nodes { id isResolved path line originalLine comments(first: 100) { nodes {
+    nodes { id isResolved resolvedBy { __typename login } path line originalLine comments(first: 100) { nodes {
       id databaseId body author { __typename login }
       reactions(first: 100) { nodes { id content user { __typename login } } }
     } } }
@@ -105,7 +107,7 @@ const FORCE_PUSH_QUERY = `query($owner: String!, $repo: String!, $pr: Int!) {
 
 interface GqlActor { __typename: string; login: string }
 interface GqlThread {
-  id: string; isResolved: boolean; path: string; line: number | null; originalLine: number | null;
+  id: string; isResolved: boolean; resolvedBy?: GqlActor | null; path: string; line: number | null; originalLine: number | null;
   comments: { nodes: { id: string; databaseId: number; body: string; author: GqlActor | null;
     reactions: { nodes: { id: string; content: string; user: GqlActor | null }[] } }[] };
 }
@@ -365,7 +367,7 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
           if (first?.author?.__typename !== "Bot" || first.author.login !== appSlug) continue;
           threads.push({
             threadId: t.id, commentId: first.databaseId, path: t.path, line: t.line ?? t.originalLine ?? 0,
-            isResolved: t.isResolved, body: first.body,
+            isResolved: t.isResolved, resolvedBy: t.resolvedBy ? { login: t.resolvedBy.login, isBot: t.resolvedBy.__typename === "Bot" } : null, body: first.body,
             reactions: first.reactions.nodes.flatMap((r) => {
               const value = r.content === "THUMBS_UP" ? "up" : r.content === "THUMBS_DOWN" ? "down" : null;
               return value && r.user ? [{ githubId: r.id, login: r.user.login, isBot: r.user.__typename === "Bot", value }] : [];
@@ -552,10 +554,10 @@ export function openGitHub(token: string, fullName: string, appId: number, fetch
     },
 
     /** The newest check of the Reviewer App on the commit. */
-    async reviewerCheck(sha: string, reviewerAppId: number): Promise<{ status: string; conclusion: string | null; title: string; text: string; completedAt: string | null } | null> {
+    async reviewerCheck(sha: string, reviewerAppId: number): Promise<{ status: string; conclusion: string | null; title: string; text: string; completedAt: string | null; slug: string } | null> {
       const runs = await api.paginate(api.rest.checks.listForRef, { owner, repo, ref: sha, check_name: AGENTS.reviewer.checkName!, filter: "all", per_page: 100 });
       const c = runs.filter((r) => r.app?.id === reviewerAppId).sort((a, b) => b.id - a.id)[0];
-      return c ? { status: c.status, conclusion: c.conclusion, title: c.output.title ?? "", text: c.output.text ?? "", completedAt: c.completed_at } : null;
+      return c ? { status: c.status, conclusion: c.conclusion, title: c.output.title ?? "", text: c.output.text ?? "", completedAt: c.completed_at, slug: c.app?.slug ?? "" } : null;
     },
 
     /** A Reviewer job of the thin workflow runs on the commit. `reviewer / prepare` alone does not count: it runs on each event and most often skips. */
