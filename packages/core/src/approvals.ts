@@ -21,7 +21,7 @@ export interface ApprovalsState {
   findings: Record<string, Finding[]>;
   /** finding ID to what closed it, for the IDs the evaluator closed */
   closes: Record<string, string>;
-  /** the head commits seen, newest last, at most 50 */
+  /** the head commits seen, newest last; the writer keeps 50, the schema does not cap it */
   seen: { sha: string; at: string }[];
   /** the approving review: `id` is the live one, `heldKey` is set only after a person dismissed it */
   review: { id: number | null; runId: string; heldKey: string | null } | null;
@@ -55,7 +55,7 @@ export const approvalsStateSchema = z.strictObject({
   tools: z.record(z.string(), z.strictObject({ commentId: z.number().nullable(), labels: z.array(z.string()), reviewers: z.array(z.string()) })).default({}),
   findings: z.record(z.string(), z.array(stateFindingSchema)).default({}),
   closes: z.record(z.string(), z.string()).default({}),
-  seen: z.array(z.strictObject({ sha: z.string(), at: z.string() })).max(50).default([]),
+  seen: z.array(z.strictObject({ sha: z.string(), at: z.string() })).default([]),
   review: z.strictObject({ id: z.number().nullable(), runId: z.string(), heldKey: z.string().nullable() }).nullable().default(null),
 });
 

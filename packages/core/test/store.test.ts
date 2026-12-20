@@ -354,4 +354,5 @@ test("markDismissed sets dismissed_at only where it is null, and gives false wit
   assert.equal(await openStore(none, "key").markDismissed("r1", "x"), false);
   const down = await fakeSupabase(t, (_req, _body, res) => json(res, 500, { message: "x" }));
   assert.equal(await openStore(down, "key").markDismissed("r1", "x"), false);
+  assert.equal(await openStore("", "").markDismissed("r1", "x"), false);
 });

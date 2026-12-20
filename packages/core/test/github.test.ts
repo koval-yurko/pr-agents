@@ -655,7 +655,7 @@ test("a failed protection call means not protected", async () => {
 });
 
 test("issueComments maps the API, and approveReview sends APPROVE with the commit and gives the review ID", async () => {
-  const { gh } = fake({
+  const { gh, calls } = fake({
     "GET /repos/o/r/issues/7/comments?per_page=100": { body: [
       { id: 1, node_id: "N1", user: { login: "bot[bot]", type: "Bot" }, body: "x", created_at: "c", updated_at: "u" },
       { id: 2, node_id: "N2", user: { login: "bob", type: "User" }, body: null, created_at: "c2", updated_at: "u2" }] },
@@ -666,5 +666,7 @@ test("issueComments maps the API, and approveReview sends APPROVE with the commi
     { id: 1, nodeId: "N1", login: "bot[bot]", isBot: true, body: "x", createdAt: "c", updatedAt: "u" },
     { id: 2, nodeId: "N2", login: "bob", isBot: false, body: "", createdAt: "c2", updatedAt: "u2" }]);
   assert.equal(await gh.approveReview(7, "h", "b"), 99);
+  assert.deepEqual(calls.find((c) => c.key === "POST /repos/o/r/pulls/7/reviews")!.body, { commit_id: "h", event: "APPROVE", body: "b" });
   await gh.dismissReview(7, 99, "m");
+  assert.deepEqual(calls.find((c) => c.key.startsWith("PUT "))!.body, { message: "m" });
 });
