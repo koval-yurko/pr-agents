@@ -18,7 +18,7 @@ const ID1 = "a".repeat(12);
 const ID2 = "b".repeat(12);
 
 const thread = (over: Partial<Thread> = {}): Thread => ({
-  threadId: "T1", commentId: 10, path: "src/a.ts", line: 5, isResolved: false,
+  threadId: "T1", commentId: 10, path: "src/a.ts", line: 5, isResolved: false, resolvedBy: null,
   body: `**Null deref**\n\nThe value can be null.\n\n${marker(ID1)}`, reactions: [], replies: [], ...over,
 });
 const state = (findings: CheckFinding[] = []): ReviewState => ({

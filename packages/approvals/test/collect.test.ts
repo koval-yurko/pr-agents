@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { approvalsInputSchema, approvalsNoticeSchema } from "../../core/src/approvals.ts";
-import type { GitHub, PrData } from "../../core/src/github.ts";
+import { approvalsInputSchema, approvalsNoticeSchema, approvalsStateSchema } from "../../core/src/approvals.ts";
+import { encodeFindingMarker } from "../../core/src/findings.ts";
+import type { GitHub, PrData, Thread } from "../../core/src/github.ts";
+import { encodeState } from "../../core/src/state.ts";
 import { handlers } from "../../core/src/handlers.ts";
 import type { CollectTools } from "../../core/src/handlers.ts";
 import { sampleContext } from "../../core/test/samples.ts";
@@ -41,6 +43,12 @@ interface Over {
   /** Head versions by path; other paths read headPolicy. */
   headTexts?: Record<string, string | null>;
   rerun?: boolean;
+  /** the threads of the Approvals App */
+  threads?: Thread[];
+  /** the threads of the Reviewer App; "fail" throws */
+  reviewerThreads?: Thread[] | "fail";
+  /** the arg of `@pr-agents resolve` */
+  resolve?: string;
 }
 function setup(over: Over = {}) {
   const calls: unknown[][] = [];
@@ -74,10 +82,21 @@ function setup(over: Over = {}) {
     permission: async (login: string) => { calls.push(["permission", login]); return over.permissions?.[login] ?? "write"; },
     reviewerCheck: async (sha: string, appId: number) => { calls.push(["reviewerCheck", sha, appId]); return over.check ?? null; },
     reviewerRunning: async () => over.running ?? false,
+    appSlug: "pr-agents-approvals",
+    reviewThreads: async (_: number, slug: string) => { calls.push(["reviewThreads", slug]); return over.threads ?? []; },
   } as unknown as GitHub;
-  const tools = { ownAppIds: [REVIEWER_APP, 11, 12] } as CollectTools;
+  const reviewerGh = {
+    reviewThreads: async (_: number, slug: string) => {
+      calls.push(["reviewerThreads", slug]);
+      if (over.reviewerThreads === "fail") throw new Error("403");
+      return over.reviewerThreads ?? [];
+    },
+  } as unknown as GitHub;
+  const tools = { ownAppIds: [REVIEWER_APP, 11, 12], as: (id: number, slug: string) => (calls.push(["as", id, slug]), reviewerGh) } as CollectTools;
   const context = sampleContext({
-    agent: "approvals", ...(over.rerun ? { trigger: "command", command: { name: "rerun approvals", agent: "approvals", arg: "" } } : { trigger: "pr_pushed", command: null }),
+    agent: "approvals",
+    ...(over.rerun ? { trigger: "command", command: { name: "rerun approvals", agent: "approvals", arg: "" } }
+      : over.resolve !== undefined ? { trigger: "command", command: { name: "resolve", agent: "approvals", arg: over.resolve } } : { trigger: "pr_pushed", command: null }),
     commentText: "", commentId: null, actor: { login: over.actor ?? "ann", permission: "write" }, ...(over.push ? { push: over.push } : {}),
     ...(over.notice ? { notice: over.notice } : {}),
   });
@@ -180,7 +199,7 @@ test("the input has the head diff, cut at 40,000 characters, and the requested r
 });
 
 test("the Reviewer result", async () => {
-  const check = (over: Partial<Check> = {}): Check => ({ status: "completed", conclusion: "success", title: "Found no issues", text: "", completedAt: "2026-12-15T10:00:00Z", ...over });
+  const check = (over: Partial<Check> = {}): Check => ({ status: "completed", conclusion: "success", title: "Found no issues", text: "", completedAt: "2026-12-15T10:00:00Z", slug: "", ...over });
   const line = (c: object) => `table\n<!-- pr-agents-severity: ${JSON.stringify(c)} -->`;
   const cases: [Over, object][] = [
     [{ running: true }, { state: "wait", severity: null, at: null }],
@@ -192,7 +211,7 @@ test("the Reviewer result", async () => {
     [{ check: check({ title: "Review did not finish: the cost cap", text: line({ important: 0, nit: 0, pre_existing: 0 }) }) }, { state: "incomplete", severity: null, at: "2026-12-15T10:00:00Z" }],
     [{ check: check({ text: "no line" }) }, { state: "error", severity: null, at: "2026-12-15T10:00:00Z" }],
   ];
-  for (const [over, want] of cases) assert.deepEqual((await setup(over).run()).eval.reviewer, want, JSON.stringify(over));
+  for (const [over, want] of cases) assert.deepEqual((await setup(over).run()).eval.reviewer, { ...want, findings: false }, JSON.stringify(over));
   const s = setup();
   await s.run();
   assert.deepEqual(s.calls.find((c) => c[0] === "reviewerCheck"), ["reviewerCheck", HEAD, REVIEWER_APP]);
@@ -538,4 +557,92 @@ test("a PR that removes or breaks a classifier that an unchanged rule reads gets
   assert.match(removed.headPolicyErrors!.join("\n"), new RegExp(`^${POLICY_PATH.replaceAll(".", "\\.")}: .*unknown classifier "repo/x"`, "m"));
   const broken = await setup({ ...base, files: [file(def)], headTexts: { [def]: "version: 2\n", [`${CLS}/x/prompt.md`]: null } }).run();
   assert.match(broken.headPolicyErrors!.join("\n"), /: .*classifier repo\/x: .*version/);
+});
+
+const thread = (id: string, body: string, over: Partial<Thread> = {}): Thread => ({
+  threadId: id, commentId: 1, path: "src/a.ts", line: 4, isResolved: false, resolvedBy: null, body, reactions: [], replies: [], ...over,
+});
+const reviewerMarker = (id: string, severity: "important" | "nit" | "pre_existing", closed?: "fixed") =>
+  encodeFindingMarker({ id, severity, category: "logic", run: "r1", ...(closed ? { closed } : {}) });
+const reviewerCheck = (findings: object[]): Check => ({
+  status: "completed", conclusion: "failure", title: "Found 1 issue", completedAt: "2026-12-15T10:00:00Z", slug: "rev-app",
+  text: `<!-- pr-agents-severity: {"important":1,"nit":1,"pre_existing":0} -->\n${encodeState({ v: 1, reviewed: null, incomplete: 0, openImportant: [], findings })}`,
+});
+const checkFinding = (id: string, status: string) => ({
+  id, run: "r1", severity: "important", category: "logic", path: "src/b.ts", line: 9, title: `Bug ${id}`, detail: `Detail ${id}`, status,
+});
+
+test("collect builds reviewer/code_review findings from threads and the Reviewer state marker", async () => {
+  const s = setup({
+    check: reviewerCheck([checkFinding("bbbbbbbbbbbb", "open"), checkFinding("cccccccccccc", "fixed")]),
+    reviewerThreads: [
+      thread("T1", `**Null check** missing\n\n${reviewerMarker("aaaaaaaaaaaa", "nit")}`, { isResolved: true, resolvedBy: { login: "Dan", isBot: false } }),
+      thread("T2", `**Gone** text\n\n${reviewerMarker("dddddddddddd", "important", "fixed")}`, { isResolved: true, resolvedBy: null }),
+      thread("T3", "a thread without a marker"),
+      thread("T4", `**Off by one**\n\n${reviewerMarker("eeeeeeeeeeee", "important")}`, { isResolved: true, resolvedBy: null }),
+    ],
+  });
+  const input = await s.run();
+  assert.equal(input.eval.reviewer.findings, true);
+  assert.deepEqual(s.calls.filter((c) => c[0] === "as" || c[0] === "reviewerThreads"), [["as", REVIEWER_APP, "rev-app"], ["reviewerThreads", "rev-app"]]);
+  const base = { file: "src/a.ts", line: 4, text: null, closedBy: null };
+  assert.deepEqual(input.findings["reviewer/code_review"], [
+    { ...base, id: "aaaaaaaaaaaa", severity: "minimal", title: "Null check", open: true, threadId: "T1", resolvedBy: "dan" },
+    { ...base, id: "dddddddddddd", severity: "high", title: "Gone", open: false, closedBy: "reviewer", threadId: "T2", resolvedBy: "bot:unknown" },
+    { ...base, id: "eeeeeeeeeeee", severity: "high", title: "Off by one", open: true, threadId: "T4", resolvedBy: "bot:unknown" },
+    { id: "bbbbbbbbbbbb", severity: "high", file: "src/b.ts", line: 9, title: "Bug bbbbbbbbbbbb", text: "Detail bbbbbbbbbbbb", open: true, closedBy: null, threadId: null, resolvedBy: null },
+  ]);
+  assert.ok(input.eval.canWrite.includes("dan"));
+});
+
+test("collect gives reviewer.findings false when the Reviewer threads cannot be read", async () => {
+  const input = await setup({ check: reviewerCheck([]), reviewerThreads: "fail" }).run();
+  assert.equal(input.eval.reviewer.findings, false);
+  assert.equal(input.findings["reviewer/code_review"], undefined);
+  assert.equal(input.eval.reviewer.state, "fail");
+  // no slug: nothing to read
+  const s = setup({ check: { ...reviewerCheck([]), slug: "" } });
+  assert.equal((await s.run()).eval.reviewer.findings, false);
+  assert.ok(!s.calls.some((c) => c[0] === "as"));
+});
+
+test("collect reads the permission of a person who resolved a thread", async () => {
+  const stored = (id: string, threadId: string | null) => ({ id, severity: "high", file: "src/a.ts", line: 2, title: `T ${id}`, text: threadId ? null : "x", open: true, closedBy: null, threadId, resolvedBy: null });
+  const marker = (id: string) => `<!-- pr-agents-approvals-finding:v1 {"id":"${id}","classifier":"repo/risk"} -->`;
+  const s = setup({
+    state: { v: 1, record: { head: HEAD, pushers: ["ann"], gap: false }, diffs: {}, commentId: null, findings: { "repo/risk": [stored("f-11111111", "A1"), stored("f-22222222", "A2"), stored("f-33333333", "A3"), stored("f-44444444", null)] }, closes: { "f-55555555": "ann" } },
+    threads: [
+      thread("A1", `Risk\n${marker("f-11111111")}`, { isResolved: true, resolvedBy: { login: "Dan", isBot: false } }),
+      thread("A2", `Risk\n${marker("f-22222222")}`, { isResolved: true, resolvedBy: { login: "pr-agents-approvals", isBot: true } }),
+      thread("A3", `Risk\n${marker("f-33333333")}`),
+    ],
+    permissions: { dan: "read" },
+  });
+  const input = await s.run();
+  assert.ok(s.calls.some((c) => c[0] === "reviewThreads" && c[1] === "pr-agents-approvals"));
+  assert.deepEqual(input.findings["repo/risk"]!.map((f) => [f.id, f.threadId, f.resolvedBy]), [
+    ["f-11111111", "A1", "dan"], ["f-22222222", "A2", "bot:approvals"], ["f-33333333", "A3", null], ["f-44444444", null, null],
+  ]);
+  assert.ok(s.calls.some((c) => c[0] === "permission" && c[1] === "dan"));
+  assert.ok(!s.calls.some((c) => c[0] === "permission" && String(c[1]).startsWith("bot:")));
+  assert.ok(!input.eval.canWrite.includes("dan"));
+  assert.equal(input.resolve, null);
+});
+
+const USAGE = "Write `@pr-agents resolve` and 1 to 8 finding IDs, for example `@pr-agents resolve f-1a2b3c4d`.";
+test("collect gives the usage error for 9 IDs or a bad ID", async () => {
+  const ids = (n: number) => Array.from({ length: n }, (_, k) => `f-0000000${k}`).join(" ");
+  for (const arg of [ids(9), "f-1a2b3c4", "f-1A2B3C4D", "nope", ""]) {
+    assert.deepEqual((await setup({ resolve: arg, actor: "Eve" }).run()).resolve, { by: "eve", error: USAGE }, arg);
+  }
+  const s = setup({ resolve: `${ids(7)}, abcdef012345-2`, actor: "Eve" });
+  const input = await s.run();
+  assert.deepEqual(input.resolve, { by: "eve", ids: [...ids(7).split(" "), "abcdef012345-2"] });
+  assert.ok(input.eval.canWrite.includes("eve"));
+  assert.ok(s.calls.some((c) => c[0] === "permission" && c[1] === "eve"));
+});
+
+test("an old state marker without findings and closes still parses", () => {
+  const state = approvalsStateSchema.parse({ v: 1, record: null, diffs: {}, commentId: null });
+  assert.deepEqual([state.findings, state.closes], [{}, {}]);
 });

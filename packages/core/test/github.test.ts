@@ -180,13 +180,24 @@ test("reviewThreads keeps only threads that our App started", async () => {
   ]) });
   const threads = await gh.reviewThreads(7, "pr-agents-reviewer");
   assert.deepEqual(threads, [{
-    threadId: "ours", commentId: 11, path: "a.ts", line: 3, isResolved: false, body: "first",
+    threadId: "ours", commentId: 11, path: "a.ts", line: 3, isResolved: false, resolvedBy: null, body: "first",
     reactions: [
       { githubId: "R1", login: "ann", isBot: false, value: "up" },
       { githubId: "R3", login: "bob", isBot: true, value: "down" },
     ],
     replies: [{ githubId: "C2", login: "pr-agents-reviewer", isBot: true, body: "reply" }],
   }]);
+});
+
+test("reviewThreads returns resolvedBy", async () => {
+  const { gh } = fake({ "POST /graphql": threadPage([
+    node({ id: "T1", isResolved: true, resolvedBy: { __typename: "User", login: "Ann" } }),
+    node({ id: "T2", isResolved: true, resolvedBy: { __typename: "Bot", login: "pr-agents-approvals" } }),
+    node({ id: "T3", isResolved: true, resolvedBy: null }),
+  ]) });
+  assert.deepEqual((await gh.reviewThreads(7, "pr-agents-reviewer")).map((t) => t.resolvedBy), [
+    { login: "Ann", isBot: false }, { login: "pr-agents-approvals", isBot: true }, null,
+  ]);
 });
 
 test("reviewThreads reads all pages", async () => {
@@ -583,9 +594,9 @@ test("reviewerRunning: a running Reviewer job of the thin workflow counts, a run
 });
 
 test("reviewerCheck reads the newest check of the Reviewer App", async () => {
-  const run = (id: number, appId: number) => ({ id, status: "completed", conclusion: "success", completed_at: `t${id}`, app: { id: appId }, output: { title: `T${id}`, text: `x${id}` } });
+  const run = (id: number, appId: number) => ({ id, status: "completed", conclusion: "success", completed_at: `t${id}`, app: { id: appId, ...(id === 2 ? { slug: "rev-app" } : {}) }, output: { title: `T${id}`, text: `x${id}` } });
   const { gh } = fake({ [checks("h")]: { body: { total_count: 3, check_runs: [run(1, 10), run(3, 99), run(2, 10)] } }, [checks("n")]: { body: { total_count: 0, check_runs: [] } } });
-  assert.deepEqual(await gh.reviewerCheck("h", 10), { status: "completed", conclusion: "success", title: "T2", text: "x2", completedAt: "t2" });
+  assert.deepEqual(await gh.reviewerCheck("h", 10), { status: "completed", conclusion: "success", title: "T2", text: "x2", completedAt: "t2", slug: "rev-app" });
   assert.equal(await gh.reviewerCheck("n", 10), null);
 });
 

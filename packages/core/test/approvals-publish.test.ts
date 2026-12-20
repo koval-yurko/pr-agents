@@ -33,7 +33,7 @@ const input = (over: Partial<ApprovalsInput> = {}, state: Partial<ApprovalsState
     fingerprint: "fp-now", approvals: [], changesRequested: [], reviewer: { state: "none", severity: null, at: null }, diffs: {},
   },
   policies: policy(1), headPolicyErrors: null, defs: {}, classifiers: {},
-  state: { v: 1, record, diffs: {}, commentId: null, classifiers: {}, tools: {}, findings: {}, closes: {}, ...state }, questions: [], pr: { diff: "", cut: false, reviewers: [] }, ...over,
+  state: { v: 1, record, diffs: {}, commentId: null, classifiers: {}, tools: {}, findings: {}, closes: {}, ...state }, findings: {}, resolve: null, questions: [], pr: { diff: "", cut: false, reviewers: [] }, ...over,
 });
 const answers = (...a: [string, string][]): AgentResult => sampleResult({ actions: [], approvals: { answers: a.map(([key, value]) => ({ key, value })) } });
 

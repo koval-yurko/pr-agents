@@ -41,7 +41,7 @@ const input = (yaml: string, pr: Partial<ApprovalsInput["pr"]> = {}): ApprovalsI
   },
   policies: policy(yaml), headPolicyErrors: null, defs: DEFS, classifiers: {},
   state: { v: 1, record: null, diffs: {}, commentId: null, classifiers: {}, tools: {}, findings: {}, closes: {} },
-  questions: [], pr: { diff: "+ answer low", cut: false, reviewers: [], ...pr },
+  findings: {}, resolve: null, questions: [], pr: { diff: "+ answer low", cut: false, reviewers: [], ...pr },
 });
 const context = (i: ApprovalsInput) => sampleContext({ agent: "approvals", trigger: "pr_pushed", command: null, commentText: "", commentId: null, input: i });
 

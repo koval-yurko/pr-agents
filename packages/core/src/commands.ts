@@ -38,7 +38,6 @@ const SYNONYMS = new Map<string, [Command["name"], Command["agent"]]>([
   ["review once", ["review once", "reviewer"]],
   ["review stop", ["review stop", "reviewer"]],
   ["rerun approvals", ["rerun approvals", "approvals"]],
-  ["resolve", ["resolve", "approvals"]],
   ["steward", ["fix", "steward"]],
   ["watch", ["fix", "steward"]],
 ]);
@@ -58,6 +57,8 @@ export function parseComment(body: string): Command | { name: "unknown"; text: s
     const name = withArg[1]!.toLowerCase() as "fix" | "feedback";
     return { name, agent: name === "fix" ? "steward" : "reviewer", arg: withArg[2] ?? "" };
   }
+  const resolve = /^resolve(?:\s+(.*))?$/i.exec(text);
+  if (resolve) return { name: "resolve", agent: "approvals", arg: resolve[1] ?? "" };
   const ping = /^ping(?:\s+(reviewer|steward|approvals))?$/.exec(lower);
   if (ping) return { name: "ping", agent: (ping[1] as Command["agent"]) ?? "reviewer", arg: "" };
 

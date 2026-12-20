@@ -15,7 +15,7 @@ const recheck = (over: Partial<Recheck> = {}): Recheck => ({ id: A, verdict: "fi
 
 /** The live thread of a known finding. */
 const threadOf = (f: KnownFinding, over: Partial<Thread> = {}): Thread => ({
-  threadId: `T-${f.id}`, commentId: parseInt(f.id[0]!, 16), path: f.path, line: f.line, isResolved: false, reactions: [],
+  threadId: `T-${f.id}`, commentId: parseInt(f.id[0]!, 16), path: f.path, line: f.line, isResolved: false, resolvedBy: null, reactions: [],
   body: `🔴 **${f.title}**\n\n${encodeFindingMarker({ id: f.id, severity: f.severity, category: f.category, run: f.run })}`,
   replies: f.replies.map((r) => ({ githubId: r.githubId, login: r.by.login, isBot: r.by.isBot, body: r.body })), ...over,
 });

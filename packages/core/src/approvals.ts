@@ -102,6 +102,10 @@ export const approvalsInputSchema = z.strictObject({
   /** the carried results, by call key */
   classifiers: z.record(z.string(), classifierResultSchema),
   state: approvalsStateSchema,
+  /** the state findings with the threads read now, and "reviewer/code_review" when the Reviewer findings could be read */
+  findings: z.record(z.string(), z.array(stateFindingSchema)),
+  /** `@pr-agents resolve` of this run; `error` is the usage text of a bad command */
+  resolve: z.union([z.strictObject({ by: z.string(), ids: z.array(z.string()).min(1).max(8) }), z.strictObject({ by: z.string(), error: z.string() })]).nullable(),
   questions: z.array(z.strictObject({ key: z.string(), from: z.string(), to: z.string(), fromDiff: z.string().max(MAX_DIFF), toDiff: z.string().max(MAX_DIFF) })),
   /** for the classifier prompts: the head diff (`cut` when it was longer than MAX_DIFF) and the requested reviewers; the agent job has no token */
   pr: z.strictObject({ diff: z.string().max(MAX_DIFF), cut: z.boolean(), reviewers: z.array(z.string()) }),

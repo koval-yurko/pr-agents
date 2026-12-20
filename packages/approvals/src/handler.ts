@@ -29,6 +29,8 @@ export const approvalsHandlers: Record<string, Handler> = {
   "approvals:reviewer_result": classify,
   // Drops the classifier results and the reviewer/diff answers in collect, and runs again.
   "command:rerun approvals": classify,
+  // The evaluator decides the closes; publish answers the comment.
+  "command:resolve": classify,
   // A merged PR that reverts earlier PRs marks their last passing decision. There is no work for the agent or the publish job.
   "approvals:pr_closed": {
     plans: true, stage: "approvals.classify", run: async () => ({ actions: [] }),
