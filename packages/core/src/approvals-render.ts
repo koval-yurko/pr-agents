@@ -17,7 +17,7 @@ export const OPT_OUT_CHECK = {
 } as const;
 
 /** A check title is not Markdown, so only markers and line breaks go. */
-const titleText = (title: string) => stripMarkers(title).replace(/\s+/g, " ").trim();
+export const titleText = (title: string) => stripMarkers(title).replace(/\s+/g, " ").trim();
 
 /** Bullets of plain text, as many as fit in `space` characters, then 1 line that names the rest. */
 function bullets(lines: string[], space: number): string[] {

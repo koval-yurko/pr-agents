@@ -105,6 +105,11 @@ const rows: Row[] = [
   ["max_age not reached", review("{ bot: comments, seats: 2, max_age: 1h }"), { reviewer: pass(ago(HOUR / 2)) }, "success"],
   ["uncovered protected file asks for a person", one("{ bot: comments, seats: 1 }", "", undefined, '["docs/**"]'), { files: [policyFile], openedBy: "bot:x", authors: ["bot:x"] }, "failure", "Waiting on human review from any person (0/1)"],
   ["a bot approval does not count", seats(2), { approvals: [{ by: "bot:x", fingerprint: FP }] }, "failure"],
+  ["approves when every deciding rule says approves", one("{ bot: approves, seats: 0 }"), {}, "success", undefined, (r) => assert.equal(r.approves, true)],
+  ["approves is false when 1 deciding rule says comments", one("{ bot: comments, seats: 0 }"), {}, "success", undefined, (r) => assert.equal(r.approves, false)],
+  ["approves is false on failure", one("{ bot: approves, seats: 1 }"), { openedBy: "bot:x", authors: ["bot:x"] }, "failure", undefined, (r) => assert.equal(r.approves, false)],
+  ["approves is false on neutral", one("{ bot: approves, seats: 0 }", "", undefined, '["docs/**"]'), {}, "neutral", undefined, (r) => assert.equal(r.approves, false)],
+  ["approves is false when an override changes the verdict to comments", `${one("{ bot: approves, seats: 0 }")}    override:\n      - { if: "reviewer/code_review = pass", verdict: { bot: comments, seats: 0 } }\n`, { reviewer: pass(ago(HOUR)) }, "success", undefined, (r) => assert.equal(r.approves, false)],
   ["an observe rule covers nothing", one("{ bot: blocks }", "    mode: observe\n"), {}, "neutral"],
 ];
 

@@ -606,13 +606,13 @@ test("prFiles, compareFiles and reviews map the API, and compareFiles gives [] f
     "GET /repos/o/r/pulls/7/files?per_page=100": { body: [apiFile] },
     "GET /repos/o/r/compare/main...c1": { body: { files: [{ ...apiFile, patch: "@@" }] } },
     "GET /repos/o/r/compare/main...gone": { status: 404, body: {} },
-    "GET /repos/o/r/pulls/7/reviews?per_page=100": { body: [{ user: { login: "Bob", type: "User" }, state: "APPROVED", commit_id: "c1" }, { user: null, state: "APPROVED", commit_id: "c1" }] },
+    "GET /repos/o/r/pulls/7/reviews?per_page=100": { body: [{ id: 5, user: { login: "Bob", type: "User" }, state: "APPROVED", commit_id: "c1", submitted_at: "t1" }, { user: null, state: "APPROVED", commit_id: "c1" }] },
   });
   const want = { path: "b.ts", previous: "a.ts", status: "renamed", additions: 1, deletions: 2, patch: null, sha: "s" };
   assert.deepEqual(await gh.prFiles(7), [want]);
   assert.deepEqual(await gh.compareFiles("main", "c1"), [{ ...want, patch: "@@" }]);
   assert.deepEqual(await gh.compareFiles("main", "gone"), []);
-  assert.deepEqual(await gh.reviews(7), [{ login: "Bob", isBot: false, state: "APPROVED", commitId: "c1" }]);
+  assert.deepEqual(await gh.reviews(7), [{ id: 5, login: "Bob", isBot: false, state: "APPROVED", commitId: "c1", submittedAt: "t1" }]);
 });
 
 test("behind is true when the head misses commits of the base", async () => {
@@ -652,4 +652,21 @@ test("a failed protection call means not protected", async () => {
   assert.equal(await protection({ status: 403, body: { message: "Forbidden" } }, { status: 403, body: { message: "Forbidden" } }), false);
   const gh = openGitHub("token", "o/r", 1, (async () => { throw new Error("network"); }) as typeof globalThis.fetch);
   assert.equal(await gh.defaultBranchProtected(), false);
+});
+
+test("issueComments maps the API, and approveReview sends APPROVE with the commit and gives the review ID", async () => {
+  const { gh, calls } = fake({
+    "GET /repos/o/r/issues/7/comments?per_page=100": { body: [
+      { id: 1, node_id: "N1", user: { login: "bot[bot]", type: "Bot" }, body: "x", created_at: "c", updated_at: "u" },
+      { id: 2, node_id: "N2", user: { login: "bob", type: "User" }, body: null, created_at: "c2", updated_at: "u2" }] },
+    "POST /repos/o/r/pulls/7/reviews": { body: { id: 99 } },
+    "PUT /repos/o/r/pulls/7/reviews/99/dismissals": { body: {} },
+  });
+  assert.deepEqual(await gh.issueComments(7), [
+    { id: 1, nodeId: "N1", login: "bot[bot]", isBot: true, body: "x", createdAt: "c", updatedAt: "u" },
+    { id: 2, nodeId: "N2", login: "bob", isBot: false, body: "", createdAt: "c2", updatedAt: "u2" }]);
+  assert.equal(await gh.approveReview(7, "h", "b"), 99);
+  assert.deepEqual(calls.find((c) => c.key === "POST /repos/o/r/pulls/7/reviews")!.body, { commit_id: "h", event: "APPROVE", body: "b" });
+  await gh.dismissReview(7, 99, "m");
+  assert.deepEqual(calls.find((c) => c.key.startsWith("PUT "))!.body, { message: "m" });
 });

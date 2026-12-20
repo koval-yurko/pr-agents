@@ -19,7 +19,7 @@ export const COMMAND_LIST: { name: Command["name"]; help: string }[] = [
   { name: "review stop", help: "stop the reviews of each push" },
   { name: "fix", help: "start the Steward on this PR; add an instruction to steer it" },
   { name: "stop", help: "stop Steward on this PR" },
-  { name: "approve", help: "ask Approvals for a decision" },
+  { name: "approve", help: "approve this PR for the Approvals check" },
   { name: "rerun approvals", help: "check the approval policy again" },
   { name: "resolve", help: "resolve the open approval findings" },
   { name: "feedback", help: "send feedback about the agents; add your text" },

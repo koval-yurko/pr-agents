@@ -447,7 +447,7 @@ const fakeGh = (add: ReturnType<typeof recorder>["add"]): PublishInput["gh"] => 
   createReviewComment: add("createReviewComment"), replyToComment: add("replyToComment"), editReviewComment: add("editReviewComment"), resolveThread: add("resolveThread"),
   pr: async () => prData({ headSha: "a".repeat(40), labels: [WATCH_LABEL] }), removeLabel: add("removeLabel"), upsertComment: async () => 1, rerunJob: add("rerunJob"),
   readState: add("readState"), dispatch: add("dispatch"), addLabel: add("addLabel"), repoLabels: async () => [], requestReviewers: add("requestReviewers"),
-  removeReviewers: add("removeReviewers"), commitAuthor: async () => null, deleteComment: add("deleteComment"),
+  removeReviewers: add("removeReviewers"), commitAuthor: async () => null, deleteComment: add("deleteComment"), approveReview: async () => 1, dismissReview: add("dismissReview"),
 });
 
 /** A store that records its rows. A name in `down` is a call that Supabase does not answer. */
@@ -463,7 +463,7 @@ const fakeStore = (r: ReturnType<typeof recorder>, down: (keyof Store)[] = []): 
       return down.includes("prCost") ? null : 1.5;
     },
     watch: async () => "none", saveWatch: async () => true, history: async () => ({ attempts: [], signals: [] }),
-    saveAttempts: async () => true, saveSignals: async () => true, markReverted: async () => true,
+    saveAttempts: async () => true, saveSignals: async () => true, markReverted: async () => true, markDismissed: async () => true,
     saveFailedCases: async (rows) => (r.log.push(["saveFailedCases", rows]), true), unqueuedCases: async () => [], markQueued: async () => true, unjudgedPrs: async () => [], candidateRules: async () => [], updateCandidateRule: async () => true, matchRules: async (...args) => (r.log.push(["matchRules", ...args]), true), saveDecision: async (row) => (r.log.push(["saveDecision", row]), true),
   };
 };
@@ -688,7 +688,7 @@ const approvalsRun = (over: Partial<RunContext> = {}) => sampleContext({
       files: [], authors: ["ann"], openedBy: "ann", openerCanWrite: true, canWrite: ["ann"], base: "main", visibility: "private", fingerprint: "f",
       approvals: [], changesRequested: [], reviewer: { state: "none", severity: null, at: null }, diffs: {},
     },
-    policies: null, headPolicyErrors: null, defs: {}, classifiers: {}, state: { v: 1, record: null, diffs: {}, commentId: null, classifiers: {}, tools: {}, findings: {}, closes: {} }, findings: {}, resolve: null, questions: [], pr: { diff: "", cut: false, reviewers: [] },
+    policies: null, headPolicyErrors: null, defs: {}, classifiers: {}, state: { v: 1, record: null, diffs: {}, commentId: null, classifiers: {}, tools: {}, findings: {}, closes: {}, seen: [], review: null }, findings: {}, resolve: null, approve: null, reviewDismissed: false, questions: [], pr: { diff: "", cut: false, reviewers: [] },
   },
   ...over,
 });

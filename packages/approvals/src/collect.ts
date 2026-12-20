@@ -50,6 +50,12 @@ const USAGE = "Write `@pr-agents resolve` and 1 to 8 finding IDs, for example `@
 const CLASSIFIER_ID = /^f-[0-9a-f]{8}$/;
 const APPROVALS_MARKER = /<!-- pr-agents-approvals-finding:v1 (\{.*?\}) -->/g;
 const approvalsMarkerSchema = z.object({ id: z.string(), classifier: z.string() });
+const MAX_SEEN = 50;
+const AUTHOR_APPROVE = "The author of a PR cannot approve it.";
+const STALE_APPROVE = "This approval came before the newest push. Post `@pr-agents approve` again.";
+const APPROVE_USAGE = "Write only `@pr-agents approve` in the comment, with no other text.";
+/** GitHub gives ISO times; a review without a time sorts first. */
+const time = (at: string) => Date.parse(at) || 0;
 const REVIEWER_SEVERITY = { important: "high", nit: "minimal", pre_existing: "minimal" } as const;
 
 /** The marker of an Approvals thread. Call this only on text that our own App wrote. */
@@ -321,11 +327,21 @@ async function readPolicies(context: RunContext, gh: GitHub, files: ChangedFileD
 export async function collectApprovals(context: RunContext, gh: GitHub, tools: CollectTools): Promise<Collected> {
   const number = context.pr.number;
   const state = carryState(await gh.readState("approvals", number), context.push ? { ...context.push, by: context.actor.login } : null);
-  // A draft, the opt-out marker or no budget: only the push record goes on, inside the run group.
-  if (context.notice) return { input: { notice: context.notice, state } satisfies ApprovalsNotice };
+  const now = new Date();
+  // A draft run records its head too, or a comment of that time binds to an older head.
+  const see = (sha: string) => {
+    if (state.seen.at(-1)?.sha !== sha) state.seen = [...state.seen, { sha, at: now.toISOString() }].slice(-MAX_SEEN);
+  };
+  // A draft, the opt-out marker or no budget: only the push record and the seen head go on, inside the run group.
+  if (context.notice) {
+    see(context.pr.headSha);
+    return { input: { notice: context.notice, state } satisfies ApprovalsNotice };
+  }
   const pr = await gh.pr(number);
-  const [files, commits, reviews, visibility, check, running, ownThreads] = await Promise.all([
-    gh.prFiles(number), gh.prCommitInfo(number), gh.reviews(number), gh.visibility(),
+  const newHead = state.seen.at(-1)?.sha !== pr.headSha;
+  see(pr.headSha);
+  const [files, commits, reviews, comments, visibility, check, running, ownThreads] = await Promise.all([
+    gh.prFiles(number), gh.prCommitInfo(number), gh.reviews(number), gh.issueComments(number), gh.visibility(),
     gh.reviewerCheck(pr.headSha, tools.ownAppIds[0]!), gh.reviewerRunning(pr.headSha),
     // only a stored finding with a thread needs the threads
     Object.values(state.findings).flat().some(hasThread) ? gh.reviewThreads(number, gh.appSlug) : [],
@@ -375,8 +391,20 @@ export async function collectApprovals(context: RunContext, gh: GitHub, tools: C
   // A cut commit list can hide an author, so nobody can name them all.
   if (commits.length >= MAX_PR_COMMITS && !authors.includes(UNKNOWN)) authors.push(UNKNOWN);
   const openedBy = account(pr.author.login);
+  // An approve comment is an APPROVED review on the newest head seen at or before it; older than every entry, it binds to nothing.
+  const bind = (at: string) => state.seen.findLast((e) => time(e.at) <= time(at))?.sha ?? null;
+  // leading whitespace never starts a run, so it must not count either
+  const exact = (body: string) => /^@pr-agents[ \t]+approve\s*$/i.test(body);
+  const entries = [
+    ...reviews.filter((r) => !r.isBot && DECIDES.includes(r.state)).map((r) => ({ by: account(r.login), state: r.state, commitId: r.commitId, at: r.submittedAt })),
+    ...comments.flatMap((c) => {
+      const sha = bind(c.createdAt);
+      const valid = exact(c.body) && c.updatedAt === c.createdAt && !c.isBot && account(c.login) !== openedBy && sha;
+      return valid ? [{ by: account(c.login), state: "APPROVED", commitId: sha, at: c.createdAt }] : [];
+    }),
+  ].sort((a, b) => time(a.at) - time(b.at));
   const latest = new Map<Account, { state: string; commitId: string }>();
-  for (const r of reviews) if (!r.isBot && DECIDES.includes(r.state)) latest.set(account(r.login), r);
+  for (const e of entries) latest.set(e.by, e);
   const resolvers = Object.values(findings).flat().flatMap((f) => f.resolvedBy ?? []);
   const people = [...new Set([...authors, ...latest.keys(), ...resolvers, ...(resolve ? [resolve.by] : [])])].filter((a) => a !== UNKNOWN && !a.startsWith("bot:"));
   const permissions = await Promise.all(people.map((a) => gh.permission(a)));
@@ -399,8 +427,22 @@ export async function collectApprovals(context: RunContext, gh: GitHub, tools: C
     }
     approvals.push({ by, fingerprint: prints.get(r.commitId)! });
   }
-
-  const now = new Date();
+  // the reply of an approve run: why its comment does not count for the head now
+  const approve = ((): ApprovalsInput["approve"] => {
+    if (context.command?.name !== "approve") return null;
+    const by = account(context.actor.login);
+    const c = comments.find((x) => x.nodeId === context.commentId);
+    if (by === openedBy) return { by, error: AUTHOR_APPROVE };
+    if (c && !exact(c.body)) return { by, error: APPROVE_USAGE };
+    const r = latest.get(by);
+    const counts = c && r?.state === "APPROVED" && canWrite.includes(by) && prints.get(r.commitId) === headPrint;
+    return { by, error: counts ? null : STALE_APPROVE };
+  })();
+  const kept = state.review?.id != null ? reviews.find((r) => r.id === state.review!.id) : undefined;
+  // GitHub dismisses the review of an older commit at a push (stale approvals); any other dismissal is a person's
+  const auto = kept?.state === "DISMISSED" && newHead && kept.commitId !== pr.headSha;
+  if (auto) state.review = null;
+  const reviewDismissed = kept?.state === "DISMISSED" && !auto;
   const input: ApprovalsInput = {
     eval: {
       files: changed, authors, openedBy, openerCanWrite: !pr.author.isBot && canWrite.includes(openedBy), canWrite,
@@ -408,7 +450,7 @@ export async function collectApprovals(context: RunContext, gh: GitHub, tools: C
       changesRequested: writers.filter(([, r]) => r.state === "CHANGES_REQUESTED").map(([a]) => a),
       reviewer: { ...reviewer, findings: reviewerList !== null }, diffs: state.diffs,
     },
-    policies, headPolicyErrors, defs, classifiers, state, findings, resolve, questions: [],
+    policies, headPolicyErrors, defs, classifiers, state, findings, resolve, approve, reviewDismissed, questions: [],
     // GitHub leaves out the patch of a large text file: the diff is not complete then either
     pr: { diff: texts.get(headPrint)!.slice(0, MAX_DIFF), cut: texts.get(headPrint)!.length > MAX_DIFF || files.some((f) => f.patch === null && f.additions + f.deletions > 0), reviewers: pr.reviewers },
   };

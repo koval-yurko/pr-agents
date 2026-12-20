@@ -21,6 +21,10 @@ export interface ApprovalsState {
   findings: Record<string, Finding[]>;
   /** finding ID to what closed it, for the IDs the evaluator closed */
   closes: Record<string, string>;
+  /** the head commits seen, newest last; the writer keeps 50, the schema does not cap it */
+  seen: { sha: string; at: string }[];
+  /** the approving review: `id` is the live one, `heldKey` is set only after a person dismissed it */
+  review: { id: number | null; runId: string; heldKey: string | null } | null;
 }
 
 const SEVERITIES_OF_FINDING = SEVERITIES.slice(1) as ["minimal", "low", "medium", "high", "critical"];
@@ -51,12 +55,14 @@ export const approvalsStateSchema = z.strictObject({
   tools: z.record(z.string(), z.strictObject({ commentId: z.number().nullable(), labels: z.array(z.string()), reviewers: z.array(z.string()) })).default({}),
   findings: z.record(z.string(), z.array(stateFindingSchema)).default({}),
   closes: z.record(z.string(), z.string()).default({}),
+  seen: z.array(z.strictObject({ sha: z.string(), at: z.string() })).default([]),
+  review: z.strictObject({ id: z.number().nullable(), runId: z.string(), heldKey: z.string().nullable() }).nullable().default(null),
 });
 
 /** The old state plus this push. A broken old state counts as none. */
 export function carryState(old: unknown, push: { before: string; after: string; by: string } | null): ApprovalsState {
   const parsed = approvalsStateSchema.safeParse(old);
-  const state: ApprovalsState = parsed.success ? parsed.data : { v: 1, record: null, diffs: {}, commentId: null, classifiers: {}, tools: {}, findings: {}, closes: {} };
+  const state: ApprovalsState = parsed.success ? parsed.data : { v: 1, record: null, diffs: {}, commentId: null, classifiers: {}, tools: {}, findings: {}, closes: {}, seen: [], review: null };
   return push ? { ...state, record: addPush(state.record, push) } : state;
 }
 
@@ -106,6 +112,10 @@ export const approvalsInputSchema = z.strictObject({
   findings: z.record(z.string(), z.array(stateFindingSchema)),
   /** `@pr-agents resolve` of this run; `error` is the usage text of a bad command */
   resolve: z.union([z.strictObject({ by: z.string(), ids: z.array(z.string()).min(1).max(8) }), z.strictObject({ by: z.string(), error: z.string() })]).nullable(),
+  /** `@pr-agents approve` of this run; `error` is the usage text of a bad command */
+  approve: z.strictObject({ by: z.string(), error: z.string().nullable() }).nullable(),
+  /** the kept approving review is `DISMISSED` on GitHub */
+  reviewDismissed: z.boolean(),
   questions: z.array(z.strictObject({ key: z.string(), from: z.string(), to: z.string(), fromDiff: z.string().max(MAX_DIFF), toDiff: z.string().max(MAX_DIFF) })),
   /** for the classifier prompts: the head diff (`cut` when it was longer than MAX_DIFF) and the requested reviewers; the agent job has no token */
   pr: z.strictObject({ diff: z.string().max(MAX_DIFF), cut: z.boolean(), reviewers: z.array(z.string()) }),
