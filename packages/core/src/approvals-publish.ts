@@ -5,7 +5,7 @@ import { readAnswer } from "../../approvals/src/classify/prompt.ts";
 import { type Asked, type Finding, hasThread, mergeAnswer, NO_THREAD } from "../../approvals/src/findings.ts";
 import { callsOf, type PolicyFile, type Rule } from "../../approvals/src/policy.ts";
 import { type ApprovalsInput, approvalsInputSchema, approvalsNoticeSchema, type ApprovalsResult, type ApprovalsState, carryState } from "./approvals.ts";
-import { type ClassifierNotes, OPT_OUT_CHECK, overrideWarnings, renderCheck, renderComment } from "./approvals-render.ts";
+import { type ClassifierNotes, OPT_OUT_CHECK, overrideWarnings, renderCheck, renderComment, titleText } from "./approvals-render.ts";
 import type { AgentResult, RunContext } from "./artifacts.ts";
 import { type GitHub, InvalidReviewComment, type PrData } from "./github.ts";
 import { plainText, safeText } from "./review-render.ts";
@@ -15,7 +15,7 @@ import type { Store } from "./store.ts";
 import { AGENTS } from "./types.ts";
 
 export type ApprovalsPublishGitHub = Pick<GitHub, "pr" | "checkRun" | "upsertComment" | "readState" | "addLabel" | "removeLabel" | "repoLabels"
-  | "deleteComment" | "requestReviewers" | "removeReviewers" | "commitAuthor" | "createReviewComment" | "resolveThread" | "comment">;
+  | "deleteComment" | "requestReviewers" | "removeReviewers" | "commitAuthor" | "createReviewComment" | "resolveThread" | "comment" | "approveReview" | "dismissReview">;
 type Answer = NonNullable<ApprovalsResult["classifiers"]>[number];
 type Requests = { comment: string[]; labels: { add: string[]; remove: string[] }; reviewers: { add: string[]; remove: string[] } };
 
@@ -36,6 +36,11 @@ const NEW_THREAD = "new";
 const THREAD_REFUSAL = "Resolved by ";
 const SUPERSEDED_REPLY = "A newer push replaced this run, so `@pr-agents resolve` closed nothing. Write the command again.";
 const OPTED_OUT_REPLY = "Approvals is turned off in the PR description, so `@pr-agents resolve` closes nothing.";
+const NOT_APPROVING = "A rule that decides no longer says `bot: approves`.";
+const dismissText = (conclusion: string, title: string) => `The check is now ${conclusion}: ${title}.`;
+/** What a person's dismissal holds: a new commit, a new approval, a new result or a rerun posts again. */
+const reviewKey = (headSha: string, approvals: unknown, read: Record<string, ClassifierResult>, reviewerAt: string | null) =>
+  JSON.stringify([headSha, approvals, Object.keys(read).sort().map((k) => [k, read[k]!.at]), reviewerAt]);
 
 /** Each call of a rule, and whether it is only advisory. */
 const ruleCalls = (r: Rule): { call: Call; advisory: boolean }[] => [
@@ -129,7 +134,7 @@ export async function publishApprovals(i: {
   context: RunContext;
   /** null: the agent job failed, or its result is not valid. */
   result: AgentResult | null;
-  runUrl: string; gh: ApprovalsPublishGitHub; store: Pick<Store, "saveDecision">; now?: () => Date;
+  runUrl: string; gh: ApprovalsPublishGitHub; store: Pick<Store, "saveDecision" | "markDismissed">; now?: () => Date;
 }): Promise<{ status: "done" | "invalid_result" | "skipped"; githubError: unknown }> {
   const { context, result, gh } = i;
   const { number, headSha } = context.pr;
@@ -161,8 +166,10 @@ export async function publishApprovals(i: {
     const state = carried
       ? carryState(carried.state, null)
       : carryState(await gh.readState("approvals", number), context.push ? { ...context.push, by: context.actor.login } : null);
+    const title = "Approvals did not finish: the run failed";
+    await dismiss(state, dismissText("failure", title));
     await gh.checkRun(headSha, {
-      name: NAME, conclusion: "failure", title: "Approvals did not finish: the run failed", summary: `See the [log](${i.runUrl}).`,
+      name: NAME, conclusion: "failure", title, summary: `See the [log](${i.runUrl}).`,
       text: encodeState({ ...state, commentId: commentId ?? state.commentId }),
     });
   } catch (e) {
@@ -205,11 +212,14 @@ export async function publishApprovals(i: {
       // No verdict for an old head, but its push must reach the record, or the run of the newer push sees a gap.
       await gh.checkRun(headSha, { name: NAME, ...SUPERSEDED_CHECK, text: encodeState(state) });
       await reply(resolveReply(SUPERSEDED_REPLY));
+      await reply(input.approve?.error ?? null);
       return { status: "skipped" as const, githubError: undefined };
     }
     if (optedOut("approvals", pr.body)) {
+      await dismiss(state, dismissText("action_required", OPT_OUT_CHECK.title));
       await gh.checkRun(headSha, { name: NAME, ...OPT_OUT_CHECK, text: encodeState(state) });
       await reply(resolveReply(OPTED_OUT_REPLY));
+      await reply(input.approve?.error ?? null);
       return { status: "skipped" as const, githubError: undefined };
     }
 
@@ -276,15 +286,32 @@ export async function publishApprovals(i: {
       // Before the check, so the check keeps the ID also of a comment that had to be posted again.
       commentId = state.commentId = await gh.upsertComment(number, commentId, renderComment(o, headPolicyErrors, c));
     }
+    const { reviewer } = input.eval;
+    const mode = policies.length && isObserve(policies) ? "observe" : "enforce";
+    // Before the check, so its state keeps the review.
+    const key = reviewKey(headSha, input.eval.approvals, read, reviewer.at);
+    if (input.reviewDismissed && state.review) {
+      await i.store.markDismissed(state.review.runId, now.toISOString());
+      state.review = { id: null, runId: state.review.runId, heldKey: key };
+    }
+    const want = o.conclusion === "success" && mode === "enforce" && o.approves && !input.eval.files.some((f) => f.protected) && !pr.isFork;
+    if (want && !state.review?.id && (state.review?.heldKey !== key || context.command?.name === "rerun approvals")) {
+      try {
+        const id = await gh.approveReview(number, headSha, `Approvals approves this PR: ${titleText(o.title)}. This review is information only. The required check \`${NAME}\` is the merge gate.`);
+        state.review = { id, runId: context.runId, heldKey: null };
+      } catch (e) {
+        notes.push(`The approving review could not be posted: ${(e as Error).message.slice(0, 200)}`);
+      }
+    } else if (!want) await dismiss(state, o.conclusion === "success" ? NOT_APPROVING : dismissText(o.conclusion, titleText(o.title)), notes);
     const check = renderCheck(o, headPolicyErrors, state, c);
     await gh.checkRun(headSha, { name: NAME, conclusion: o.conclusion, ...check });
     // only after the check and its state, so a later failure cannot leave a false "Closed"
     await reply(resolveReply(o));
+    await reply(input.approve?.error ?? null);
 
-    const { reviewer } = input.eval;
     // Without Supabase the check still counts.
     await i.store.saveDecision({
-      run_id: context.runId, repo: context.repo, pr: number, head_sha: headSha, mode: policies.length && isObserve(policies) ? "observe" : "enforce",
+      run_id: context.runId, repo: context.repo, pr: number, head_sha: headSha, mode,
       conclusion: o.conclusion, title: check.title, rules: o.rules, seats_asked: o.seats.asked, seats_filled: o.seats.filled,
       reviewer: reviewer.severity ? `${reviewer.state}/${reviewer.severity}` : reviewer.state,
       // the findings without their texts
@@ -323,13 +350,26 @@ export async function publishApprovals(i: {
     }
   }
 
-  /** Posts the reply to `@pr-agents resolve` after the check; a failure is only a warning. */
+  /** Posts the reply to `@pr-agents resolve` or `approve` after the check; a failure is only a warning. */
   async function reply(text: string | null) {
     if (!text) return;
     try {
       await gh.comment(number, text);
     } catch (e) {
-      console.log(`::warning::The reply to @pr-agents resolve failed: ${(e as Error).message.slice(0, 200).replaceAll("\n", " ")}`);
+      console.log(`::warning::The reply to @pr-agents failed: ${(e as Error).message.slice(0, 200).replaceAll("\n", " ")}`);
+    }
+  }
+
+  /** Dismisses the live approving review. A failure is a warning and keeps the review, so a later run dismisses it again. */
+  async function dismiss(state: ApprovalsState, message: string, notes?: string[]) {
+    if (!state.review?.id) return;
+    try {
+      await gh.dismissReview(number, state.review.id, message);
+      state.review = null;
+    } catch (e) {
+      const text = `The approving review could not be dismissed: ${(e as Error).message.slice(0, 200).replaceAll("\n", " ")}`;
+      if (notes) notes.push(text);
+      else console.log(`::warning::${text}`);
     }
   }
 

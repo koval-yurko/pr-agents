@@ -6,6 +6,7 @@ import { parsePolicy, type PolicyFile, POLICY_PATH } from "../../approvals/src/p
 import { def } from "../../approvals/test/samples.ts";
 import type { ApprovalsInput, ApprovalsResult, ApprovalsState } from "../src/approvals.ts";
 import type { AgentResult } from "../src/artifacts.ts";
+import type { Command } from "../src/commands.ts";
 import { InvalidReviewComment, type PrData } from "../src/github.ts";
 import { findingId, type Finding } from "../../approvals/src/findings.ts";
 import { type ApprovalsPublishGitHub, publishApprovals } from "../src/approvals-publish.ts";
@@ -38,9 +39,11 @@ const input = (over: Partial<ApprovalsInput> = {}, state: Partial<ApprovalsState
 });
 const answers = (...a: [string, string][]): AgentResult => sampleResult({ actions: [], approvals: { answers: a.map(([key, value]) => ({ key, value })) } });
 
-function setup(o: { input?: ApprovalsInput | undefined; result?: AgentResult | null; pr?: Partial<PrData>; fail?: string; gh?: Partial<ApprovalsPublishGitHub> } = {}) {
+function setup(o: { input?: ApprovalsInput | undefined; result?: AgentResult | null; pr?: Partial<PrData>; fail?: string; gh?: Partial<ApprovalsPublishGitHub>; command?: Command; head?: string } = {}) {
   const log: [string, ...any[]][] = [];
-  const context = sampleContext({ agent: "approvals", trigger: "pr_pushed", command: null, commentText: "", commentId: null, input: "input" in o ? o.input : input() });
+  const head = o.head ?? HEAD;
+  const context = sampleContext({ agent: "approvals", trigger: "pr_pushed", command: o.command ?? null, commentText: "", commentId: null, input: "input" in o ? o.input : input() });
+  context.pr.headSha = head;
   const step = (name: string, value?: unknown) => async (...args: unknown[]): Promise<any> => {
     log.push([name, ...args]);
     if (o.fail === name) throw new Error("403");
@@ -50,15 +53,16 @@ function setup(o: { input?: ApprovalsInput | undefined; result?: AgentResult | n
     context, result: o.result === undefined ? answers() : o.result, runUrl: "https://run",
     gh: {
       pr: async () => ({
-        number: 7, state: "open", isDraft: false, isFork: false, title: "T", body: "B", author: { login: "ann", isBot: false }, headSha: HEAD, headRef: "feat",
+        number: 7, state: "open", isDraft: false, isFork: false, title: "T", body: "B", author: { login: "ann", isBot: false }, headSha: head, headRef: "feat",
         baseSha: "b".repeat(40), baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", labels: [], reviewers: [], ...o.pr,
       }),
       checkRun: step("checkRun"), upsertComment: step("upsertComment", 55), readState: step("readState", null),
       addLabel: step("addLabel"), removeLabel: step("removeLabel"), repoLabels: step("repoLabels", ["docs", "bug", "pr-agents-x"]),
       deleteComment: step("deleteComment"), requestReviewers: step("requestReviewers"), removeReviewers: step("removeReviewers"), commitAuthor: step("commitAuthor", "Carl"),
-      createReviewComment: step("createReviewComment"), resolveThread: step("resolveThread"), comment: step("comment"), ...o.gh,
+      createReviewComment: step("createReviewComment"), resolveThread: step("resolveThread"), comment: step("comment"),
+      approveReview: step("approveReview", 900), dismissReview: step("dismissReview"), ...o.gh,
     },
-    store: { saveDecision: step("saveDecision", true) },
+    store: { saveDecision: step("saveDecision", true), markDismissed: step("markDismissed", true) },
     now: () => NOW,
   });
   const names = () => log.map((l) => l[0]);
@@ -671,4 +675,128 @@ test("a 422 finding never gets a second try", async () => {
   await again.run();
   assert.deepEqual(calls(again, "createReviewComment"), []);
   assert.match(commentText(again), new RegExp(`${ID} \\[high\\] SQL injection \\(src/a\\.ts:3\\): text of SQL injection`));
+});
+
+/** the root rule passes with 0 seats and says bot: approves */
+const APPROVES = (() => {
+  const p = parsePolicy(`version: 1\nrules:\n  - purpose: "Any change"\n    paths: ["**"]\n    verdict: { bot: approves, seats: 0 }\n`);
+  assert.ok(p.ok, !p.ok ? p.errors.join() : "");
+  return [{ path: POLICY_PATH, dir: "", kind: "repo" as const, policy: p.policy }];
+})();
+const LIVE = { id: 900, runId: "r-old", heldKey: null };
+const approveBody = (title: string) => `Approvals approves this PR: ${title}. This review is information only. The required check \`PR Agents Approvals\` is the merge gate.`;
+
+test("an approve run replies with the error of collect after the check", async () => {
+  const s = setup({ input: input({ approve: { by: "ann", error: "The author of a PR cannot approve it." } }) });
+  await s.run();
+  const n = s.names();
+  assert.ok(n.lastIndexOf("checkRun") < n.indexOf("comment"), n.join());
+  assert.deepEqual(calls(s, "comment"), [[7, "The author of a PR cannot approve it."]]);
+});
+
+test("a valid approve run posts no reply", async () => {
+  const s = setup({ input: input({ approve: { by: "bob", error: null } }) });
+  await s.run();
+  assert.deepEqual(calls(s, "comment"), []);
+});
+
+test("posts an approving review when the check passes in enforce mode and every rule approves", async () => {
+  const s = setup({ input: input({ policies: APPROVES }) });
+  await s.run();
+  const check = s.checks()[0];
+  assert.equal(check.conclusion, "success");
+  assert.deepEqual(calls(s, "approveReview"), [[7, HEAD, approveBody(check.title)]]);
+  assert.ok(s.names().indexOf("approveReview") < s.names().indexOf("checkRun"));
+  assert.deepEqual(s.state().review, { id: 900, runId: sampleContext().runId, heldKey: null });
+});
+
+test("posts no approving review in observe mode, with a protected file, on a fork, when a rule does not approve, or with a live review", async () => {
+  const base = input().eval;
+  for (const [name, o] of [
+    ["observe", { input: input({ policies: APPROVES.map((f) => ({ ...f, policy: { ...f.policy, mode: "observe" as const } })) }) }],
+    ["protected", { input: input({ policies: APPROVES, eval: { ...base, files: base.files.map((f) => ({ ...f, protected: true })) } }) }],
+    ["fork", { input: input({ policies: APPROVES }), pr: { isFork: true } }],
+    ["comments", { input: input() }],
+    ["live", { input: input({ policies: APPROVES }, { review: LIVE }) }],
+  ] as const) {
+    const s = setup(o);
+    await s.run();
+    assert.deepEqual(calls(s, "approveReview"), [], name);
+  }
+  const live = setup({ input: input({ policies: APPROVES }, { review: LIVE }) });
+  await live.run();
+  assert.deepEqual(live.state().review, LIVE);
+  assert.deepEqual(calls(live, "dismissReview"), []);
+});
+
+test("dismisses the live review when the check fails", async () => {
+  const s = setup({ input: input({ policies: policy(2) }, { review: LIVE }) });
+  await s.run();
+  const check = s.checks()[0];
+  assert.equal(check.conclusion, "failure");
+  assert.deepEqual(calls(s, "dismissReview"), [[7, 900, `The check is now failure: ${check.title}.`]]);
+  assert.equal(s.state().review, null);
+});
+
+test("dismisses the live review when a rule stops approving and the check still passes", async () => {
+  const s = setup({ input: input({}, { review: LIVE }) });
+  await s.run();
+  assert.equal(s.checks()[0].conclusion, "success");
+  assert.deepEqual(calls(s, "dismissReview"), [[7, 900, "A rule that decides no longer says `bot: approves`."]]);
+  assert.equal(s.state().review, null);
+});
+
+test("dismisses the live review when the run fails; a failed dismissal is a log line and the check is still written", async (t) => {
+  const s = setup({ input: input({}, { review: LIVE }), result: null });
+  await s.run();
+  assert.deepEqual(s.names(), ["dismissReview", "checkRun"]);
+  assert.deepEqual(calls(s, "dismissReview"), [[7, 900, "The check is now failure: Approvals did not finish: the run failed."]]);
+  assert.equal(s.state().review, null);
+
+  quiet(t);
+  t.mock.method(console, "log", () => {});
+  const failed = setup({ input: input({}, { review: LIVE }), result: null, fail: "dismissReview" });
+  assert.equal((await failed.run()).githubError, undefined);
+  assert.equal(failed.checks()[0].conclusion, "failure");
+  // kept, so a later run dismisses it again
+  assert.deepEqual(failed.state().review, LIVE);
+});
+
+test("dismisses the live review when the PR opts out", async (t) => {
+  const s = setup({ input: input({}, { review: LIVE }), pr: { body: "<!-- pr-agents-disable: approvals -->" } });
+  await s.run();
+  assert.deepEqual(s.names(), ["dismissReview", "checkRun"]);
+  assert.deepEqual(calls(s, "dismissReview"), [[7, 900, "The check is now action_required: Turned off by the PR description."]]);
+  assert.equal(s.state().review, null);
+
+  t.mock.method(console, "log", () => {});
+  const failed = setup({ input: input({ policies: policy(2) }, { review: LIVE }), fail: "dismissReview" });
+  assert.equal((await failed.run()).status, "done");
+  assert.equal(failed.checks()[0].conclusion, "failure");
+});
+
+test("a person's dismissal sets dismissed_at and posts no new review on the same inputs", async () => {
+  const s = setup({ input: input({ policies: APPROVES, reviewDismissed: true }, { review: LIVE }) });
+  await s.run();
+  assert.deepEqual(calls(s, "markDismissed"), [["r-old", NOW.toISOString()]]);
+  assert.deepEqual(calls(s, "approveReview"), []);
+  const held = s.state().review!;
+  assert.deepEqual([held.id, held.runId, typeof held.heldKey], [null, "r-old", "string"]);
+
+  const same = setup({ input: input({ policies: APPROVES }, { review: held }) });
+  await same.run();
+  assert.deepEqual(calls(same, "approveReview"), []);
+  assert.deepEqual(same.state().review, held);
+
+  const approval = { ...input().eval, approvals: [{ by: "bob", fingerprint: "fp-now" }] };
+  for (const [name, o] of [
+    ["new head", { head: "e".repeat(40) }],
+    ["new approval", { input: input({ policies: APPROVES, eval: approval }, { review: held }) }],
+    ["rerun", { command: { name: "rerun approvals", agent: "approvals", arg: "" } }],
+  ] as const) {
+    const again = setup({ input: input({ policies: APPROVES }, { review: held }), ...o });
+    await again.run();
+    assert.equal(calls(again, "approveReview").length, 1, name);
+    assert.equal(again.state().review!.heldKey, null, name);
+  }
 });
