@@ -26,10 +26,20 @@ export interface Verdict {
   seats?: SeatSet[];
   maxAgeMs?: number | null;
 }
+export interface ResolutionSet {
+  if: Cond;
+  from: string[];
+}
+/** Who may close a finding: `all` for every classifier, or a list for each named classifier (a bare name, like repo/risk). */
+export interface Resolution {
+  all: ResolutionSet[] | null;
+  byClassifier: Record<string, ResolutionSet[]>;
+}
 export interface Override {
   if: Cond;
   verdict?: Verdict;
   reuse?: Cond;
+  findings?: Resolution;
 }
 export interface Rule {
   purpose: string;
@@ -39,6 +49,7 @@ export interface Rule {
   verdict: Verdict;
   override: Override[];
   reuse?: Cond;
+  findings?: Resolution;
   advisory: Call[];
   nested: Nested;
   run: RunOrder;
@@ -61,7 +72,7 @@ const MAX_BYTES = 448 * 1024;
 const MAX_CLASSIFIERS = 16;
 // reviewer/code_review always runs, so naming it under advisory adds no call
 const BUILT_IN = ["reviewer/code_review"];
-const NOT_YET = ["findings"];
+const MAX_SETS = 16;
 const UNITS: Record<string, number> = { m: 60_000, h: 3_600_000, d: 86_400_000 };
 const KEYWORDS = ["humans", "bots", "everyone", "nobody", "pr/authors", "pr/opened_by"];
 
@@ -71,6 +82,11 @@ function ageMs(s: string): number | null | undefined {
   const ms = m ? Number(m[1]) * UNITS[m[2]] : undefined;
   return ms !== undefined && ms >= 60_000 && ms <= 83 * UNITS.d ? ms : undefined;
 }
+/** The problem with an item of a people list, or null. */
+const personError = (f: string) => {
+  const item = f.replace(/^!/, "");
+  return item !== "nobody" && !KEYWORDS.includes(item) && !/^bot:[A-Za-z0-9][A-Za-z0-9._-]*$/.test(item) && !/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(item) ? `"${f}" is not a login, bot:<name> or one of ${KEYWORDS.join(", ")}` : null;
+};
 const isLogin = (item: string) => /^[A-Za-z0-9][A-Za-z0-9-]*$/.test(item) && !KEYWORDS.includes(item);
 
 const cond = z.union([z.boolean(), z.string()]);
@@ -93,8 +109,10 @@ const verdict = z
     max_age: z.string().refine((s) => ageMs(s) !== undefined, "max_age must be unset, or a number with m, h or d, from 1m to 83d").optional(),
   })
   .refine((v) => !(v.bot === "blocks" && v.seats !== undefined), "seats cannot be used with bot: blocks");
+const findings = z.strictObject({ resolution: z.unknown() });
+const resolutionSet = z.strictObject({ if: cond.optional(), from: z.union([z.string(), z.array(z.string()).min(1, "from cannot be empty")]) });
 const override = z
-  .strictObject({ if: cond, verdict: verdict.optional(), reuse: reuse.optional() })
+  .strictObject({ if: cond, verdict: verdict.optional(), reuse: reuse.optional(), findings: findings.optional() })
   .refine((o) => (o.verdict === undefined) !== (o.reuse === undefined), "an override needs exactly one of verdict and reuse");
 const rule = z.strictObject({
   purpose: z.string().min(1, "purpose cannot be empty").max(1000, "purpose can have at most 1,000 characters").refine((s) => !s.includes("\n"), "purpose must be 1 line"),
@@ -107,6 +125,7 @@ const rule = z.strictObject({
   verdict,
   override: z.array(override).max(16, "a rule can have at most 16 overrides").optional(),
   reuse: reuse.optional(),
+  findings: findings.optional(),
   advisory: z.array(z.string()).optional(),
   nested: z.enum(["overwrite", "inherit", "bypass"]).optional(),
   run: z.enum(["sequential", "parallel"]).optional(),
@@ -157,17 +176,6 @@ export function parsePolicy(text: string, opts: { above?: Locals; account?: bool
   const rawRules = raw && Array.isArray(raw.rules) ? (raw.rules as Record<string, unknown>[]) : [];
   // a condition reads the locals of the file that wrote it, which differs for a key that use copied from a file above
   const condLookup = (obj: unknown, key: string) => lookup((typeof obj === "object" && obj ? scopes.get(obj)?.[key] : undefined) ?? locals);
-  const dropNotYet = (o: unknown, where: string) => {
-    if (typeof o !== "object" || o === null) return;
-    for (const k of NOT_YET) if (k in o) errors.push(`${where}${where ? ": " : ""}${k} is not available yet`);
-    for (const k of NOT_YET) delete (o as Record<string, unknown>)[k];
-  };
-  dropNotYet(raw, "");
-  rawRules.forEach((r, i) => {
-    dropNotYet(r, `rule ${i + 1}`);
-    if (r && Array.isArray(r.override)) r.override.forEach((o, j) => dropNotYet(o, `rule ${i + 1}: override ${j + 1}`));
-  });
-
   const parsed = file.safeParse(raw);
   if (!parsed.success) {
     for (const issue of parsed.error.issues) {
@@ -198,8 +206,8 @@ export function parsePolicy(text: string, opts: { above?: Locals; account?: bool
         out.seats = (typeof v.seats === "number" ? (v.seats ? [{ count: v.seats, from: "humans" }] : []) : v.seats).map((s) => ({ count: s.count, from: [s.from].flat() }));
         for (const s of out.seats) {
           for (const f of s.from) {
-            const item = f.replace(/^!/, "");
-            if (item !== "nobody" && !KEYWORDS.includes(item) && !/^bot:[A-Za-z0-9][A-Za-z0-9._-]*$/.test(item) && !/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(item)) errors.push(`${name}: ${where}seats: "${f}" is not a login, bot:<name> or one of ${KEYWORDS.join(", ")}`);
+            const e = personError(f);
+            if (e) errors.push(`${name}: ${where}seats: ${e}`);
           }
           if (s.from.some((f) => f.replace(/^!/, "") === "nobody")) errors.push(`${name}: ${where}seats: nobody cannot be used in from`);
           const logins = new Set(s.from);
@@ -208,6 +216,36 @@ export function parsePolicy(text: string, opts: { above?: Locals; account?: bool
       }
       if (v.max_age !== undefined) out.maxAgeMs = ageMs(v.max_age);
       return out;
+    };
+    const toSets = (v: unknown, where: string, owner: unknown): ResolutionSet[] => {
+      const items = typeof v === "string" ? [{ from: v }] : Array.isArray(v) && v.every((x) => typeof x === "string") ? [{ from: v }] : Array.isArray(v) ? v : null;
+      if (!items?.length) return (errors.push(`${name}: ${where}: needs a people list or a list of sets { if, from }`), []);
+      if (items.length > MAX_SETS) errors.push(`${name}: ${where}: resolution can have at most ${MAX_SETS} sets`);
+      return items.flatMap((x, k) => {
+        const p = resolutionSet.safeParse(x);
+        if (!p.success) return (errors.push(`${name}: ${where}: ${p.error.issues.map((i) => i.message + (i.code === "unrecognized_keys" ? `: ${i.keys.join(", ")}` : "")).join("; ")}`), []);
+        const from = [p.data.from].flat();
+        for (const f of from) {
+          const e = personError(f);
+          if (e) errors.push(`${name}: ${where}: ${e}`);
+        }
+        if (from.includes("nobody") && from.length > 1) errors.push(`${name}: ${where}: nobody must stand alone`);
+        if (p.data.if === undefined && k < items.length - 1) errors.push(`${name}: ${where}: a set without if must be the last one`);
+        const c = p.data.if === undefined ? true : (tryParse(`${where} if`, () => parseCondition(p.data.if as string | boolean, false, condLookup(owner, "findings"), opts.classifier, { resolution: true })) ?? true);
+        return [{ if: c, from }];
+      });
+    };
+    const toResolution = (f: z.infer<typeof findings>, where: string, owner: unknown): Resolution => {
+      const v = f.resolution;
+      const w = `${where}findings.resolution`;
+      if (typeof v !== "object" || v === null || Array.isArray(v)) return { all: toSets(v, w, owner), byClassifier: {} };
+      const byClassifier: Record<string, ResolutionSet[]> = {};
+      for (const [k, x] of Object.entries(v)) {
+        const m = /^(repo|org)\/([a-z0-9_]+)$/.exec(k);
+        if (k !== "reviewer/code_review" && !(m && opts.classifier?.(m[1] as "repo" | "org", m[2])?.tools.includes("findings"))) errors.push(`${name}: ${w}: ${k} has no findings`);
+        byClassifier[k] = toSets(x, `${w}.${k}`, owner);
+      }
+      return { all: null, byClassifier };
     };
     const rawRule = rawRules[i];
     const rawOverrides = (rawRule.override ?? []) as unknown[];
@@ -223,6 +261,7 @@ export function parsePolicy(text: string, opts: { above?: Locals; account?: bool
       }
       const ru = toReuse(o.reuse, `${w} reuse`, rawOverrides[j]);
       if (ru !== undefined) out.reuse = ru;
+      if (o.findings) out.findings = toResolution(o.findings, `${w}: `, rawOverrides[j]);
       return out;
     });
     total += overrides.length;
@@ -239,6 +278,7 @@ export function parsePolicy(text: string, opts: { above?: Locals; account?: bool
     };
     const ru = toReuse(r.reuse, "reuse", rawRule);
     if (ru !== undefined) out.reuse = ru;
+    if (r.findings) out.findings = toResolution(r.findings, "", rawRule);
     for (const p of r.paths) {
       const item = p.replace(/^!/, "");
       // localizeAccount keeps only org: items, so a plain item would drop out unseen

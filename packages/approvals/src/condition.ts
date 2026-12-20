@@ -16,7 +16,7 @@ export type Cond =
 
 const MAX_CHARS = 4096;
 const MAX_DEPTH = 8;
-const ORDERED = ["reviewer/diff", "reviewer/code_review.severity"];
+const ORDERED = ["reviewer/diff", "reviewer/code_review.severity", "finding/severity"];
 const PEOPLE_WORDS = ["humans", "bots", "everyone", "nobody", "pr/authors", "pr/opened_by"];
 const LOCAL = /^@\^?[a-z_][a-z0-9_]*$/;
 // a local that holds a call can be followed by .output
@@ -39,6 +39,7 @@ const FACTS: Record<string, Kind> = {
   "reviewer/code_review": ["pass", "fail", "error", "incomplete"],
   "reviewer/code_review.severity": ["none", "minimal", "high"],
   "reviewer/diff": ["trivial", "same_intent", "different"],
+  "finding/severity": [...SEVERITIES],
 };
 
 const fail = (msg: string): never => {
@@ -97,8 +98,8 @@ function tokenize(text: string): string[] {
   return out;
 }
 
-/** `inReuse` allows the fact reviewer/diff, which only a reuse condition may read. `local` finds "@name" (the ref is the name, with its ^). */
-export function parseCondition(text: string | boolean, inReuse = false, local?: LocalLookup, classifier?: ClassifierLookup): Cond {
+/** `opts.resolution` allows the fact finding/severity, which only the `if` of a findings.resolution set may read. `inReuse` allows the fact reviewer/diff, which only a reuse condition may read. `local` finds "@name" (the ref is the name, with its ^). */
+export function parseCondition(text: string | boolean, inReuse = false, local?: LocalLookup, classifier?: ClassifierLookup, opts: { resolution?: boolean } = {}): Cond {
   if (typeof text === "boolean") return text;
   if (text.length > MAX_CHARS) fail("A condition may have at most 4,096 characters");
   const toks = tokenize(text);
@@ -192,6 +193,7 @@ export function parseCondition(text: string | boolean, inReuse = false, local?: 
     const fact = next();
     if (/^(repo|org)\//.test(fact)) return classifierComparison(fact, quant);
     const kind = FACTS[fact] ?? fail(`unknown fact "${fact}"`);
+    if (fact === "finding/severity" && !opts.resolution) fail("finding/severity works only in findings.resolution");
     if (fact === "reviewer/diff" && !inReuse) fail("reviewer/diff can only be used in reuse");
     if (kind === "authors" && !quant) fail(`${fact} needs ANY or ALL`);
     if (quant && kind !== "authors" && kind !== "approved_by") fail(`${fact} does not take ANY or ALL`);
@@ -227,7 +229,7 @@ export function parseCondition(text: string | boolean, inReuse = false, local?: 
       if (suffix) fail(`the local "${ref}" is not a classifier call, so ${suffix} cannot follow it`);
       // a text local is read as a condition in parentheses, with the locals of its own file
       if (typeof value === "boolean") return value;
-      return typeof value === "string" ? parseCondition(value, inReuse, own, classifier) : fail("A local used as a condition must hold a text, true or false");
+      return typeof value === "string" ? parseCondition(value, inReuse, own, classifier, opts) : fail("A local used as a condition must hold a text, true or false");
     }
     if (peek() !== "(") return comparison();
     if (depth >= MAX_DEPTH) fail("A condition may have at most 8 levels of parentheses");
