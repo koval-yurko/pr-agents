@@ -42,7 +42,7 @@ flowchart TD
 
 - **Order.** A merge conflict is alone in its run. Otherwise: the instruction, failing checks, Important findings, review comments. At most 10 problems.
 - **Wait.** While a check runs, the run plans nothing. A later event wakes it again.
-- **Checks before a push.** `checkBundle` refuses all commits when 1 commit has another author, skips CI or changes a protected workflow file.
+- **Checks before a push.** `checkBundle` refuses all commits when 1 commit has another author, skips CI, or changes a workflow file without `steward.workflows`.
 - **Push.** Without force, so a push by a person at the same moment wins. Without Supabase, it does not push.
 - **Undo.** Each push comment gives the `git revert` command. The Steward does not repeat a reverted fix.
 
