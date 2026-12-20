@@ -536,6 +536,7 @@ test("rerun approvals drops classifier results and diffs, keeps the record", asy
   assert.deepEqual(input.state.diffs, {});
   assert.deepEqual(input.state.record, { head: HEAD, pushers: ["ann"], gap: false });
   assert.equal(handlers["command:rerun approvals"], handlers["approvals:pr_pushed"]);
+  assert.equal(handlers["command:approve"], handlers["approvals:pr_pushed"]);
 });
 
 test("a PR that breaks a def.yml gets the error with its path", async () => {

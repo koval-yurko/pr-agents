@@ -82,6 +82,8 @@ export interface Outcome {
   /** new person closes that the lists allow */
   closes: { id: string; classifier: string; by: Account }[];
   refused: { id: string; by: Account; text: string }[];
+  /** true only on success when every rule that decides says bot: approves */
+  approves: boolean;
 }
 
 export const MAX_FILES = 2000;
@@ -154,7 +156,7 @@ function decide(i: EvalInput, closed: Set<string> | null): Outcome {
   const calls = new Map<string, Outcome["calls"][number]>();
   let extra: Partial<Outcome> = {};
   const result = (conclusion: Outcome["conclusion"], title: string, lines: string[] = []): Outcome => ({
-    conclusion, title, lines, rules: [], seats: { asked: 0, filled: 0 }, advisory: [], selected: [], matched: [], closes: [], refused: [], ...extra, questions: [...questions.values()], calls: [...calls.values()],
+    conclusion, title, lines, rules: [], seats: { asked: 0, filled: 0 }, advisory: [], selected: [], matched: [], closes: [], refused: [], approves: false, ...extra, questions: [...questions.values()], calls: [...calls.values()],
   });
   /** the result of a call, and its key; no key when the definition is not found */
   const classifier = (call: Call, dir: string) => {
@@ -405,7 +407,6 @@ function decide(i: EvalInput, closed: Set<string> | null): Outcome {
   // combine
   const block = applied.find((a) => a.verdict.bot === "blocks");
   if (block) return result("failure", `Held by the rule '${block.rule.purpose}'`);
-  // blocks is the strictest bot; approves and comments have the same effect in this epic
 
   // seats
   const sets: { set: SeatSet; approvers: Account[] }[] = [];
@@ -443,5 +444,6 @@ function decide(i: EvalInput, closed: Set<string> | null): Outcome {
   if (ages.length && reads.length && i.now.getTime() - Math.min(...reads) > Math.min(...ages)) {
     return result("failure", "Results are older than the policy allows", [...lines, `The oldest result is from ${new Date(Math.min(...reads)).toISOString()}.`]);
   }
+  extra = { ...extra, approves: applied.length > 0 && applied.every((a) => a.verdict.bot === "approves") };
   return result("success", `Approved: ${total} of ${asked} seats filled`, lines);
 }

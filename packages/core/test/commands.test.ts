@@ -50,6 +50,10 @@ test("each listed command is one that the parser knows", () => {
   for (const { name } of COMMAND_LIST) assert.equal(parseComment(`@pr-agents ${name}`)?.name, name);
 });
 
+test("the help of approve", () => {
+  assert.equal(COMMAND_LIST.find((c) => c.name === "approve")!.help, "approve this PR for the Approvals check");
+});
+
 test("the help of fix names the instruction", () => {
   assert.equal(COMMAND_LIST.find((c) => c.name === "fix")!.help, "start the Steward on this PR; add an instruction to steer it");
 });

@@ -119,7 +119,7 @@ function trim(state: ApprovalsState, named: ReturnType<typeof namedCalls>) {
 }
 
 const outcome = (conclusion: Outcome["conclusion"], title: string, lines: string[] = []): Outcome =>
-  ({ conclusion, title, lines, rules: [], seats: { asked: 0, filled: 0 }, questions: [], calls: [], selected: [], matched: [], advisory: [], closes: [], refused: [] });
+  ({ conclusion, title, lines, rules: [], seats: { asked: 0, filled: 0 }, questions: [], calls: [], selected: [], matched: [], advisory: [], closes: [], refused: [], approves: false });
 
 /**
  * Trusted: decides and writes the Approvals check. The input comes only from the context, which collect wrote;
