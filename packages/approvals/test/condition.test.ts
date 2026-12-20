@@ -78,7 +78,7 @@ test("repo/ facts with inputs and outputs", () => {
   assert.throws(() => parseCondition("repo/two = a", false, undefined, LOOKUP), /needs an output/);
   assert.throws(() => parseCondition("repo/none = x", false, undefined, LOOKUP), /no outputs/);
   assert.throws(() => parseCondition("repo/risk.nope = low", false, undefined, LOOKUP), /unknown output/);
-  assert.throws(() => parseCondition("repo/risk.severity = high", false, undefined, LOOKUP), /findings is not available yet/);
+  assert.throws(() => parseCondition("repo/risk.severity = high", false, undefined, LOOKUP), /`repo\/risk.severity` needs the tool findings/);
   assert.throws(() => parseCondition("repo/risk = error", true, undefined, LOOKUP), /reuse/);
   assert.throws(() => parseCondition("repo/x = a", false, undefined, LOOKUP), /unknown classifier "repo\/x"/);
   assert.throws(() => parseCondition("ANY repo/risk = low", false, undefined, LOOKUP), /ANY or ALL/);
@@ -122,11 +122,23 @@ test("a local stands for a whole classifier call", () => {
   assert.deepEqual(parseCondition("@risk >= medium", false, local, LOOKUP), written);
   assert.deepEqual(parseCondition("@risk2 >= medium", false, local, LOOKUP), written);
   assert.deepEqual(parseCondition("@cond", false, local, LOOKUP), parseCondition("repo/risk = low", false, undefined, LOOKUP));
-  assert.throws(() => parseCondition("@risk.severity <= low", false, local, LOOKUP), /findings is not available yet/);
+  assert.throws(() => parseCondition("@risk.severity <= low", false, local, LOOKUP), /`repo\/risk.severity` needs the tool findings/);
   assert.throws(() => parseCondition("@cond.level = low", false, local, LOOKUP), /not a classifier call/);
   assert.deepEqual(parseCall("@risk", LOOKUP, local), { kind: "repo", name: "risk", inputs: { rigor: "thorough" }, output: null });
 });
 
 test("a classifier name over 64 characters is refused clearly", () => {
   assert.throws(() => parseCondition(`repo/${"a".repeat(65)} = x`, false, undefined, LOOKUP), /at most 64 characters/);
+});
+
+test("repo/scan.severity is ordered with all 6 operators; a bare repo/scan is refused", () => {
+  for (const cmp of ["=", "!=", "<", "<=", ">", ">="]) {
+    assert.deepEqual(parseCondition(`repo/scan.severity ${cmp} medium`, false, undefined, LOOKUP), {
+      fact: "repo/scan", quant: null, cmp, value: "medium", call: { kind: "repo", name: "scan", inputs: {}, output: "severity" },
+    });
+  }
+  assert.ok(parseCondition("repo/scan.severity >= high", false, undefined, LOOKUP));
+  assert.throws(() => parseCondition("repo/scan.severity = huge", false, undefined, LOOKUP), /huge/);
+  assert.throws(() => parseCondition("repo/scan = low", false, undefined, LOOKUP), /`repo\/scan` has no output: read .severity, = error or = incomplete/);
+  assert.ok(parseCondition("repo/scan = error", false, undefined, LOOKUP));
 });

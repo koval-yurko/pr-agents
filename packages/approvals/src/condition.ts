@@ -1,4 +1,5 @@
 import type { Call, ClassifierDef } from "./classify/def.ts";
+import { SEVERITIES } from "./findings.ts";
 import type { LocalLookup } from "./locals.ts";
 
 export type { Call } from "./classify/def.ts";
@@ -68,7 +69,7 @@ function readCall(t: string, classifier?: ClassifierLookup, local?: LocalLookup)
       inputs[k] = Number.isInteger(n) && n >= spec.min && n <= spec.max ? n : fail(`${t}: the input ${k} needs a whole number from ${spec.min} to ${spec.max}`);
     }
   }
-  if (output === "severity") fail(`${t}: findings is not available yet`);
+  if (output === "severity" && !def.tools.includes("findings")) fail(`\`${kind}/${name}.severity\` needs the tool findings`);
   return { call: { kind, name, inputs, output: output ?? null }, def, output };
 }
 
@@ -156,7 +157,7 @@ export function parseCondition(text: string | boolean, inReuse = false, local?: 
     const { call, def, output } = readCall(t, classifier, own);
     const fact = `${call.kind}/${call.name}`;
     if (quant) fail(`${fact} does not take ANY or ALL`);
-    if (output !== undefined && !Object.hasOwn(def.outputs, output)) fail(`${t}: unknown output "${output}"`);
+    if (output !== undefined && output !== "severity" && !Object.hasOwn(def.outputs, output)) fail(`${t}: unknown output "${output}"`);
     const cmp = operator();
     if (MISSING.includes(peek() ?? "")) {
       const value = next();
@@ -165,8 +166,10 @@ export function parseCondition(text: string | boolean, inReuse = false, local?: 
       return { fact, quant, cmp, value, call };
     }
     const names = Object.keys(def.outputs);
-    const out = output ?? (names.length === 1 ? names[0] : names.length ? fail(`${t} needs an output: write .${names.join(" or .")}`) : fail(`${t} has no outputs: read it with = error or = incomplete`));
-    const spec = Object.hasOwn(def.outputs, out) ? def.outputs[out] : fail(`${t}: unknown output "${out}"`);
+    const none = def.tools.includes("findings") ? `\`${fact}\` has no output: read .severity, = error or = incomplete` : `${t} has no outputs: read it with = error or = incomplete`;
+    const out = output ?? (names.length === 1 ? names[0] : names.length ? fail(`${t} needs an output: write .${names.join(" or .")}`) : fail(none));
+    // .severity is no declared output: it reads the worst open finding
+    const spec = out === "severity" ? { type: "ordinal" as const, values: [...SEVERITIES] } : Object.hasOwn(def.outputs, out) ? def.outputs[out] : fail(`${t}: unknown output "${out}"`);
     if (spec.type === "criteria" && cmp !== "=" && cmp !== "!=") fail(`${t} takes only = and !=`);
     let value: number | string, at: number, first: number, last: number;
     if (spec.type === "numeric") {
