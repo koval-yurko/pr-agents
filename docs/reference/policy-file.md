@@ -392,6 +392,47 @@ findings:
     reviewer/code_review: nobody
 ```
 
+## Bot PRs and Dependabot
+
+Approvals judges a bot PR like a PR of a person, but a bot has no author seat. So `seats: 1` needs 1 person. Only a rule with `seats: 0` lets a bot PR merge alone.
+
+This policy lets Dependabot updates of the lockfile merge alone:
+
+```yaml
+version: 1
+rules:
+  - purpose: "A person reviews each change that is not only from Dependabot."
+    paths: ["**"]
+    if: "ANY pr/authors != bot:dependabot"
+    verdict: { bot: comments, seats: 1 }
+  - purpose: "Dependabot updates of the lockfile merge alone."
+    paths: ["package.json", "package-lock.json"]
+    if: "ALL pr/authors = bot:dependabot"
+    verdict: { bot: comments, seats: 0 }
+```
+
+- **Why the `"**"` rule has an `if`.** The strictest verdict wins. So the rule that asks for a person must not apply to a Dependabot PR.
+- **Other files.** A Dependabot PR that also changes another file gets "No rule applies" and stays blocked.
+- **A person pushes.** Then `pr/authors` holds that person, and the `"**"` rule applies.
+- **Do not leave the lockfile out of the `"**"` rule with `"!"` items.** Then a PR of a person that changes the lockfile gets "No rule applies". That check never clears.
+
+## Known limits
+
+| Limit | What happens |
+|---|---|
+| More than 2,000 changed files | The check is `failure` ("Change too large to evaluate"). |
+| More than 300 files between an approved commit and the head | `reviewer/diff` is `different`, so only a `reuse` that accepts `different` keeps the approval. |
+| 250 or more commits in the PR | `pr/authors` gets `unknown`. |
+| A diff of more than 40,000 characters | `reviewer/diff` is `different`, without a model. |
+| A gap in the push record | `pr/authors` gets `unknown` for the life of the PR; a new PR from the same branch clears it. |
+| `max_age` | No clock starts a run, so a too old result turns the check red only at the next run. |
+| Fork PRs | They get no Approvals run, because they get no secrets. |
+| A PR with a merge conflict | GitHub starts no workflow, so the check can be old. |
+| `reviewer/code_review` | Approvals does not start a review, so with no review the fact has no result. |
+| A revert without a PR | Only a merged revert PR marks the reverted decision in Supabase. |
+
+A gap comes from a push that Approvals did not see. Examples are a push during a merge conflict, a PR that was open before Approvals, or a cancelled run.
+
 ## Validation
 
 The validator refuses the whole file for any of these. A broken file on the default branch makes each check `failure` ("The policy file cannot be used").
