@@ -29,7 +29,10 @@ rules:
 `;
 const REUSE = `${POLICY}    reuse: { seats: "reviewer/diff <= same_intent" }\n`;
 type Check = NonNullable<Awaited<ReturnType<GitHub["reviewerCheck"]>>>;
-const review = (login: string, state: string, commitId = HEAD) => ({ login, isBot: false, state, commitId });
+const review = (login: string, state: string, commitId = HEAD, submittedAt = "") => ({ id: 1, login, isBot: false, state, commitId, submittedAt });
+const APPROVE = "@pr-agents approve";
+const comment = (login: string, createdAt: string, body = APPROVE, over: { isBot?: boolean; updatedAt?: string } = {}) =>
+  ({ id: 1, nodeId: `C-${login}-${createdAt}`, login, isBot: false, body, createdAt, updatedAt: createdAt, ...over });
 
 interface Over {
   pr?: Partial<PrData>; policy?: string | null; headPolicy?: string | null; files?: File[]; compare?: Record<string, File[]>;
@@ -49,6 +52,12 @@ interface Over {
   reviewerThreads?: Thread[] | "fail";
   /** the arg of `@pr-agents resolve` */
   resolve?: string;
+  /** the PR comments */
+  comments?: ReturnType<typeof comment>[];
+  /** state.seen; set turns it on in the default state */
+  seen?: { sha: string; at: string }[];
+  /** an approve run started by the comment with this node_id */
+  approve?: string;
 }
 function setup(over: Over = {}) {
   const calls: unknown[][] = [];
@@ -58,7 +67,7 @@ function setup(over: Over = {}) {
       number: 7, state: "open", isDraft: false, isFork: false, title: "T", body: "", author: { login: "ann", isBot: false },
       headSha: HEAD, headRef: "feat", baseSha: BASE, baseRef: "main", merged: false, createdAt: "2026-12-01T10:00:00Z", labels: [], reviewers: [], ...over.pr,
     }),
-    readState: async () => ("state" in over ? over.state : { v: 1, record: { head: HEAD, pushers: ["ann"], gap: false }, diffs: {}, commentId: null }),
+    readState: async () => ("state" in over ? over.state : { v: 1, record: { head: HEAD, pushers: ["ann"], gap: false }, diffs: {}, commentId: null, ...(over.seen ? { seen: over.seen } : {}) }),
     defaultBranchTree: async () => ({ paths: over.tree ?? (over.policy === null ? [] : [POLICY_PATH]), truncated: over.truncated ?? false }),
     defaultBranchFile: async (path: string) => (path === POLICY_PATH ? (over.policy === undefined ? POLICY : over.policy) : over.texts?.[path] ?? null),
     otherRepoFile: async (fullName: string, path: string) => {
@@ -79,6 +88,7 @@ function setup(over: Over = {}) {
     prCommitInfo: async () => over.commits ?? [{ authorLogin: "ann", committerLogin: "web-flow", authorEmail: "ann@x" }],
     visibility: async () => "private" as const,
     reviews: async () => over.reviews ?? [],
+    issueComments: async () => over.comments ?? [],
     permission: async (login: string) => { calls.push(["permission", login]); return over.permissions?.[login] ?? "write"; },
     reviewerCheck: async (sha: string, appId: number) => { calls.push(["reviewerCheck", sha, appId]); return over.check ?? null; },
     reviewerRunning: async () => over.running ?? false,
@@ -96,8 +106,9 @@ function setup(over: Over = {}) {
   const context = sampleContext({
     agent: "approvals",
     ...(over.rerun ? { trigger: "command", command: { name: "rerun approvals", agent: "approvals", arg: "" } }
+      : over.approve !== undefined ? { trigger: "command", command: { name: "approve", agent: "approvals", arg: "" } }
       : over.resolve !== undefined ? { trigger: "command", command: { name: "resolve", agent: "approvals", arg: over.resolve } } : { trigger: "pr_pushed", command: null }),
-    commentText: "", commentId: null, actor: { login: over.actor ?? "ann", permission: "write" }, ...(over.push ? { push: over.push } : {}),
+    commentText: "", commentId: over.approve ?? null, actor: { login: over.actor ?? "ann", permission: "write" }, ...(over.push ? { push: over.push } : {}),
     ...(over.notice ? { notice: over.notice } : {}),
   });
   if (over.account !== undefined) context.config = { ...context.config, approvals: { account: "o/policies/account" } };
@@ -647,4 +658,101 @@ test("collect gives the usage error for 9 IDs or a bad ID", async () => {
 test("an old state marker without findings and closes still parses", () => {
   const state = approvalsStateSchema.parse({ v: 1, record: null, diffs: {}, commentId: null });
   assert.deepEqual([state.findings, state.closes], [{}, {}]);
+});
+
+const T = (h: number) => `2026-12-01T${String(h).padStart(2, "0")}:00:00Z`;
+const AUTHOR_TEXT = "The author of a PR cannot approve it.";
+const STALE = "This approval came before the newest push. Post `@pr-agents approve` again.";
+const WRITE_ONLY = "Write only `@pr-agents approve` in the comment, with no other text.";
+
+test("collect appends the head it sees for the first time to seen, with the time now", async () => {
+  const before = Date.now();
+  const { seen } = (await setup({ seen: [{ sha: "c0", at: T(8) }] }).run()).state;
+  assert.deepEqual(seen.map((e) => e.sha), ["c0", HEAD]);
+  assert.ok(Date.parse(seen[1]!.at) >= before && Date.parse(seen[1]!.at) <= Date.now());
+  assert.deepEqual((await setup({ seen: [{ sha: "c0", at: T(8) }, { sha: HEAD, at: T(9) }] }).run()).state.seen, [{ sha: "c0", at: T(8) }, { sha: HEAD, at: T(9) }]);
+  const fifty = Array.from({ length: 50 }, (_, k) => ({ sha: `s${k}`, at: T(1) }));
+  const kept = (await setup({ seen: fifty }).run()).state.seen;
+  assert.deepEqual(kept.map((e) => e.sha), [...fifty.slice(1).map((e) => e.sha), HEAD]);
+});
+
+test("an approve comment of a writer after the head was seen counts as an approval of the head", async () => {
+  const input = await setup({ seen: [{ sha: HEAD, at: T(9) }], comments: [comment("Bob", T(10))] }).run();
+  assert.deepEqual(input.eval.approvals, [{ by: "bob", fingerprint: input.eval.fingerprint }]);
+  assert.equal(input.approve, null);
+});
+
+test("an approve comment from before the head was seen binds to the older head", async () => {
+  const seen = [{ sha: "c0", at: T(8) }, { sha: HEAD, at: T(12) }];
+  const same = await setup({ seen, comments: [comment("bob", T(10))], compare: { c0: [file("src/a.ts")] } }).run();
+  assert.deepEqual(same.eval.approvals, [{ by: "bob", fingerprint: same.eval.fingerprint }]);
+  const old = [file("src/a.ts", { patch: "@@ -1 +1 @@\n+old" })];
+  const other = await setup({ seen, comments: [comment("bob", T(10))], compare: { c0: old } }).run();
+  assert.deepEqual(other.eval.approvals, [{ by: "bob", fingerprint: fingerprint(old) }]);
+  assert.notEqual(fingerprint(old), other.eval.fingerprint);
+  // older than every entry: binds to nothing
+  assert.deepEqual((await setup({ seen, comments: [comment("bob", T(7))] }).run()).eval.approvals, []);
+});
+
+test("an edited approve comment does not count", async () => {
+  const input = await setup({ seen: [{ sha: HEAD, at: T(9) }], comments: [comment("bob", T(10), APPROVE, { updatedAt: T(11) })] }).run();
+  assert.deepEqual(input.eval.approvals, []);
+});
+
+test("an approve comment with more text does not count", async () => {
+  const input = await setup({ seen: [{ sha: HEAD, at: T(9) }], comments: [comment("bob", T(10), `${APPROVE} please`), comment("cat", T(10), "  @PR-Agents Approve \n")] }).run();
+  assert.deepEqual(input.eval.approvals.map((a) => a.by), ["cat"]);
+});
+
+test("a bot approve comment does not count", async () => {
+  const input = await setup({ seen: [{ sha: HEAD, at: T(9) }], comments: [comment("helper[bot]", T(10), APPROVE, { isBot: true })] }).run();
+  assert.deepEqual(input.eval.approvals, []);
+});
+
+test("an approve comment of a person without write access does not count", async () => {
+  const s = setup({ seen: [{ sha: HEAD, at: T(9) }], comments: [comment("Reader", T(10))], permissions: { reader: "read" } });
+  const input = await s.run();
+  assert.deepEqual(input.eval.approvals, []);
+  assert.ok(s.calls.some((c) => c[0] === "permission" && c[1] === "reader"));
+});
+
+test("the latest of a review and an approve comment counts", async () => {
+  const seen = [{ sha: HEAD, at: T(8) }];
+  const after = await setup({ seen, reviews: [review("bob", "CHANGES_REQUESTED", HEAD, T(9))], comments: [comment("bob", T(10))] }).run();
+  assert.deepEqual(after.eval.approvals.map((a) => a.by), ["bob"]);
+  assert.deepEqual(after.eval.changesRequested, []);
+  const before = await setup({ seen, reviews: [review("bob", "CHANGES_REQUESTED", HEAD, T(11))], comments: [comment("bob", T(10))] }).run();
+  assert.deepEqual(before.eval.approvals, []);
+  assert.deepEqual(before.eval.changesRequested, ["bob"]);
+  const dismissed = await setup({ seen, reviews: [review("bob", "DISMISSED", HEAD, T(11))], comments: [comment("bob", T(10))] }).run();
+  assert.deepEqual(dismissed.eval.approvals, []);
+});
+
+test("the approve comment of the opener does not count", async () => {
+  const c = comment("Ann", T(10));
+  const input = await setup({ seen: [{ sha: HEAD, at: T(9) }], comments: [c], approve: c.nodeId }).run();
+  assert.deepEqual(input.eval.approvals, []);
+  assert.deepEqual(input.approve, { by: "ann", error: AUTHOR_TEXT });
+});
+
+test("an approve run gives the error of its comment, found by its node_id", async () => {
+  const seen = [{ sha: "c0", at: T(8) }, { sha: HEAD, at: T(12) }];
+  const old = [file("src/a.ts", { patch: "@@ -1 +1 @@\n+old" })];
+  const stale = comment("bob", T(10));
+  assert.deepEqual((await setup({ seen, comments: [stale], compare: { c0: old }, approve: stale.nodeId, actor: "Bob" }).run()).approve, { by: "bob", error: STALE });
+  const nothing = comment("bob", T(7));
+  assert.deepEqual((await setup({ seen, comments: [nothing], approve: nothing.nodeId, actor: "bob" }).run()).approve, { by: "bob", error: STALE });
+  const more = comment("bob", T(13), `${APPROVE} now`);
+  assert.deepEqual((await setup({ seen, comments: [comment("bob", T(12)), more], approve: more.nodeId, actor: "bob" }).run()).approve, { by: "bob", error: WRITE_ONLY });
+  const good = comment("bob", T(13));
+  assert.deepEqual((await setup({ seen, comments: [stale, good], compare: { c0: old }, approve: good.nodeId, actor: "bob" }).run()).approve, { by: "bob", error: null });
+});
+
+test("reviewDismissed is true when the kept review is DISMISSED", async () => {
+  const kept = (id: number | null) => ({ v: 1, record: { head: HEAD, pushers: ["ann"], gap: false }, diffs: {}, commentId: null, review: { id, runId: "r1", heldKey: null } });
+  const ours = (state: string) => ({ ...review("pr-agents-approvals[bot]", state), id: 5, isBot: true });
+  assert.equal((await setup({ state: kept(5), reviews: [ours("DISMISSED")] }).run()).reviewDismissed, true);
+  assert.equal((await setup({ state: kept(5), reviews: [ours("APPROVED")] }).run()).reviewDismissed, false);
+  assert.equal((await setup({ state: kept(5), reviews: [] }).run()).reviewDismissed, false);
+  assert.equal((await setup({ state: kept(null), reviews: [{ ...ours("DISMISSED"), id: 0 }] }).run()).reviewDismissed, false);
 });
