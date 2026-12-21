@@ -1,67 +1,75 @@
 # Feedback
 
-The agents learn from their mistakes in 2 ways. A confirmed Reviewer mistake becomes a new case for the [Evaluation](evaluation.md), so the same mistake cannot come back unseen. A mistake that repeats in 3 PRs becomes a learned rule in `REVIEW.md`. A person decides at each step.
+The agents make mistakes on real PRs. For example, the Reviewer reports a bug that is not a bug, or it misses a real one. We use these mistakes to make the agents better.
 
-## How does a mistake come back as a test or a rule?
+## What happens with a mistake?
 
-The loop starts when a PR closes. The upper path makes eval cases. The lower path makes learned rules.
+A mistake can have 2 results: a new test for the agent, or a new rule for the repo.
 
-![The feedback loop: a closed PR gives failed cases, a person confirms them, and they become eval cases and learned rules](diagrams/feedback-loop.drawio.svg)
+```mermaid
+flowchart TD
+    closed(["A PR closes"]) --> mistake["The Reviewer saves its possible mistakes"]
+    mistake -- "A person confirms<br/>the mistake" --> test["New test case"]
+    mistake -- "The same mistake<br/>in 3 PRs" --> rule["New rule in REVIEW.md, after a person merges it"]
+    test --> testresult(["Each changed Reviewer runs on this test"])
+    rule --> ruleresult(["The next reviews of the repo follow this rule"])
+```
 
-- **Close run.** The Reviewer judges each finding as `fixed`, `not_fixed` or `unclear`, and looks for bugs that people named in comments.
-- **Failed cases.** The close run saves its candidates in `failed_cases` and adds them to the Langfuse queue `pr-agents-failed-cases` at once.
-- **Decision.** A person with write access sets the score `failed_case` to `confirmed` or `rejected`. The latest score decides.
-- **Nightly sync.** `failed-cases.yml` runs at 03:17 UTC. It applies the scores, adds Steward and fix-PR candidates, and writes candidate rules.
-- **Scores.** Each close run also sends `finding_fixed`, `finding_thumbs_down`, `pr_findings` and `pr_cost_usd` to Langfuse.
+- **The Reviewer saves its possible mistakes.** After the PR closes, the Reviewer checks its findings again: was each one fixed, and did people name a bug that it missed? This run is the **close run**.
+- **A person confirms the mistake.** The possible mistakes wait in the Langfuse queue `pr-agents-failed-cases`. A person sets the score `failed_case` to `confirmed` or `rejected`.
+- **New test case.** Each night, the workflow `failed-cases.yml` adds the confirmed Reviewer mistakes to the dataset. [Evaluation](evaluation.md) explains how the tests work.
+- **New rule.** The section [How does a learned rule get into REVIEW.md?](#how-does-a-learned-rule-get-into-reviewmd) shows each step.
 
 ## What if GitHub sends no close event?
 
-Some PRs get no close event, for example a PR with a merge conflict. The nightly judge finds them and starts their close run.
+Some PRs get no close event, for example a PR with a merge conflict. Without it, there is no close run, and we lose the mistakes of that PR. So the **nightly judge** looks for these PRs each night.
 
 ```mermaid
-sequenceDiagram
-    participant Schedule as Thin workflow (02:23 UTC)
-    participant Judge as Nightly judge (reviewer prepare job)
-    participant Supabase
-    participant GitHub
-    participant CloseRun as Close run (reviewer job)
-    Schedule->>Judge: schedule or workflow_dispatch
-    Judge->>Supabase: Cost of this month
-    alt The monthly budget is used
-        Judge-->>Schedule: No dispatch
-    else Budget left
-        Judge->>Supabase: PRs with a Reviewer run and no close run that is done
-        Judge->>GitHub: PRs closed in the last 30 days
-        Note over Judge: PRs on both lists, highest number first, at most 5 PRs
-        loop Each chosen PR
-            Judge->>GitHub: repository_dispatch pr-agents-judge
-            GitHub->>CloseRun: Starts a run with the trigger pr_closed
-        end
-    end
+flowchart LR
+    night(["Each night"]) --> find["Find closed PRs without a close run"] --> start["Start the close run for at most 5 PRs"]
 ```
 
-A close run that started in the last 6 hours also counts as done. The code is in `packages/core/src/nightly.ts`.
+It looks at the PRs that closed in the last 30 days. It starts nothing when the monthly budget is used.
 
-## What counts as a failed case?
+## Which mistakes do we save?
 
-Only people with write access count. A bot never counts.
+A saved mistake is a **failed case**. A 👎, a reply or a comment counts only when its author has write access.
 
-| Source | When it is a candidate |
+| Mistake | When we save it |
 |---|---|
 | Wrong finding | A finding is not fixed at close, and a writer gave it a 👎 or a disputing reply. |
 | Missed bug from a comment | A writer named a bug in a line comment, and the Reviewer did not find it. |
 | Missed bug from a fix PR | A fix PR changes lines that a reviewed PR added in the last 30 days. |
 | Bad Steward fix | A person reverted a Steward commit, or the same check still fails after it. |
 
-A confirmed Reviewer case becomes a row of `eval_cases` and an item of the Langfuse dataset `pr-agents-reviewer`. A later `rejected` removes it. Only public repos work, because the clones use no token.
+- The close run saves the first 2 kinds. The nightly workflow `failed-cases.yml` saves the last 2.
+- Only a Reviewer mistake from a public repo can become a test case. A Steward mistake stays in the list for people to read.
 
 ## How does a learned rule get into `REVIEW.md`?
 
-- **Candidate.** The nightly sync asks a model for 1 rule for each case. A disputed finding gives a `skip` rule. A confirmed missed bug gives an `always_check` rule.
-- **Support.** A rule that means the same as an existing one adds support to it.
-- **PR.** A rule with support from 3 different PRs becomes a PR to the root `REVIEW.md`. The Steward opens it in its nightly run.
-- **Active.** A rule is active only when a person merges the PR. A repo has at most 1 open learned-rule PR.
-- **Removal.** After 90 days with no match, the Steward opens a removal PR.
+`REVIEW.md` is the file in a repo that tells the Reviewer what to check and what to skip. A learned rule is 1 new line in this file. It stops a mistake that the Reviewer makes again and again.
+
+```mermaid
+flowchart TD
+    mistake(["The Reviewer made a mistake"]) --> write["A model writes 1 rule that prevents the mistake"]
+    write --> count{"Did the same mistake happen in 3 PRs?"}
+    count -- "Not yet" --> wait["Keep the rule in Supabase and count the next mistakes"]
+    count -- Yes --> pr["The Steward opens a PR that adds the rule to REVIEW.md"]
+    pr --> merge{"Does a person merge the PR?"}
+    merge -- Yes --> active(["The Reviewer follows the rule"])
+    merge -- "No, it is closed" --> rejected(["The rule is not used"])
+```
+
+**Why 3 PRs?** 1 mistake can be an accident. The same mistake in 3 PRs shows a pattern.
+
+| Mistake | Rule that the model writes |
+|---|---|
+| A person disputed a finding in a reply. | "Do not report ..." |
+| The Reviewer missed a bug, and a person confirmed it in Langfuse. | "Always check ..." |
+
+- **When.** The model writes the rules each night. The Steward opens the PR in its own nightly run.
+- **1 at a time.** A repo has at most 1 open PR for a learned rule.
+- **Old rules.** When a rule matches nothing for 90 days, the Steward opens a PR that removes it.
 
 ## Related pages
 
