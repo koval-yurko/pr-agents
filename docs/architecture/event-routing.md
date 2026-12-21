@@ -128,7 +128,7 @@ sequenceDiagram
 
 - **Conflict check.** After a `push`, the Steward looks for open PRs with a merge conflict. Each one gets an event with the trigger `conflict`.
 - **Nightly judge.** Sometimes GitHub sends no close event. Each night, the Reviewer finds at most 5 such PRs and starts their close runs.
-- **Learned rules.** In the same nightly run, the Steward opens and follows its learned-rule PRs.
+- **Learned rules.** In the same nightly run, the Steward opens and follows its learned-rule PRs. [Nightly runs](nightly-runs.md) explains all runs of the night.
 - **Retry.** A failed review or close run starts again 1 time. If it fails again, the check asks you to comment `@pr-agents review`.
 
 ## Related pages
