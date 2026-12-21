@@ -20,16 +20,15 @@ flowchart TD
 - **New test case.** Each night, the workflow `failed-cases.yml` adds the confirmed Reviewer mistakes to the dataset. [Evaluation](evaluation.md) explains how the tests work.
 - **New rule.** The section [How does a learned rule get into REVIEW.md?](#how-does-a-learned-rule-get-into-reviewmd) shows each step.
 
-## What if GitHub sends no close event?
+## What happens at night?
 
-Some PRs get no close event, for example a PR with a merge conflict. Without it, there is no close run, and we lose the mistakes of that PR. So the **nightly judge** looks for these PRs each night.
+3 nightly runs do the work that no GitHub event starts:
 
-```mermaid
-flowchart LR
-    night(["Each night"]) --> find["Find closed PRs without a close run"] --> start["Start the close run for at most 5 PRs"]
-```
+- **Nightly judge.** It starts the close run of PRs for which GitHub sent no close event. Without it, we lose the mistakes of these PRs.
+- **Sync of failed cases.** It makes the test cases and writes the rules.
+- **Learned-rule PRs.** The Steward opens the PR that adds a rule to `REVIEW.md`.
 
-It looks at the PRs that closed in the last 30 days. It starts nothing when the monthly budget is used.
+[Nightly runs](../architecture/nightly-runs.md) explains each run: when it starts, what it does and what its limits are.
 
 ## Which mistakes do we save?
 
@@ -51,9 +50,9 @@ A saved mistake is a **failed case**. A 👎, a reply or a comment counts only w
 
 ```mermaid
 flowchart TD
-    mistake(["The Reviewer made a mistake"]) --> write["A model writes 1 rule that prevents the mistake"]
-    write --> count{"Did the same mistake happen in 3 PRs?"}
-    count -- "Not yet" --> wait["Keep the rule in Supabase and count the next mistakes"]
+    mistake(["The Reviewer made a mistake"]) --> write["A model writes a rule, or finds an existing rule with the same meaning"]
+    write --> count{"Do 3 PRs support the rule?"}
+    count -- "Not yet" --> wait["Keep the rule in Supabase and wait for the next mistake"]
     count -- Yes --> pr["The Steward opens a PR that adds the rule to REVIEW.md"]
     pr --> merge{"Does a person merge the PR?"}
     merge -- Yes --> active(["The Reviewer follows the rule"])
@@ -67,11 +66,12 @@ flowchart TD
 | A person disputed a finding in a reply. | "Do not report ..." |
 | The Reviewer missed a bug, and a person confirmed it in Langfuse. | "Always check ..." |
 
-- **When.** The model writes the rules each night. The Steward opens the PR in its own nightly run.
+- **How does the model write a rule?** [How does the sync write a rule?](../architecture/nightly-runs.md#how-does-the-sync-write-a-rule) shows the steps and an example with 3 PRs.
 - **1 at a time.** A repo has at most 1 open PR for a learned rule.
 - **Old rules.** When a rule matches nothing for 90 days, the Steward opens a PR that removes it.
 
 ## Related pages
 
+- [Nightly runs](../architecture/nightly-runs.md): what each nightly run does.
 - [Evaluation](evaluation.md): the datasets, the scores and the reports.
 - [Documentation home](../index.md)
