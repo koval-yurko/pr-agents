@@ -1,6 +1,6 @@
-# Feedback and evals
+# Feedback
 
-The agents learn from their mistakes in 2 ways. A confirmed Reviewer mistake becomes an eval case for the score gate. A mistake that repeats in 3 PRs becomes a learned rule in `REVIEW.md`. A person decides at each step.
+The agents learn from their mistakes in 2 ways. A confirmed Reviewer mistake becomes a new case for the [Evaluation](evaluation.md), so the same mistake cannot come back unseen. A mistake that repeats in 3 PRs becomes a learned rule in `REVIEW.md`. A person decides at each step.
 
 ## How does a mistake come back as a test or a rule?
 
@@ -63,24 +63,7 @@ A confirmed Reviewer case becomes a row of `eval_cases` and an item of the Langf
 - **Active.** A rule is active only when a person merges the PR. A repo has at most 1 open learned-rule PR.
 - **Removal.** After 90 days with no match, the Steward opens a removal PR.
 
-## When does the score gate fail a PR?
+## Related pages
 
-`eval.yml` replays the eval cases of each agent. On a PR, a replay runs only when a path on its list changed. A push to `master` runs all 3.
-
-| Replay | Cases |
-|---|---|
-| Reviewer | The 10 planted cases of `evals/cases.json` and the confirmed rows of `eval_cases`. |
-| Steward | The 10 cases of `evals/steward-cases.json`. |
-| Approvals | The 15 classifier questions of `evals/approvals-cases.json`. |
-
-- **Rule.** The gate compares the PR with the newest complete run on `master`, on the cases both runs have.
-- **Fail.** It fails when the PR finds fewer known bugs or passes fewer cases, or when precision drops by more than 0.1.
-- **Second try.** It runs the worse cases once more, and fails only when they still fail.
-- **Error case.** A case with an error never passes.
-- **Baseline.** A push to `master` writes the new baseline. A drop does not fail the push.
-
-## Where is the score gate data?
-
-- **Supabase.** Each run writes 1 row to `eval_runs`: the agent, the commit, the totals, recall, precision, cost and the score of each case.
-- **Langfuse.** A Reviewer replay is an experiment run on the dataset `pr-agents-reviewer`, with the scores `found`, `false_positives` and `cost_usd`.
-- **Job summary.** It shows the totals of the PR and of `master`, and the cases that changed.
+- [Evaluation](evaluation.md): the datasets, the scores and the reports.
+- [Documentation home](../index.md)
