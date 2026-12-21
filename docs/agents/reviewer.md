@@ -90,33 +90,24 @@ The key `reviewer.level` sets how much work a review does. A model set in `model
 
 ## How do we know a change does not make it worse?
 
-The score gate in `.github/workflows/eval.yml` replays the eval cases when a Reviewer path changes. The ruleset "Score gate" requires its check `eval` on `master`.
+**The problem.** A small change of a prompt or a model can make the Reviewer miss bugs that it found before. Unit tests cannot see this.
+
+**The solution.** We keep a list of PRs with known bugs. When a PR in this repo changes the Reviewer, the score gate runs the changed Reviewer on that list. It then counts the bugs that the Reviewer finds.
 
 ```mermaid
 flowchart TD
-    start(["eval job: PR to master, push to master or workflow_dispatch"]) --> paths{"A changed path on EVAL_PATHS?<br/>A push or workflow_dispatch always runs"}
-    paths -- "No" --> skip["Success: No prompt, model or orchestrator change"]
-    paths -- "Yes" --> cases["Cases: planted cases and confirmed eval_cases"]
-    cases --> replay["Review: replay each case at level standard"]
-    replay --> push{"Push to master?"}
-    push -- "Yes" --> pushError{"An error case?"}
-    pushError -- "Yes" --> notBaseline["Fail: the row is not a baseline"]
-    pushError -- "No" --> baseline["Pass: the row is the new baseline in eval_runs"]
-    push -- "No" --> errors{"An error case?"}
-    errors -- "No" --> hasMaster{"Has master a complete row?"}
-    hasMaster -- "No" --> pass["Pass: write the row to eval_runs"]
-    hasMaster -- "Yes" --> worse{"1 or more fewer known bugs,<br/>or precision lower by more than 0.1?"}
-    worse -- "No" --> pass
-    errors -- "Yes" --> again{"First try?"}
-    worse -- "Yes" --> again
-    again -- "Yes" --> rerun["Run only the worse cases once more"]
-    rerun --> errors
-    again -- "No" --> fail["Fail: write the row to eval_runs"]
+    change(["A PR changes the Reviewer"]) --> replay["Run the changed Reviewer<br/>on the PRs with known bugs"]
+    replay --> compare{"Is it as good as<br/>the Reviewer on master?"}
+    compare -- Yes --> pass["Pass: the PR can merge"]
+    compare -- "No, also after a second try" --> fail["Fail: the PR cannot merge"]
 ```
 
-- The cases are the 10 planted bugs of `evals/cases.json` and the confirmed cases of `eval_cases`.
-- The gate compares only the cases that both the PR and `master` have.
-- The job summary links to the experiment run in Langfuse, dataset `pr-agents-reviewer`.
+- **Known bugs.** The list has 10 bugs that we planted, and real mistakes that a person confirmed.
+- **Worse** means that it finds fewer known bugs, or that it reports clearly more false bugs (precision drops by more than 0.1).
+- **Second try.** A model does not always give the same answer. So the gate runs the worse cases once more before it fails.
+- **After the merge,** the gate runs again on `master`. That result is what the next PR must reach.
+
+The gate is the check `eval` on the PR. A PR that does not change an agent passes at once, without a model.
 
 ## How does it learn from mistakes?
 
