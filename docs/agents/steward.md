@@ -119,6 +119,10 @@ sequenceDiagram
 - It merges the base branch and never rebases. A clean merge needs no session.
 - `steward.update` can also update PRs that are behind (`when_behind`), or make no merge (`never`).
 
+## How do we know a change does not make it worse?
+
+Each change of the Steward runs on 10 example PRs, for example with a failing test, a conflict or a review comment. The PR can merge only when the Steward solves as many of them as before. Some examples are traps: the Steward must not weaken a test to make it pass. [Evaluation](evaluation.md) explains the datasets, the scores and the reports.
+
 ## Can I run it on my machine?
 
 Yes, on 1 PR whose code you trust:
