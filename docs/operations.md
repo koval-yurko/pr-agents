@@ -1,56 +1,40 @@
 # Operations
 
-This page is for the operator of pr-agents. It covers the Supabase project, the secrets, key rotation, the Approvals rollout and what is proven live on the sandbox.
+This page is for the person who operates pr-agents. It shows how to set up the database, change a key, block merges without an approval, and solve common problems.
+
+To set up a new target repo, see [Getting started](getting-started.md).
 
 ## Supabase
 
-1 Supabase project serves all target repos. The tables are in [Data and state](architecture/data.md).
-
-**Run the migrations.**
+The agents save their runs and costs in Supabase. 1 Supabase project serves all target repos.
 
 1. Run the files in `supabase/migrations/` in name order. Use `supabase db push --remote="<connection string>"` or the SQL editor of the project.
-2. To change a table, add a new migration file. Do not edit a file that is already applied.
-3. Set the secret key of the project as `SUPABASE_SERVICE_KEY`, and the project URL as `SUPABASE_URL`.
+2. Set the project URL as the secret `SUPABASE_URL`, and the secret key of the project as `SUPABASE_SERVICE_KEY`. The section [Secrets](#secrets) shows where.
 
-**When Supabase does not answer.** The Reviewer and Approvals still run. Then only the cap of each run and the spend cap of the model key apply. The Steward does not push without Supabase.
+To change a table later, add a new migration file. Do not edit a file that is already applied. [Data and state](architecture/data.md) explains the tables.
 
 ## Secrets
 
-Each secret lives in 1 or more places. The secrets and the jobs that read them are in [Security](architecture/security.md#secrets-and-jobs).
-
 | Place | Secrets |
 |---|---|
-| Each target repo | The 3 App keys, `MODEL_API_KEY`, the 3 Langfuse values and the 2 Supabase values. |
-| Dependabot secrets of a target repo | The same names, without `REVIEWER_APP_KEY` and `STEWARD_APP_KEY`. |
-| The `pr-agents` repo | `MODEL_API_KEY`, the 3 Langfuse values and the 2 Supabase values, for `eval.yml` and `failed-cases.yml`. |
+| Each target repo | The 3 App keys, `MODEL_API_KEY`, the 3 Langfuse values and the 2 Supabase values |
+| Dependabot secrets of a target repo | The same, without `REVIEWER_APP_KEY` and `STEWARD_APP_KEY` |
+| The `pr-agents` repo | `MODEL_API_KEY`, the 3 Langfuse values and the 2 Supabase values |
 
-Warning: never write a secret to `context.json` or `result.json`. The artifacts of a public repo are public.
+Keep a low spend cap on `MODEL_API_KEY` at the provider. The code of a PR can read this key. [Security](architecture/security.md#secrets-and-jobs) shows which job reads which secret.
 
-## Key rotation
+## How do I change a key?
 
-1. Make the new key at the provider: the GitHub App settings, the model provider, Langfuse or Supabase.
+1. Make the new key at the provider: GitHub, the model provider, Langfuse or Supabase.
 2. Set the new value in each place of the table in [Secrets](#secrets). Do not forget the Dependabot copy.
-3. Check the value. `gh secret list` shows an empty value as set too.
-4. Comment `@pr-agents ping` on a PR of a target repo.
-5. Remove the old key at the provider.
+3. Comment `@pr-agents ping`, `@pr-agents ping steward` and `@pr-agents ping approvals` on a PR of a target repo.
+4. When the agents answer, remove the old key at the provider.
 
-Keep a low spend cap on `MODEL_API_KEY`. PR code can send this key out.
+## How do I block merges without an approval?
 
-## Scheduled jobs
+A failed check of Approvals stops a merge only when a ruleset of the repo requires the check. First test the policy in observe mode, as [How do I turn it on?](agents/approvals.md#how-do-i-turn-it-on) explains. If the repo uses Dependabot, also wait until a Dependabot PR gets a correct check.
 
-| Job | When | Start it by hand |
-|---|---|---|
-| Nightly judge of the Reviewer, and the nightly Steward run, in each target repo | 02:23 UTC | `workflow_dispatch` of `pr-agents.yml` |
-| Sync of failed cases, in `pr-agents` | 03:17 UTC | `gh workflow run failed-cases.yml` |
-
-## Approvals rollout
-
-**Require the check.**
-
-1. Merge the policy file with `mode: observe`. Each check is then `neutral`, with a title that starts with "(observe mode)".
-2. Read the check on some PRs. When the titles are correct, remove `mode: observe`.
-3. On a repo with Dependabot, wait until a Dependabot PR gets a correct check.
-4. Add the recommended ruleset on the default branch. Put the App ID of Approvals in place of `<APPROVALS_APP_ID>`, and add your CI checks to `required_status_checks`:
+Then add this ruleset. Put the App ID of Approvals in place of `<APPROVALS_APP_ID>`, and add your CI checks to `required_status_checks`:
 
 ```bash
 gh api -X POST repos/<owner>/<repo>/rulesets --input - <<'JSON'
@@ -72,7 +56,9 @@ JSON
 
 The `integration_id` makes the Approvals App the only source of the check. No other App or workflow can post a passing check with that name.
 
-**Merge past the ruleset.** Do this only when a broken policy file on the default branch blocks its own fix, or when a fork PR gets no check.
+### How do I merge when the check itself is broken?
+
+Do this only in 2 cases: a broken policy file on the default branch blocks its own fix, or a fork PR gets no check.
 
 Warning: while the ruleset is off, any PR can merge without a check. Merge only the 1 PR, then turn the ruleset on again at once.
 
@@ -81,24 +67,25 @@ Warning: while the ruleset is off, any PR can merge without a check. Merge only 
 3. Merge the PR.
 4. Turn the ruleset on again: `gh api -X PUT repos/<owner>/<repo>/rulesets/<id> -f enforcement=active`.
 
-## Proven on the sandbox
+## What runs at night?
 
-These mechanics were tested live in [pr-agents-sandbox](https://github.com/koval-yurko/pr-agents-sandbox) in Dec 2026. Each row is a fact that an operator can rely on.
+3 jobs start each night without a GitHub event. [Nightly runs](architecture/nightly-runs.md) explains them. To start them by hand:
 
-| Mechanic | What it proves |
+| Job | Command |
 |---|---|
-| Token of `agent` | The `agent` job gets HTTP 403 on a GitHub write, and it has no other token. |
-| Isolated `agent` job | PR code that runs as `pr-agent` cannot read `ACTIONS_RUNTIME_TOKEN`. |
-| Cancel | After a cancel, `publish` still runs and gets the artifact. |
-| Cost cap | A review that reaches its cap says "Review did not finish", and `@pr-agents review` runs it again. |
-| Retry | A failed Reviewer run starts 1 more attempt, which the repo variable `PR_AGENTS_TEST_FAIL` can test. |
-| Merge conflict | GitHub starts no `pull_request` workflow for a PR with a conflict, so the nightly judge catches missed close runs. |
-| Steward push | A push by the Steward App starts CI again, without the GitHub limit of 3 levels. |
-| Workflow files | GitHub refuses a Steward change of a workflow file unless the App has the `workflows` permission. |
-| Dependabot secrets | A Dependabot run reads only the Dependabot secrets, and an empty App key gives the error "APPROVALS_APP_KEY is empty". |
-| Dependabot push | A push by Dependabot, for example a rebase, starts no job. |
-| Dependabot description | A Dependabot rebase writes the PR description again and removes an opt-out marker. |
-| Required check | With the ruleset, a PR that waits on a person is `BLOCKED` until the approval. |
-| Opt-out marker | `<!-- pr-agents-disable: approvals -->` gives `action_required`, and the required check blocks the merge. |
-| Score gate | A worse prompt fails the gate, and a push to `master` writes the new baseline in `eval_runs`. See [Evaluation](agents/evaluation.md). |
-| Failed-case sync | A confirmed Reviewer case becomes an eval case, and the next run of the score gate uses it. |
+| The nightly jobs of a target repo | `gh workflow run pr-agents.yml --repo <owner>/<repo>` |
+| The sync of failed cases | `gh workflow run failed-cases.yml` in the `pr-agents` repo |
+
+## What do I do when something looks wrong?
+
+| You see | Reason | What to do |
+|---|---|---|
+| "Review did not finish" | It reached its cost cap or time limit, or a part of the PR was not reviewed. | Comment `@pr-agents review` to run it again. |
+| No review starts on a PR with a merge conflict | GitHub starts no `pull_request` workflow for this PR. | Fix the conflict. |
+| An agent works on a Dependabot PR that had an opt-out marker | A Dependabot rebase writes the PR description again and removes the marker. | Add the marker again. |
+| A PR with the marker `<!-- pr-agents-disable: approvals -->` cannot merge | The marker stops Approvals, so the required check does not pass. | Remove the marker. |
+| The Steward does not push, but the other agents work | Supabase does not answer. The Steward needs it to count its pushes. | Check the Supabase project. |
+
+For problems of the set-up, for example an empty key, see [When something fails](getting-started.md#when-something-fails).
+
+To try a change on a live PR first, use the test repo [pr-agents-sandbox](https://github.com/koval-yurko/pr-agents-sandbox).
