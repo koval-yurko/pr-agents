@@ -110,6 +110,11 @@ Approvals keeps 1 comment on the PR when the check fails. The comment lists the 
 
 The full policy syntax is on the page [Policy file](../reference/policy-file.md).
 
+## How do we know a change does not make it worse?
+
+Only the model answers can get worse without a sign. So each change of the questions or the model runs on 15 questions with a known answer, and the PR can merge only when the answers are as good as before. The decision itself is plain code, and unit tests check it. [Evaluation](evaluation.md) explains the datasets, the scores and the reports.
+
 ## Related pages
 
+- [Evaluation](evaluation.md)
 - [pr-agents documentation](../index.md)
