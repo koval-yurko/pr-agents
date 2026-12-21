@@ -90,28 +90,11 @@ The key `reviewer.level` sets how much work a review does. A model set in `model
 
 ## How do we know a change does not make it worse?
 
-**The problem.** A small change of a prompt or a model can make the Reviewer miss bugs that it found before. Unit tests cannot see this.
-
-**The solution.** We keep a list of PRs with known bugs. When a PR in this repo changes the Reviewer, the score gate runs the changed Reviewer on that list. It then counts the bugs that the Reviewer finds.
-
-```mermaid
-flowchart TD
-    change(["A PR changes the Reviewer"]) --> replay["Run the changed Reviewer<br/>on the PRs with known bugs"]
-    replay --> compare{"Is it as good as<br/>the Reviewer on master?"}
-    compare -- Yes --> pass["Pass: the PR can merge"]
-    compare -- "No, also after a second try" --> fail["Fail: the PR cannot merge"]
-```
-
-- **Known bugs.** The list has 10 bugs that we planted, and real mistakes that a person confirmed.
-- **Worse** means that it finds fewer known bugs, or that it reports clearly more false bugs (precision drops by more than 0.1).
-- **Second try.** A model does not always give the same answer. So the gate runs the worse cases once more before it fails.
-- **After the merge,** the gate runs again on `master`. That result is what the next PR must reach.
-
-The gate is the check `eval` on the PR. A PR that does not change an agent passes at once, without a model.
+Each change of the Reviewer runs on a list of code changes with known bugs. The PR can merge only when the Reviewer is as good as before. [Evaluation](evaluation.md) explains the datasets, the scores and the reports.
 
 ## How does it learn from mistakes?
 
-A person confirms each failed case in the Langfuse queue `pr-agents-failed-cases`. A confirmed case becomes an eval case.
+A person confirms each mistake in the Langfuse queue `pr-agents-failed-cases`. A confirmed mistake becomes a case of the [Reviewer dataset](evaluation.md#what-is-in-the-datasets).
 
 | Source | When |
 |---|---|
