@@ -59,8 +59,8 @@ A stage is 1 step of an agent that asks a model. The model must be 1 of the mode
 | `reviewer.rank` | The Reviewer sorts the findings. | `claude-haiku-5-5` |
 | `steward` | The Steward fixes a problem. | `claude-sonnet-5-5` |
 | `approvals.classify` | Approvals answers `reviewer/diff`. | `claude-haiku-5-5` |
-| `judge` | The judge scores the findings of a closed PR. | `claude-sonnet-5-5` |
-| `suggest` | The nightly sync writes candidate rules. | `claude-haiku-5-5` |
+| `judge` | The Reviewer checks its open findings again and judges a closed PR. The nightly sync writes candidate rules, always with the default model. | `claude-sonnet-5-5` |
+| `suggest` | The Reviewer guesses the command that a person wanted after an unknown `@pr-agents` command. `@pr-agents ping` uses it too. | `claude-haiku-5-5` |
 
 A custom classifier of Approvals does not use `approvals.classify`. It names its own model in its `def.yml`.
 
