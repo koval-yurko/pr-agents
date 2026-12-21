@@ -6,14 +6,19 @@ It never approves, merges, force-pushes, pushes to another branch or writes a ch
 
 ## Which parts does it have?
 
-Each component runs in 1 job of the run. "core" and "steward" name the package. The bottom row is shared code, so it has no arrows.
+The Steward has 4 parts. They run one after the other, each in its own job of the workflow run.
 
-![Steward components: Start and stop in prepare, planSteward in collect, runSteward in the untrusted agent job, publishSteward in publish, and the shared code](diagrams/steward-components.drawio.svg)
+```mermaid
+flowchart LR
+    start["Start: must the Steward work on this PR?"] --> plan["Plan: what is broken?"] --> fix["Fix: a model repairs it"] --> push["Push: check the fixes, then push them"]
+```
 
-- **Start and stop** decides to run, skip, stop or close, and saves the watch before the queue of the PR.
-- **planSteward** reads the PR of now and the counts from Supabase, then lists the problems.
-- **runSteward** runs in the untrusted `agent` job. It has no GitHub token.
-- **publishSteward** checks the commits, reads the live state again, then pushes.
+| Part | Job and name in the code | What it does |
+|---|---|---|
+| Start | `prepare` | It decides to run, skip, stop or close. |
+| Plan | `collect`, `planSteward` | It reads the current PR and lists the problems. |
+| Fix | `agent`, `runSteward` | A model fixes the problems, 1 at a time. This job has no GitHub token, so it cannot push. |
+| Push | `publish`, `publishSteward` | It checks the commits and the current PR, then pushes. |
 
 ## How does it fix a PR?
 
@@ -95,7 +100,7 @@ GitHub starts no `pull_request` workflow for a PR with a conflict. So the Stewar
 sequenceDiagram
     actor Dev as Developer
     participant GH as GitHub
-    participant Prepare as prepare: Start and stop
+    participant Prepare as prepare: Start
     participant Collect as collect: planSteward
     participant Agent as agent: runSteward
     participant Publish as publish: publishSteward
