@@ -9,13 +9,22 @@ Approvals decides if a PR can merge. It posts the check `PR Agents Approvals`, a
 
 ## What are the parts?
 
-The trusted `collect` job reads the PR. The untrusted agent job asks the model. The trusted `publish` job evaluates again and writes the verdict.
+Approvals works in 3 steps. Each step is 1 job of the workflow run.
 
-![Components of packages/approvals: handler, collect, policy parser, questions, evaluate, and publish in packages/core](diagrams/approvals-components.drawio.svg)
+```mermaid
+flowchart LR
+    read["Read: the PR and the policy"] --> ask["Ask: a model answers the questions of the rules"] --> decide["Decide: code applies the rules and posts the check"]
+```
 
-- `evaluate.ts` is pure code. All 3 jobs call it: `collect` and the agent job only to find the questions to ask.
-- The agent job asks in rounds: at most 8 rounds, 32 answers and about 20 minutes. The cost cap is `capsUsd.approvals`.
-- A classifier answer is kept while the diff fingerprint stays the same. `@pr-agents rerun approvals` drops the kept answers.
+| Step | Job | What it does |
+|---|---|---|
+| Read | `collect` | It reads the changed files, the reviews and the policy, and finds the questions to ask. |
+| Ask | `agent` | A model answers the questions, for example "Does this diff change the login?". This job has no GitHub token. |
+| Decide | `publish` | Code applies the rules to the facts and the answers. Then it posts the check. |
+
+- **Who decides?** The code in `evaluate.ts`. The model only answers questions.
+- **How many questions?** At most 32 answers in 8 rounds, in about 20 minutes. The cost cap is `capsUsd.approvals`.
+- **Does it ask again after each push?** Not when the diff is the same: then it keeps the answers. `@pr-agents rerun approvals` drops them.
 
 ## How does Approvals decide?
 
