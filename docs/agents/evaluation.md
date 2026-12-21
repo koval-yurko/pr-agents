@@ -80,4 +80,7 @@ MODEL_API_KEY=... node evals/replay.ts --out results.json --agent reviewer --onl
 ## Related pages
 
 - [Reviewer](reviewer.md)
+- [Steward](steward.md)
+- [Approvals](approvals.md)
+- [Feedback](feedback.md): how a confirmed mistake becomes a new case.
 - [Documentation home](../index.md)

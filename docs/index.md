@@ -14,39 +14,38 @@ The diagram shows the people and the external systems around pr-agents.
 
 ## Pages
 
-Pages marked "coming" do not exist yet. Each one comes in its own PR.
-
 ### Architecture
 
 | Page | What it explains |
 |---|---|
-| Architecture overview (coming) | The repositories, the packages, the containers of 1 agent run and the deployment |
-| Run model and trust boundary (coming) | The jobs `prepare`, `collect`, `agent` and `publish`, what each job can read and write, and the artifacts |
-| Event routing and commands (coming) | How GitHub events reach each agent through `route`, and the `@pr-agents` commands |
+| [Architecture overview](architecture/overview.md) | The repositories, the packages, the containers of 1 agent run and the deployment |
+| [Run model and trust boundary](architecture/run-model.md) | The jobs `prepare`, `collect`, `agent` and `publish`, what each job can read and write, and the artifacts |
+| [Event routing](architecture/event-routing.md) | How GitHub events reach each agent through `route` |
 | [Nightly runs](architecture/nightly-runs.md) | The 3 runs that start each night, what each one does, and how the sync writes a rule |
-| Data and state (coming) | The Supabase tables, the state of each agent for each PR, the budget totals and the traces |
-| Security (coming) | The 3 GitHub Apps, the secrets, the threats and the check for each threat |
+| [Data and state](architecture/data.md) | The Supabase tables, the state of each agent for each PR, the budget totals and the traces |
+| [Security](architecture/security.md) | The 3 GitHub Apps, the secrets, the threats and the check for each threat |
 
 ### Agents
 
 | Page | What it explains |
 |---|---|
 | [Reviewer](agents/reviewer.md) | The review pipeline, the life of a finding, rules and local mode |
-| Steward (coming) | The fix loop, the watch lifecycle, merge conflicts and local mode |
-| Approvals (coming) | The policy evaluation, how policy files merge, and the wait for the Reviewer check |
-| Feedback (coming) | How mistakes of the agents become new eval cases and learned rules |
+| [Steward](agents/steward.md) | The fix loop, the watch lifecycle, merge conflicts and local mode |
+| [Approvals](agents/approvals.md) | The policy evaluation, how policy files merge, and the wait for the Reviewer check |
+| [Feedback](agents/feedback.md) | How mistakes of the agents become new eval cases and learned rules |
 | [Evaluation](agents/evaluation.md) | How we test the agents: the datasets, the scores and the reports |
 
 ### Reference and guides
 
 | Page | What it explains |
 |---|---|
-| Configuration (coming) | All configuration options |
-| Policy file (coming) | The Approvals policy file, conditions, people, custom classifiers and findings |
-| Getting started (coming) | How to set up a target repo |
-| Operations (coming) | Supabase, secrets and the proven mechanics |
-| Development (coming) | How to develop and test this repo |
-| Glossary (coming) | The terms these pages use |
+| [Configuration](reference/configuration.md) | All configuration options |
+| [Commands](reference/commands.md) | The `@pr-agents` commands and how `route` parses them |
+| [Policy file](reference/policy-file.md) | The Approvals policy file, conditions, people, custom classifiers and findings |
+| [Getting started](getting-started.md) | How to set up a target repo |
+| [Operations](operations.md) | Supabase, secrets and the proven mechanics |
+| [Development](development.md) | How to develop and test this repo |
+| [Glossary](glossary.md) | The terms these pages use |
 
 ## Diagrams
 
