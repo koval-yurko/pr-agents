@@ -30,10 +30,11 @@ Pages marked "coming" do not exist yet. Each one comes in its own PR.
 
 | Page | What it explains |
 |---|---|
-| Reviewer (coming) | The review pipeline, the life of a finding, the score gate, rules and local mode |
+| [Reviewer](agents/reviewer.md) | The review pipeline, the life of a finding, rules and local mode |
 | Steward (coming) | The fix loop, the watch lifecycle, merge conflicts and local mode |
 | Approvals (coming) | The policy evaluation, how policy files merge, and the wait for the Reviewer check |
-| Feedback and evals (coming) | The feedback loop from a closed PR to failed cases, eval runs and learned rules |
+| Feedback (coming) | How mistakes of the agents become new eval cases and learned rules |
+| [Evaluation](agents/evaluation.md) | How we test the agents: the datasets, the scores and the reports |
 
 ### Reference and guides
 
