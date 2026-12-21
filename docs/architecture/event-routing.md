@@ -41,6 +41,19 @@ flowchart TD
 3. **`decide`.** The developer has write access, the PR is open and the budget is not used. The Reviewer may run.
 4. **Concurrency group.** If an older review of this PR still runs, the new review cancels it.
 
+## The checks of the agents
+
+A check is a line with a status at the bottom of a PR, next to the CI results. It is not a phase. 2 agents post their result as a check:
+
+| Check on the PR | Posted by | What it tells you |
+|---|---|---|
+| `PR Agents Review` | Reviewer | The review is done, with the list of open findings. It never blocks the merge. |
+| `PR Agents Approvals` | Approvals | If the PR has the approvals that it needs. A repo can require this check before a merge. |
+
+The first part of the name, `PR Agents`, is the name of this project, so you can tell these checks from your CI checks. The second part is the result: the review or the approvals. The Steward has no check. It writes a status comment.
+
+The checks also connect the agents. When the Reviewer completes its check, GitHub sends an event, and that event wakes the Steward and Approvals.
+
 ## `classify`: which event wakes which agent
 
 This diagram shows the result of `classify`. Each agent box lists the events that wake the agent.
@@ -58,7 +71,7 @@ This diagram shows the result of `classify`. Each agent box lists the events tha
 | A known `@pr-agents` command | `command` | The agent of the command |
 | An unknown `@pr-agents` command | `suggest` | Reviewer |
 | A CI check gives a result | `ci_completed` | Steward |
-| The check `PR Agents Review` gives a result | `reviewer_result` | Steward, Approvals |
+| The Reviewer finishes and completes its check `PR Agents Review` | `reviewer_result` | Steward, Approvals |
 | The conflict check finds a merge conflict | `conflict` | Steward |
 | A failed review starts again | `retry` | Reviewer |
 
@@ -85,7 +98,7 @@ A reply in a review thread does not start the Reviewer. It reads the reply at th
 
 ## Example: a new PR
 
-A new PR wakes all 3 agents. The check of the Reviewer then wakes the Steward and Approvals again.
+A new PR wakes all 3 agents. When the Reviewer finishes, its check wakes the Steward and Approvals again.
 
 ```mermaid
 sequenceDiagram
@@ -103,12 +116,12 @@ sequenceDiagram
         github->>approvals: pr_opened
     end
     steward->>github: Starts to watch the PR (steward.mode auto)
-    approvals->>github: Check PR Agents Approvals
-    reviewer->>github: Comments and the check PR Agents Review
+    approvals->>github: Posts its first result (check PR Agents Approvals)
+    reviewer->>github: Posts the review (check PR Agents Review)
     github->>steward: reviewer_result
     github->>approvals: reviewer_result
     steward->>github: Pushes fixes for Important findings
-    approvals->>github: Updates its check with the review result
+    approvals->>github: Updates its check with the new result
 ```
 
 ## Runs that start without a person

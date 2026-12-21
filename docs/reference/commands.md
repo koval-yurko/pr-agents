@@ -20,7 +20,7 @@ You control the agents with `@pr-agents` commands in PR comments.
 | `@pr-agents fix` | Steward | Starts the Steward on the PR and clears an old instruction. |
 | `@pr-agents fix <instruction>` | Steward | Starts the Steward with an instruction of at most 1000 characters. |
 | `@pr-agents stop` | Steward | Stops the Steward on the PR. |
-| `@pr-agents approve` | Approvals | Counts as your approval for the check `PR Agents Approvals`. |
+| `@pr-agents approve` | Approvals | Counts as your approval for the [check `PR Agents Approvals`](../architecture/event-routing.md#the-checks-of-the-agents). |
 | `@pr-agents rerun approvals` | Approvals | Checks the approval policy again from the start. |
 | `@pr-agents resolve <IDs>` | Approvals | Closes 1 to 8 open findings, for example `@pr-agents resolve f-1a2b3c4d`. |
 | `@pr-agents ping [agent]` | The named agent, or the Reviewer | Tests the set-up. The agent answers "Pong". |
