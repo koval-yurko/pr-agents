@@ -65,7 +65,9 @@ The code checks `context.json` and `result.json` against 1 schema in `packages/c
 
 ## Concurrency group
 
-`prepare` picks a concurrency group for the run, for example `agent-steward-pr-12`. The group covers `collect`, `agent` and `publish` together. It starts after `prepare`, so an ignored event cannot cancel a run.
+A concurrency group lets only 1 main run of an agent work on a PR at a time. `prepare` builds its name from the agent and the PR number: `agent-<agent>-pr-<PR number>`. So each agent has its own group on each PR, and 2 PRs never wait for each other.
+
+The group covers `collect`, `agent` and `publish` together. It starts after `prepare`, so an ignored event cannot cancel a run.
 
 The Steward and the Approvals agent queue their runs. When a second event comes for the same PR, its run waits for the first run to end. Then its `collect` reads the PR again and sees all that the first run posted.
 
@@ -76,10 +78,10 @@ sequenceDiagram
     participant firstRun as collect, agent, publish (run 1)
     participant secondPrepare as prepare (run 2)
     participant secondRun as collect, agent, publish (run 2)
-    github->>firstPrepare: Event 1 on PR 12
-    firstPrepare->>firstRun: Start in group agent-steward-pr-12
-    github->>secondPrepare: Event 2 on PR 12
-    secondPrepare->>secondRun: Start in group agent-steward-pr-12
+    github->>firstPrepare: First event on a PR
+    firstPrepare->>firstRun: Start in the Steward group of this PR
+    github->>secondPrepare: Second event on the same PR
+    secondPrepare->>secondRun: Start in the same group
     Note over secondRun: Waits, because run 1 holds the group
     firstRun->>github: publish posts the result of run 1
     firstRun-->>secondRun: Run 1 ends, so the group is free
