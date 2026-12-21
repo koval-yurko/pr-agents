@@ -28,10 +28,11 @@ The diagram shows the people and the external systems around pr-agents.
 
 | Page | What it explains |
 |---|---|
-| [Reviewer](agents/reviewer.md) | The review pipeline, the life of a finding, the score gate, rules and local mode |
+| [Reviewer](agents/reviewer.md) | The review pipeline, the life of a finding, rules and local mode |
 | [Steward](agents/steward.md) | The fix loop, the watch lifecycle, merge conflicts and local mode |
 | [Approvals](agents/approvals.md) | The policy evaluation, how policy files merge, and the wait for the Reviewer check |
-| [Feedback and evals](agents/feedback-and-evals.md) | The feedback loop from a closed PR to failed cases, eval runs and learned rules |
+| [Feedback](agents/feedback.md) | How mistakes of the agents become new eval cases and learned rules |
+| [Evaluation](agents/evaluation.md) | How we test the agents: the datasets, the scores and the reports |
 
 ### Reference and guides
 
