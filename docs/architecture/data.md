@@ -172,7 +172,7 @@ Most links have no foreign key on purpose. A run row can be missing when Supabas
 | `steward_attempts` | 1 row for each problem in a Steward run: the kind, the result and the commit. The loop guard counts these rows. |
 | `steward_signals` | What people did to a Steward commit: `reverted`, `still_failing` or `rewritten`. |
 | `approvals_decisions` | 1 row for each completed Approvals evaluation: the conclusion, the rules, the seats and the classifier results. A merged revert PR sets `reverted_at`. |
-| `eval_runs` | 1 row for each offline eval run. The score gate compares a run with the last complete run of the base branch for the same agent. |
+| `eval_runs` | 1 row for each offline eval run. The [score gate](../agents/evaluation.md) compares a run with the last complete run of the base branch for the same agent. |
 | `failed_cases` | A mistake of the Reviewer or the Steward that a trusted person showed. It stays a candidate until a person confirms or rejects it in Langfuse. |
 | `eval_cases` | A confirmed failed case, as the replay of the score gate reads it. |
 | `candidate_rules` | A rule for `REVIEW.md` that the Reviewer proposes from failed cases. The column `support` holds the failed cases behind the rule. |

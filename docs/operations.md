@@ -100,5 +100,5 @@ These mechanics were tested live in [pr-agents-sandbox](https://github.com/koval
 | Dependabot description | A Dependabot rebase writes the PR description again and removes an opt-out marker. |
 | Required check | With the ruleset, a PR that waits on a person is `BLOCKED` until the approval. |
 | Opt-out marker | `<!-- pr-agents-disable: approvals -->` gives `action_required`, and the required check blocks the merge. |
-| Score gate | A worse prompt fails the gate, and a push to `master` writes the new baseline in `eval_runs`. |
-| Failed-case sync | A confirmed case becomes an eval case, and the next replay runs it. |
+| Score gate | A worse prompt fails the gate, and a push to `master` writes the new baseline in `eval_runs`. See [Evaluation](agents/evaluation.md). |
+| Failed-case sync | A confirmed Reviewer case becomes an eval case, and the next run of the score gate uses it. |

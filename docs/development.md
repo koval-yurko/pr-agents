@@ -23,6 +23,10 @@ npm test
 
 `npm test` runs the tests in `packages/*/test/`, `evals/` and `scripts/`.
 
+## Test a change of an agent
+
+Unit tests cannot see that a prompt or a model gives worse answers. The check `eval` tests this on each PR that changes an agent. To run the same cases on your machine, see [Evaluation](agents/evaluation.md#can-i-run-it-on-my-machine).
+
 ## Run local mode
 
 Local mode runs an agent on your machine. It needs a model key in `MODEL_API_KEY`.
