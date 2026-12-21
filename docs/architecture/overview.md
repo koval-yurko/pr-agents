@@ -19,7 +19,7 @@ pr-agents uses 2 repositories for each set-up.
 | `packages/reviewer` | The Reviewer: it finds, verifies and ranks bugs in a PR. It also has a local mode. |
 | `packages/steward` | The Steward: it plans fixes for failing checks, merge conflicts, findings and review comments. It also has a local mode. |
 | `packages/approvals` | Approvals: it reads the policy files, runs the classifiers and decides if a PR can merge. |
-| `evals` | The eval cases, the replay of the cases, the score gate and the nightly sync of failed cases. |
+| `evals` | The eval cases, the replay of the cases, the score gate and the nightly sync of failed cases. See [Evaluation](../agents/evaluation.md). |
 | `templates` | `pr-agents.yml`, the thin workflow that each target repo copies. |
 | `opencode` | `opencode.json` with the models and their prices, and the OpenCode commands `review` and `steward`. |
 | `account` | `approvals.yml`, the account policy. It applies only to a repo whose config names it. |

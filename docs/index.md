@@ -42,7 +42,7 @@ The diagram shows the people and the external systems around pr-agents.
 | [Commands](reference/commands.md) | The `@pr-agents` commands and how `route` parses them |
 | [Policy file](reference/policy-file.md) | The Approvals policy file, conditions, people, custom classifiers and findings |
 | [Getting started](getting-started.md) | How to set up a target repo |
-| [Operations](operations.md) | Supabase, secrets and the proven mechanics |
+| [Operations](operations.md) | Supabase, secrets, the ruleset for merges, and common problems |
 | [Development](development.md) | How to develop and test this repo |
 | [Glossary](glossary.md) | The terms these pages use |
 
