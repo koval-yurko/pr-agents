@@ -21,6 +21,7 @@ The diagram shows the people and the external systems around pr-agents.
 | [Architecture overview](architecture/overview.md) | The repositories, the packages, the containers of 1 agent run and the deployment |
 | [Run model and trust boundary](architecture/run-model.md) | The jobs `prepare`, `collect`, `agent` and `publish`, what each job can read and write, and the artifacts |
 | [Event routing](architecture/event-routing.md) | How GitHub events reach each agent through `route` |
+| [Nightly runs](architecture/nightly-runs.md) | The 3 runs that start each night, what each one does, and how the sync writes a rule |
 | [Data and state](architecture/data.md) | The Supabase tables, the state of each agent for each PR, the budget totals and the traces |
 | [Security](architecture/security.md) | The 3 GitHub Apps, the secrets, the threats and the check for each threat |
 
