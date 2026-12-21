@@ -22,34 +22,31 @@ flowchart LR
 
 ## How does it fix a PR?
 
-An event only wakes the Steward. Code reads the current PR and plans the work, 1 session for each problem.
+An event, for example a failed check or a new review, only wakes the Steward. The Steward then reads the current PR to find out what is broken.
 
 ```mermaid
 flowchart TD
-    Wake["An event wakes the Steward"] --> Plan["planSteward reads the PR of now and lists the problems"]
-    Plan --> Work{"Open problems, and no limit hit?"}
-    Work -- No --> Wait["Status comment: waiting or paused"]
-    Work -- Yes --> Session["runSteward: 1 session for the next problem"]
-    Session --> Answer{"Answer of the session"}
-    Answer -- fixed --> Commit["1 local commit for the fix"]
-    Answer -- "any other answer" --> Reset["Undo the changes, keep the answer"]
-    Commit --> More{"More problems, and time and budget left?"}
-    Reset --> More
-    More -- Yes --> Session
-    More -- No --> Check{"publishSteward: bundle valid and the PR unchanged?"}
-    Check -- "Bundle refused" --> Failed["Comment: the run failed, nothing was pushed"]
-    Check -- "PR changed or stopped" --> Dropped["Save the answers as dropped, no push"]
-    Check -- Yes --> HasFix{"A fix to push?"}
-    HasFix -- No --> Explain["Comment with the problems it did not fix"]
-    HasFix -- Yes --> Push["Push without force"]
-    Push --> Reply["Push comment with the undo command, thread replies and resolves"]
+    wake(["Something happens on the PR"]) --> plan["Plan: list the problems of the PR"]
+    plan --> fix["Fix: a model fixes each problem, 1 at a time"]
+    fix --> safe{"Are the fixes safe to push?"}
+    safe -- Yes --> push(["Push the fixes and write a comment"])
+    safe -- No --> nothing(["Push nothing"])
 ```
 
-- **Order.** A merge conflict is alone in its run. Otherwise: the instruction, failing checks, Important findings, review comments. At most 10 problems.
-- **Wait.** While a check runs, the run plans nothing. A later event wakes it again.
-- **Checks before a push.** `checkBundle` refuses all commits when 1 commit has another author, skips CI, or changes a workflow file without `steward.workflows`.
-- **Push.** Without force, so a push by a person at the same moment wins. Without Supabase, it does not push.
-- **Undo.** Each push comment gives the `git revert` command. The Steward does not repeat a reverted fix.
+- **Plan.** A merge conflict is alone in its run. Otherwise the order is: the instruction, failing checks, Important findings, review comments. At most 10 problems.
+- **Fix.** Each problem gets its own model session. A fix becomes 1 local commit. When the model cannot fix a problem, the Steward undoes the changes and continues with the next one.
+- **Push.** It never uses force, so a push by a person at the same moment wins. The comment gives the `git revert` command, and the Steward does not repeat a reverted fix.
+
+These are the main cases in which it pushes nothing:
+
+| Situation | What happens |
+|---|---|
+| A check still runs | The run plans nothing. A later event wakes the Steward again. |
+| A limit is hit | The status comment says that the Steward is paused. |
+| The model cannot fix any problem | A comment or a thread reply gives the reason. |
+| A person pushed or stopped the Steward during the run | The fixes are dropped. |
+| A commit is not allowed, for example it changes a workflow file without `steward.workflows` | All commits are refused, and a comment says that the run failed. |
+| Supabase does not answer | The Steward cannot count its pushes, so it does not push. |
 
 ## What do review comments and instructions do?
 
