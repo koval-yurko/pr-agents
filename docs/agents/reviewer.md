@@ -1,6 +1,6 @@
 # Reviewer
 
-The Reviewer looks for bugs in a PR, not for style. It writes no code. It posts each finding as a comment on its line. The check `PR Agents Review` lists the open findings and never blocks a merge.
+The Reviewer looks for bugs in a PR, not for style. It writes no code. It posts each finding as a comment on its line. The check `PR Agents Review` lists the open findings. Its findings never block a merge. The check is `in_progress` while the review runs, and `action_required` when the review fails or does not finish. A repo that requires the check cannot merge a PR before its review ends.
 
 ## What are its parts?
 

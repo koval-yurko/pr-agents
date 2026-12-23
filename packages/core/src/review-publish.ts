@@ -58,9 +58,9 @@ async function write(context: RunContext, review: Extract<ReviewResult, { kind: 
   const check = async (c: Parameters<typeof renderCheck>[0], annotations: Annotation[] = [], unfinished = false) => {
     const subscription = await currentSubscription(context, state, gh);
     const rendered = renderCheck({ ...c, state: c.state && withSubscription(c.state, subscription) });
-    // The person who reads an unfinished check needs the way to ask again.
+    // The person who reads an unfinished check needs the way to ask again. An unfinished review blocks a required check.
     await gh.checkRun(headSha, {
-      name: AGENTS.reviewer.checkName!, conclusion: "neutral", ...rendered, summary: unfinished ? `${rendered.summary} ${AGAIN}` : rendered.summary, annotations,
+      name: AGENTS.reviewer.checkName!, conclusion: unfinished ? "action_required" : "neutral", ...rendered, summary: unfinished ? `${rendered.summary} ${AGAIN}` : rendered.summary, annotations,
     });
   };
 

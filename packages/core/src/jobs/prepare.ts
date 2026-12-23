@@ -7,7 +7,7 @@ import { type RunContext, writeArtifact } from "../artifacts.ts";
 import { OPT_OUT_CHECK } from "../approvals-render.ts";
 import { loadConfig } from "../config.ts";
 import { contextPr, type GitHub, openGitHub } from "../github.ts";
-import { agentTitle, handlers as allHandlers, handlerKey, type Handler } from "../handlers.ts";
+import { agentTitle, CHECK_KEYS, handlers as allHandlers, handlerKey, type Handler } from "../handlers.ts";
 import { reviewStateSchema } from "../findings.ts";
 import { learnedRules } from "../learned-rules.ts";
 import { judgeClosed } from "../nightly.ts";
@@ -209,6 +209,10 @@ export async function prepare(input: PrepareInput): Promise<Record<string, strin
   if (byComment) await gh.react(payload.comment.id);
   // A handler that plans gets its row from collect, after the budget check.
   if (!run.plans) await store.startRun(runStart(context, run.stage));
+  // Last, so a failed step above leaves no check that never ends. A required check then blocks the merge until publish completes it.
+  if (agent === "reviewer" && CHECK_KEYS.includes(handlerKey(context))) {
+    await gh.checkRun(pr.headSha, { name: AGENTS.reviewer.checkName!, conclusion: "in_progress", title: "Review in progress", summary: "The Reviewer is reviewing this commit.", text: "" });
+  }
   return {
     run: "true", collect: String(run.collect !== undefined), run_id: runId, concurrency_group: decision.group, cancel: String(decision.cancel),
     pr: String(pr.number), head_sha: pr.headSha,

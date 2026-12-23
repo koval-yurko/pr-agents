@@ -74,7 +74,9 @@ test("prepare accepts a command: reaction, context and run row", async () => {
 test("an automatic run gets the state and no reaction", async () => {
   const { r, input } = setup({ ...pushEvent, handlers: { "reviewer:pr_pushed": noop } });
   assert.equal((await prepare(input)).run, "true");
-  assert.deepEqual(r.names(), ["startRun"]);
+  // The check that blocks a required check until publish completes it.
+  assert.deepEqual(r.names(), ["startRun", "checkRun"]);
+  assert.deepEqual([r.log[1]![1], (r.log[1]![2] as any).name, (r.log[1]![2] as any).conclusion], ["h", "PR Agents Review", "in_progress"]);
   const context = readArtifact(input.contextDir, "context");
   assert.deepEqual([context.state, context.commentId], [{ last: "x" }, null]);
 });
@@ -581,14 +583,14 @@ test("a review writes its comments and its check, then the run is recorded", asy
   assert.equal((r.log.at(-1)![2] as any).status, "cap_reached");
 });
 
-test("a failed Reviewer review writes a neutral check, a failed close run writes nothing, a failed ping a comment", async () => {
+test("a failed Reviewer review writes a check that blocks, a failed close run writes nothing, a failed ping a comment", async () => {
   const failed = sampleResult({ status: "failed", actions: [] });
   for (const context of [reviewContext(), reviewContext({}, { trigger: "pr_opened" }), commandRun("review")]) {
     const { r, done } = publishJob(failed, { agentJob: "failure" }, context);
     await done;
     assert.deepEqual(r.names(), ["dispatch", "checkRun", "sendTrace", "finishRun"]);
     const check = r.log[1]![2] as any;
-    assert.deepEqual([check.name, check.conclusion], ["PR Agents Review", "neutral"]);
+    assert.deepEqual([check.name, check.conclusion], ["PR Agents Review", "action_required"]);
     assert.match(check.title, /^Review did not finish/);
     assert.match(check.summary, /https:\/\/run/);
     assert.ok(!JSON.stringify(check).includes("<!--"));

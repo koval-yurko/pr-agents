@@ -21,9 +21,11 @@ export function readChecks(raw: RawChecks, i: { ownAppIds: number[]; reviewerApp
   const thinPrSuites = new Set(known.filter((w) => w.name === THIN_WORKFLOW_NAME && w.event === "pull_request").map((w) => w.suiteId));
   const reviewName = AGENTS.reviewer.checkName;
 
-  const reviewRun = raw.checkRuns.find((c) => c.appId === i.reviewerAppId && c.name === reviewName);
-  const pending = raw.checkRuns.some((c) => thinPrSuites.has(c.suiteId) && c.name.startsWith("reviewer / ") && c.status !== "completed");
-  const review: HeadChecks["review"] = reviewRun ? { state: "done", slug: reviewRun.appSlug } : { state: pending ? "pending" : "none", slug: null };
+  // The newest check decides: the Reviewer posts it as in_progress when a review starts, also after an older result on the same commit.
+  const reviewRun = raw.checkRuns.filter((c) => c.appId === i.reviewerAppId && c.name === reviewName).reduce<typeof raw.checkRuns[number] | undefined>((a, b) => (a && a.id > b.id ? a : b), undefined);
+  const pending = reviewRun ? reviewRun.status !== "completed"
+    : raw.checkRuns.some((c) => thinPrSuites.has(c.suiteId) && c.name.startsWith("reviewer / ") && c.status !== "completed");
+  const review: HeadChecks["review"] = reviewRun && !pending ? { state: "done", slug: reviewRun.appSlug } : { state: pending ? "pending" : "none", slug: null };
 
   // A key holds 1 group for each workflow name and event (Actions), so a push run and a pull_request run both count.
   const groups = new Map<string, typeof raw.checkRuns[number][]>();

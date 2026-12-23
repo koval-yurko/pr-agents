@@ -47,7 +47,7 @@ A check is a line with a status at the bottom of a PR, next to the CI results. I
 
 | Check on the PR | Posted by | What it tells you |
 |---|---|---|
-| `PR Agents Review` | Reviewer | The review is done, with the list of open findings. It never blocks the merge. |
+| `PR Agents Review` | Reviewer | The review is done, with the list of open findings. The findings never block the merge. While the review runs the check is `in_progress`. A failed or unfinished review gets `action_required`, so a repo can require this check to wait for the review. |
 | `PR Agents Approvals` | Approvals | If the PR has the approvals that it needs. A repo can require this check before a merge. |
 
 The first part of the name, `PR Agents`, is the name of this project, so you can tell these checks from your CI checks. The second part is the result: the review or the approvals. The Steward has no check. It writes a status comment.
