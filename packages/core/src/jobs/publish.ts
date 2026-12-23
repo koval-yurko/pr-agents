@@ -5,7 +5,7 @@ import { type AgentResult, readArtifact, type RunContext } from "../artifacts.ts
 import { closeCandidates, type FinalOutcome, queueCases as realQueueCases } from "../failed-cases.ts";
 import { type GitHub, openGitHub } from "../github.ts";
 import { isWriter, learnedIds, type Person, type ReviewInput, reviewInputSchema, type ReviewResult } from "../findings.ts";
-import { agentTitle, handlerKey } from "../handlers.ts";
+import { agentTitle, CHECK_KEYS, handlerKey } from "../handlers.ts";
 import { checkReviewResult, type CheckWrite, InvalidResult, planWrites, type Write } from "../publish-validate.ts";
 import { type Published, publishReview, type ReviewGitHub } from "../review-publish.ts";
 import { closeScores, sendScores as realSendScores } from "../scores.ts";
@@ -35,9 +35,12 @@ export interface PublishInput {
   queueCases?: typeof realQueueCases;
 }
 
-/** Without a state, so the next push covers the same changes again. Without a severity line, so nobody reads it as a result. */
+/**
+ * Without a state, so the next push covers the same changes again. Without a severity line, so nobody reads it as a result.
+ * GitHub accepts "neutral" as passed, so a required check would let a PR without a review merge.
+ */
 const failedCheck = (runUrl: string, retrying: boolean, again = "review"): CheckWrite => ({
-  type: "check_run", name: AGENTS.reviewer.checkName!, conclusion: "neutral",
+  type: "check_run", name: AGENTS.reviewer.checkName!, conclusion: "action_required",
   title: "Review did not finish: the run failed",
   summary: `See the [log](${runUrl}). ${retrying ? "A second attempt starts now." : again === "review" ? "Comment `@pr-agents review` to run the review again." : `Comment \`@pr-agents ${again}\` to run it again.`}`, text: "",
 });
@@ -45,8 +48,6 @@ const failedCheck = (runUrl: string, retrying: boolean, again = "review"): Check
 /** The two subscription commands get no retry, so their final check names the same command. */
 const subscriptionCommand = (context: RunContext) => context.command?.name.match(/^review (always|once)$/)?.[0];
 
-/** A missing check would block Approvals for ever. */
-const CHECK_KEYS = ["reviewer:pr_opened", "reviewer:pr_pushed", "reviewer:retry", "command:review", "command:review always", "command:review once"];
 /** A retry has no command, so it would lose the subscription of review always and review once. Nobody waits for a close run, but it retries. */
 const RETRY_KEYS = [...CHECK_KEYS.filter((k) => !k.startsWith("command:review ")), "reviewer:pr_closed"];
 

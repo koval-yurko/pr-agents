@@ -35,6 +35,10 @@ test("a running reviewer job makes the review pending, and its check makes it do
   const done = raw({ ...thin, checkRuns: [...thin.checkRuns, cr({ name: "PR Agents Review", appId: 10, appSlug: "rev-app", suiteId: 77 })] });
   assert.deepEqual(readChecks(done, I).review, { state: "done", slug: "rev-app" });
   assert.equal(readChecks(raw({ checkRuns: [cr({ name: "PR Agents Review", appId: 99 })] }), I).review.state, "none");
+  // The check that the Reviewer posts when it starts is no result, also after an older result on the same commit.
+  const started = cr({ name: "PR Agents Review", appId: 10, appSlug: "rev-app", status: "in_progress", conclusion: null });
+  assert.deepEqual(readChecks(raw({ checkRuns: [started] }), I).review, { state: "pending", slug: null });
+  assert.equal(readChecks(raw({ checkRuns: [cr({ name: "PR Agents Review", appId: 10, appSlug: "rev-app", id: 1 }), started] }), I).review.state, "pending");
 });
 
 test("2 workflow runs with the same check name give 1 problem with both jobs", () => {

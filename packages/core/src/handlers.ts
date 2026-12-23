@@ -41,6 +41,9 @@ export function handlerKey(run: Pick<RunContext, "agent" | "trigger" | "command"
   return run.trigger === "suggest" ? "suggest" : `${run.agent}:${run.trigger}`;
 }
 
+/** The Reviewer runs that end with the check `PR Agents Review`. A missing check would block Approvals for ever. */
+export const CHECK_KEYS = ["reviewer:pr_opened", "reviewer:pr_pushed", "reviewer:retry", "command:review", "command:review always", "command:review once"];
+
 /** The agent epics add their handlers here. */
 export const handlers: Record<string, Handler> = {
   "command:ping": {

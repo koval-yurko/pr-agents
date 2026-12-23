@@ -177,6 +177,8 @@ test("a second try of the job does not post the same comment again", async () =>
   const { names, check } = await run(reviewContext(), sampleReview({ findings: [sampleFinding({ id: A })] }), { threads: [threadOf(sampleKnown())] });
   assert.deepEqual(names, ["check"]);
   assert.equal(check.title, "1 important");
+  // A finished review never blocks by itself.
+  assert.equal(check.conclusion, "neutral");
 });
 
 test("a complete review moves the reviewed commit; an incomplete one does not", async () => {
@@ -197,6 +199,7 @@ test("the second incomplete review in a row because of cost or time moves it, wi
   const context = reviewContext({ state: sampleState({ incomplete: 1 }) });
   const { check, state } = await run(context, sampleReview({ incomplete: "time" }));
   assert.match(check.text, /^A part of this PR was not reviewed\.$/m);
+  assert.equal(check.conclusion, "action_required");
   assert.deepEqual([state.incomplete, state.partial, state.reviewed!.sha], [0, true, "a".repeat(40)]);
   const error = await run(context, sampleReview({ incomplete: "error" }));
   assert.deepEqual(error.state, sampleState({ incomplete: 1 }));

@@ -82,7 +82,7 @@ Reviewer finds correctness bugs in a PR, verifies each one against the code, and
 5. **Severity.** Three levels: 🔴 Important (fix before merge), 🟡 Nit (minor), 🟣 Pre-existing (bug already in the codebase).
 6. **Finding body.** Short title, explanation, optional suggested fix, and a collapsed "Why this was flagged" block with the verifier's reasoning.
 7. **Check run** `PR Agents Review`: a table of all findings sorted by severity (severity, `file:line`, issue), including ones GitHub rejected as inline comments; those also become line annotations. Title says "found no issues" when empty.
-8. **Check conclusion** is always `neutral` (never blocks by itself). Gating is done by Approvals or a user's own CI.
+8. **Check conclusion** is `in_progress` while the review runs and `neutral` for a finished review, so a finished review never blocks by itself. A failed or unfinished review gets `action_required`, because GitHub accepts `neutral` as passed. So a repo that requires the check cannot merge a PR before its review ends. Gating on findings is done by Approvals or a user's own CI.
 9. **Machine-readable result.** Last line of the check text: `<!-- pr-agents-severity: {"important":N,"nit":N,"pre_existing":N} -->`.
 
 **Triggers**
