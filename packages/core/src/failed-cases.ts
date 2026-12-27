@@ -99,8 +99,18 @@ export async function closeCandidates(
   return rows;
 }
 
+/** The Langfuse project of the keys. null after an error: then a run shows its trace ID, not a link. */
+export async function projectId(fetch = globalThis.fetch): Promise<string | null> {
+  try {
+    return (await api(fetch)("/api/public/projects")).data[0]?.id ?? null;
+  } catch (e) {
+    warn("project read", e);
+    return null;
+  }
+}
+
 /** A trusted `@pr-agents feedback` note. The person in the queue reads the runs and decides which agent failed, if any. */
-export async function feedbackCase(context: RunContext, by: string, runs: LatestRun[]): Promise<FailedCaseRow> {
+export async function feedbackCase(context: RunContext, by: string, runs: LatestRun[], project: string | null): Promise<FailedCaseRow> {
   const { repo, pr } = context;
   const base = process.env.LANGFUSE_BASE_URL;
   return {
@@ -108,7 +118,7 @@ export async function feedbackCase(context: RunContext, by: string, runs: Latest
     base_sha: pr.baseSha, head_sha: pr.headSha, title: cut(pr.title, 200), expected: {},
     evidence: {
       note: cut(context.command!.arg, 2000), by, pr: `https://github.com/${repo}/pull/${pr.number}`,
-      runs: runs.map((r) => ({ ...r, trace: base ? new URL(`/trace/${r.trace_id}`, base).href : r.trace_id })),
+      runs: runs.map((r) => ({ ...r, trace: base && project ? new URL(`/project/${project}/traces/${r.trace_id}`, base).href : r.trace_id })),
     },
     review_trace_id: runs.find((r) => r.agent === "reviewer")?.trace_id ?? null,
     trace_id: await createTraceId(`failed-case:${repo}#${pr.number}:feedback:${context.commentId}`), queue_item_id: null,

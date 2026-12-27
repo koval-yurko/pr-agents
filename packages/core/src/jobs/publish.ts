@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { type ApprovalsPublishGitHub, publishApprovals } from "../approvals-publish.ts";
 import { type AgentResult, readArtifact, type RunContext } from "../artifacts.ts";
-import { closeCandidates, feedbackCase, type FinalOutcome, queueCases as realQueueCases } from "../failed-cases.ts";
+import { closeCandidates, feedbackCase, type FinalOutcome, projectId, queueCases as realQueueCases } from "../failed-cases.ts";
 import { type GitHub, openGitHub } from "../github.ts";
 import { isWriter, learnedIds, type Person, type ReviewInput, reviewInputSchema, type ReviewResult } from "../findings.ts";
 import { agentTitle, CHECK_KEYS, handlerKey } from "../handlers.ts";
@@ -107,7 +107,7 @@ async function saveCommand(context: RunContext, store: PublishInput["store"], qu
   // Only the note of a writer feeds the evals.
   if (by.trusted && context.command!.arg) {
     const runs = await store.latestRuns(context.repo, context.pr.number, context.runId) ?? [];
-    await store.saveFailedCases([await feedbackCase(context, by.author, runs)]);
+    await store.saveFailedCases([await feedbackCase(context, by.author, runs, await projectId())]);
     await queueCases(await store.unqueuedCases(context.repo, context.pr.number) ?? [], { markQueued: store.markQueued });
   }
   return "Saved. Thank you.";

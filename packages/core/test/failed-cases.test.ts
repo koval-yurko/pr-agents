@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { closeCandidates, type FinalOutcome, queueCases, QUEUE } from "../src/failed-cases.ts";
+import { closeCandidates, feedbackCase, type FinalOutcome, projectId, queueCases, QUEUE } from "../src/failed-cases.ts";
 import type { Person, ReviewInput } from "../src/findings.ts";
 import type { FailedCaseRow } from "../src/store.ts";
 import { reviewContext, sampleKnown } from "./samples.ts";
@@ -127,4 +127,16 @@ test("a long comment is cut in the evidence", async () => {
   assert.equal((row!.evidence as any).comment.length, 1000);
   assert.equal((row!.expected as any).bugs[0].description.length, 300);
   assert.equal(row!.title.length, 200);
+});
+
+test("a feedback case links each run to its trace in the Langfuse project, or shows the trace ID without a project", async () => {
+  const context = reviewContext({}, { command: { name: "feedback", agent: "reviewer", arg: "Too many nits" }, commentId: "IC_9" });
+  const runs = [{ agent: "steward", trigger: "conflict", status: "done", head_sha: "h", trace_id: "t".repeat(32), started_at: "2026-12-27T00:00:00Z" }];
+  const fetch = (async () => Response.json({ data: [{ id: "p1" }] })) as unknown as typeof globalThis.fetch;
+  const row = await feedbackCase(context, "ann", runs, await projectId(fetch));
+  assert.equal((row.evidence as any).runs[0].trace, `http://lf.test/project/p1/traces/${"t".repeat(32)}`);
+  assert.equal(row.review_trace_id, null);
+  const down = (async () => new Response("no", { status: 500 })) as unknown as typeof globalThis.fetch;
+  const bare = await feedbackCase(context, "ann", runs, await projectId(down));
+  assert.equal((bare.evidence as any).runs[0].trace, "t".repeat(32));
 });
