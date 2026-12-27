@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { type ApprovalsPublishGitHub, publishApprovals } from "../approvals-publish.ts";
 import { type AgentResult, readArtifact, type RunContext } from "../artifacts.ts";
-import { closeCandidates, type FinalOutcome, queueCases as realQueueCases } from "../failed-cases.ts";
+import { closeCandidates, feedbackCase, type FinalOutcome, queueCases as realQueueCases } from "../failed-cases.ts";
 import { type GitHub, openGitHub } from "../github.ts";
 import { isWriter, learnedIds, type Person, type ReviewInput, reviewInputSchema, type ReviewResult } from "../findings.ts";
 import { agentTitle, CHECK_KEYS, handlerKey } from "../handlers.ts";
@@ -95,14 +95,22 @@ async function saveClose(
   await queueCases(await store.unqueuedCases(context.repo, context.pr.number) ?? [], { markQueued: store.markQueued });
 }
 
-/** Saves the text of the feedback command. Returns the reply. */
-async function saveCommand(context: RunContext, store: PublishInput["store"]): Promise<string> {
+/** Saves the text of the feedback command, and queues a trusted one for a person. Returns the reply. */
+async function saveCommand(context: RunContext, store: PublishInput["store"], queueCases: typeof realQueueCases): Promise<string> {
+  // A bot cannot start a command.
+  const by = author({ ...context.actor, isBot: false });
   const saved = await store.saveFeedback([{
     github_id: context.commentId!, repo: context.repo, pr: context.pr.number, finding_id: null, kind: "command", value: null,
-    // A bot cannot start a command.
-    body: context.command!.arg, ...author({ ...context.actor, isBot: false }),
+    body: context.command!.arg, ...by,
   }]);
-  return saved ? "Saved. Thank you." : "Not saved: the store did not answer.";
+  if (!saved) return "Not saved: the store did not answer.";
+  // Only the note of a writer feeds the evals.
+  if (by.trusted && context.command!.arg) {
+    const runs = await store.latestRuns(context.repo, context.pr.number, context.runId) ?? [];
+    await store.saveFailedCases([await feedbackCase(context, by.author, runs)]);
+    await queueCases(await store.unqueuedCases(context.repo, context.pr.number) ?? [], { markQueued: store.markQueued });
+  }
+  return "Saved. Thank you.";
 }
 
 /** Trusted job: checks the result of the untrusted job, then writes. */
@@ -196,7 +204,7 @@ export async function publish(input: PublishInput): Promise<void> {
       else await gh.checkRun(context.pr.headSha, write);
     }
     if (review) ({ findings: posted, githubError } = await publishReview(context, review, gh));
-    if (review?.kind === "feedback") await gh.comment(context.pr.number, await saveCommand(context, store));
+    if (review?.kind === "feedback") await gh.comment(context.pr.number, await saveCommand(context, store, queueCases));
   } catch (e) {
     githubError = e;
   }

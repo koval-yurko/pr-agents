@@ -2,7 +2,7 @@ import { createTraceId } from "@langfuse/tracing";
 import { cut } from "../../reviewer/src/prompt.ts";
 import type { RunContext } from "./artifacts.ts";
 import { byWriter, isWriter, type ReviewInput, type ReviewResult } from "./findings.ts";
-import type { Store, FailedCaseRow } from "./store.ts";
+import type { Store, FailedCaseRow, LatestRun } from "./store.ts";
 import { sendCaseTrace } from "./traces.ts";
 
 export const QUEUE = "pr-agents-failed-cases";
@@ -97,4 +97,20 @@ export async function closeCandidates(
     }));
   }
   return rows;
+}
+
+/** A trusted `@pr-agents feedback` note. The person in the queue reads the runs and decides which agent failed, if any. */
+export async function feedbackCase(context: RunContext, by: string, runs: LatestRun[]): Promise<FailedCaseRow> {
+  const { repo, pr } = context;
+  const base = process.env.LANGFUSE_BASE_URL;
+  return {
+    repo, pr: pr.number, source: "feedback", key: `command:${context.commentId}`, agent: null, finding_id: null,
+    base_sha: pr.baseSha, head_sha: pr.headSha, title: cut(pr.title, 200), expected: {},
+    evidence: {
+      note: cut(context.command!.arg, 2000), by, pr: `https://github.com/${repo}/pull/${pr.number}`,
+      runs: runs.map((r) => ({ ...r, trace: base ? new URL(`/trace/${r.trace_id}`, base).href : r.trace_id })),
+    },
+    review_trace_id: runs.find((r) => r.agent === "reviewer")?.trace_id ?? null,
+    trace_id: await createTraceId(`failed-case:${repo}#${pr.number}:feedback:${context.commentId}`), queue_item_id: null,
+  };
 }

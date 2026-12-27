@@ -123,6 +123,15 @@ test("a confirmed score adds an eval case and a dataset item", async () => {
   }]);
 });
 
+test("a confirmed feedback note is decided but adds no eval case, because it has no expected bugs", async () => {
+  serve([[score("t1", "confirmed", "2026-12-17T02:00:00Z")]]);
+  const f = fakes([reviewerRow({ source: "feedback", key: "command:IC_9", agent: null, finding_id: null, expected: {} })]);
+  assert.deepEqual(await sync(f.deps), { queued: 0, confirmed: 1, rejected: 0, failed: 0 });
+  assert.equal(f.rows[0]!.status, "confirmed");
+  assert.equal(f.evalCases.size, 0);
+  assert.deepEqual(f.items, []);
+});
+
 test("a rejected score sets the row and adds nothing", async () => {
   serve([[score("t1", "rejected", "2026-12-17T02:00:00Z")]]);
   const f = fakes([reviewerRow()]);
