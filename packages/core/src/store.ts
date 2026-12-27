@@ -152,7 +152,7 @@ export interface Store {
   saveOutcomes(rows: OutcomeRow[]): Promise<boolean>;
   /** Replaces the rows with the same github_id. */
   saveFeedback(rows: FeedbackRow[]): Promise<boolean>;
-  /** The newest run of each agent on the PR, without `exceptRun`. null: Supabase did not answer. */
+  /** The newest 10 runs of the PR, newest first, without `exceptRun`. null: Supabase did not answer. */
   latestRuns(repo: string, pr: number, exceptRun: string): Promise<LatestRun[] | null>;
   /** Cost of all finished Reviewer runs of the PR without `exceptRun`. null: Supabase did not answer. */
   prCost(repo: string, pr: number, exceptRun: string): Promise<number | null>;
@@ -231,10 +231,9 @@ export function openStore(url: string, key: string, timeoutMs = 5_000): Store {
     saveFindings: (rows) => save("findings", rows, "repo,pr,finding_id", true),
     saveOutcomes: (rows) => save("finding_outcomes", rows.map((r) => ({ ...r, judged_at: new Date().toISOString() })), "repo,pr,finding_id"),
     saveFeedback: (rows) => save("feedback_events", rows, "github_id"),
-    async latestRuns(repo, pr, exceptRun) {
-      const rows = await call<LatestRun[]>("latest runs", (db) => db.from("runs").select("agent,trigger,status,head_sha,trace_id,started_at")
-        .eq("repo", repo).eq("pr", pr).neq("id", exceptRun).order("started_at", { ascending: false }).limit(100) as PromiseLike<{ data: LatestRun[]; error: unknown }>);
-      return rows && [...new Map(rows.reverse().map((r) => [r.agent, r])).values()];
+    latestRuns(repo, pr, exceptRun) {
+      return call<LatestRun[]>("latest runs", (db) => db.from("runs").select("agent,trigger,status,head_sha,trace_id,started_at")
+        .eq("repo", repo).eq("pr", pr).neq("id", exceptRun).order("started_at", { ascending: false }).limit(10) as PromiseLike<{ data: LatestRun[]; error: unknown }>);
     },
     async prCost(repo, pr, exceptRun) {
       const rows = await call<{ cost_usd: number }[] | null>("cost of the PR", (db) => db.from("runs").select("cost_usd")

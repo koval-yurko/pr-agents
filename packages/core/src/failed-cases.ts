@@ -120,7 +120,8 @@ export async function feedbackCase(context: RunContext, by: string, runs: Latest
       note: cut(context.command!.arg, 2000), by, pr: `https://github.com/${repo}/pull/${pr.number}`,
       runs: runs.map((r) => ({ ...r, trace: base && project ? new URL(`/project/${project}/traces/${r.trace_id}`, base).href : r.trace_id })),
     },
-    review_trace_id: runs.find((r) => r.agent === "reviewer")?.trace_id ?? null,
+    // The newest Reviewer run that is not a command, because a command run (also an earlier feedback) reviews nothing.
+    review_trace_id: runs.find((r) => r.agent === "reviewer" && r.trigger !== "command")?.trace_id ?? null,
     trace_id: await createTraceId(`failed-case:${repo}#${pr.number}:feedback:${context.commentId}`), queue_item_id: null,
   };
 }
