@@ -40,8 +40,10 @@ A saved mistake is a **failed case**. A 👎, a reply or a comment counts only w
 | Missed bug from a comment | A writer named a bug in a line comment, and the Reviewer did not find it. |
 | Missed bug from a fix PR | A fix PR changes lines that a reviewed PR added in the last 30 days. |
 | Bad Steward fix | A person reverted a Steward commit, or the same check still fails after it. |
+| Feedback note | A writer commented `@pr-agents feedback <text>`. |
 
-- The close run saves the first 2 kinds. The nightly workflow `failed-cases.yml` saves the last 2.
+- The close run saves the first 2 kinds. The nightly workflow `failed-cases.yml` saves the next 2. The feedback command saves its note at once.
+- **Feedback note.** The queue item shows the note, its author, the PR link and the newest 10 runs of the PR, each with a link to its Langfuse trace. A person reads the runs and decides if the Reviewer, the Steward or Approvals made a mistake. A confirmed note does not become a test case, because it has no expected bugs.
 - Only a Reviewer mistake from a public repo can become a test case. A Steward mistake stays in the list for people to read.
 
 ## How does a learned rule get into `REVIEW.md`?

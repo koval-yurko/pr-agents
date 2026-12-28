@@ -460,6 +460,7 @@ const fakeStore = (r: ReturnType<typeof recorder>, down: (keyof Store)[] = []): 
   };
   return {
     finishRun: r.add("finishRun"), saveFindings: save("saveFindings"), saveOutcomes: save("saveOutcomes"), saveFeedback: save("saveFeedback"),
+    latestRuns: async () => [{ agent: "reviewer", trigger: "pr_pushed", status: "done", head_sha: "a".repeat(40), trace_id: "e".repeat(32), started_at: "2026-12-27T00:00:00Z" }],
     prCost: async (...args) => {
       r.log.push(["prCost", ...args]);
       return down.includes("prCost") ? null : 1.5;
@@ -996,14 +997,39 @@ const feedbackRun = () => {
 test("the feedback command replies Saved, or Not saved when the store fails", async () => {
   const ok = publishJob(...feedbackRun());
   await ok.done;
-  assert.deepEqual(ok.r.names(), ["saveFeedback", "comment", "sendTrace", "finishRun"]);
+  assert.deepEqual(ok.r.names(), ["saveFeedback", "saveFailedCases", "queueCases", "comment", "sendTrace", "finishRun"]);
   assert.deepEqual(rowsOf<FeedbackRow>(ok.r, "saveFeedback"), [{
     github_id: "IC_9", repo: "o/r", pr: 7, finding_id: null, kind: "command", value: null, body: "Too many nits", author: "ann", permission: "write", trusted: true,
   }]);
-  assert.deepEqual(ok.r.log[1], ["comment", 7, "Saved. Thank you."]);
+  assert.deepEqual(ok.r.log[3], ["comment", 7, "Saved. Thank you."]);
   const down = publishJob(...feedbackRun(), ["saveFeedback"]);
   await down.done;
+  assert.deepEqual(down.r.names(), ["saveFeedback", "comment", "sendTrace", "finishRun"]);
   assert.deepEqual(down.r.log[1], ["comment", 7, "Not saved: the store did not answer."]);
+});
+
+test("a trusted feedback note becomes a failed case without an agent, with the latest runs of the PR", async () => {
+  const { r, done } = publishJob(...feedbackRun());
+  await done;
+  const [row] = rowsOf<FailedCaseRow>(r, "saveFailedCases");
+  assert.equal(row!.source, "feedback");
+  assert.equal(row!.key, "command:IC_9");
+  assert.equal(row!.agent, null);
+  assert.equal(row!.review_trace_id, "e".repeat(32));
+  const evidence = row!.evidence as { note: string; by: string; pr: string; runs: { agent: string; trace: string }[] };
+  assert.equal(evidence.note, "Too many nits");
+  assert.equal(evidence.by, "ann");
+  assert.equal(evidence.pr, "https://github.com/o/r/pull/7");
+  assert.deepEqual(evidence.runs.map((x) => x.agent), ["reviewer"]);
+});
+
+test("a feedback note of a reader or an empty note is saved but not queued", async () => {
+  for (const over of [{ actor: { login: "rex", permission: "read" as const } }, { command: { name: "feedback" as const, agent: "reviewer" as const, arg: "" } }]) {
+    const [result, , context] = feedbackRun();
+    const { r, done } = publishJob(result, {}, { ...context, ...over });
+    await done;
+    assert.deepEqual(r.names(), ["saveFeedback", "comment", "sendTrace", "finishRun"]);
+  }
 });
 
 test("a feedback reply that GitHub refuses does not write a check over the review", async () => {

@@ -2,7 +2,7 @@ import { createTraceId } from "@langfuse/tracing";
 import { cut } from "../../reviewer/src/prompt.ts";
 import type { RunContext } from "./artifacts.ts";
 import { byWriter, isWriter, type ReviewInput, type ReviewResult } from "./findings.ts";
-import type { Store, FailedCaseRow } from "./store.ts";
+import type { Store, FailedCaseRow, LatestRun } from "./store.ts";
 import { sendCaseTrace } from "./traces.ts";
 
 export const QUEUE = "pr-agents-failed-cases";
@@ -97,4 +97,31 @@ export async function closeCandidates(
     }));
   }
   return rows;
+}
+
+/** The Langfuse project of the keys. null after an error: then a run shows its trace ID, not a link. */
+export async function projectId(fetch = globalThis.fetch): Promise<string | null> {
+  try {
+    return (await api(fetch)("/api/public/projects")).data[0]?.id ?? null;
+  } catch (e) {
+    warn("project read", e);
+    return null;
+  }
+}
+
+/** A trusted `@pr-agents feedback` note. The person in the queue reads the runs and decides which agent failed, if any. */
+export async function feedbackCase(context: RunContext, by: string, runs: LatestRun[], project: string | null): Promise<FailedCaseRow> {
+  const { repo, pr } = context;
+  const base = process.env.LANGFUSE_BASE_URL;
+  return {
+    repo, pr: pr.number, source: "feedback", key: `command:${context.commentId}`, agent: null, finding_id: null,
+    base_sha: pr.baseSha, head_sha: pr.headSha, title: cut(pr.title, 200), expected: {},
+    evidence: {
+      note: cut(context.command!.arg, 2000), by, pr: `https://github.com/${repo}/pull/${pr.number}`,
+      runs: runs.map((r) => ({ ...r, trace: base && project ? new URL(`/project/${project}/traces/${r.trace_id}`, base).href : r.trace_id })),
+    },
+    // The newest Reviewer run that is not a command, because a command run (also an earlier feedback) reviews nothing.
+    review_trace_id: runs.find((r) => r.agent === "reviewer" && r.trigger !== "command")?.trace_id ?? null,
+    trace_id: await createTraceId(`failed-case:${repo}#${pr.number}:feedback:${context.commentId}`), queue_item_id: null,
+  };
 }

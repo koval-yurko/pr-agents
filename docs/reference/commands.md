@@ -16,7 +16,7 @@ You control the agents with `@pr-agents` commands in PR comments.
 | `@pr-agents review always` | Reviewer | Starts a review now and after each later push. |
 | `@pr-agents review once` | Reviewer | Starts a review now. Later pushes get no review. |
 | `@pr-agents review stop` | Reviewer | Stops the reviews of later pushes. |
-| `@pr-agents feedback <text>` | Reviewer | Saves a note about the agents. |
+| `@pr-agents feedback <text>` | Reviewer | Saves a note about the agents. The note of a writer goes to the Langfuse queue `pr-agents-failed-cases`. |
 | `@pr-agents fix` | Steward | Starts the Steward on the PR and clears an old instruction. |
 | `@pr-agents fix <instruction>` | Steward | Starts the Steward with an instruction of at most 1000 characters. |
 | `@pr-agents stop` | Steward | Stops the Steward on the PR. |

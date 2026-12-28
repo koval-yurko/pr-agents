@@ -98,14 +98,17 @@ export interface DecisionRow {
   classifiers: Record<string, ClassifierResult | { findings: Pick<Finding, "id" | "severity" | "open" | "closedBy">[] }>;
 }
 
+export interface LatestRun { agent: string; trigger: string; status: string; head_sha: string; trace_id: string; started_at: string }
+
 /** A mistake that a trusted person showed. The database sets id, status and the times. */
 export interface FailedCaseRow {
   repo: string;
   pr: number;
-  source: "wrong_finding" | "missed_comment" | "missed_fix" | "steward_fix";
+  source: "wrong_finding" | "missed_comment" | "missed_fix" | "steward_fix" | "feedback";
   /** Names the mistake inside the PR. */
   key: string;
-  agent: "reviewer" | "steward";
+  /** null: a `feedback` note, whose agent the person in the queue decides. */
+  agent: "reviewer" | "steward" | null;
   finding_id: string | null;
   base_sha: string | null;
   head_sha: string | null;
@@ -149,6 +152,8 @@ export interface Store {
   saveOutcomes(rows: OutcomeRow[]): Promise<boolean>;
   /** Replaces the rows with the same github_id. */
   saveFeedback(rows: FeedbackRow[]): Promise<boolean>;
+  /** The newest 10 runs of the PR, newest first, without `exceptRun`. null: Supabase did not answer. */
+  latestRuns(repo: string, pr: number, exceptRun: string): Promise<LatestRun[] | null>;
   /** Cost of all finished Reviewer runs of the PR without `exceptRun`. null: Supabase did not answer. */
   prCost(repo: string, pr: number, exceptRun: string): Promise<number | null>;
   /** "none": Supabase answered and has no row. null: Supabase did not answer. */
@@ -226,6 +231,10 @@ export function openStore(url: string, key: string, timeoutMs = 5_000): Store {
     saveFindings: (rows) => save("findings", rows, "repo,pr,finding_id", true),
     saveOutcomes: (rows) => save("finding_outcomes", rows.map((r) => ({ ...r, judged_at: new Date().toISOString() })), "repo,pr,finding_id"),
     saveFeedback: (rows) => save("feedback_events", rows, "github_id"),
+    latestRuns(repo, pr, exceptRun) {
+      return call<LatestRun[]>("latest runs", (db) => db.from("runs").select("agent,trigger,status,head_sha,trace_id,started_at")
+        .eq("repo", repo).eq("pr", pr).neq("id", exceptRun).order("started_at", { ascending: false }).limit(10) as PromiseLike<{ data: LatestRun[]; error: unknown }>);
+    },
     async prCost(repo, pr, exceptRun) {
       const rows = await call<{ cost_usd: number }[] | null>("cost of the PR", (db) => db.from("runs").select("cost_usd")
         .eq("repo", repo).eq("pr", pr).eq("agent", "reviewer").neq("id", exceptRun).not("cost_usd", "is", null));
